@@ -89,8 +89,9 @@ case "$version" in
 		;;
 esac
 
-bootstrap="https://raw.githubusercontent.com/$repository/v$version/infra/scripts/bootstrap"
-curl -fsSLo "$installer" "$bootstrap"
+if ! curl -fsSLo "$installer" "https://raw.githubusercontent.com/$repository/v$version/applications/server/infra/scripts/bootstrap"; then
+	curl -fsSLo "$installer" "https://raw.githubusercontent.com/$repository/v$version/infra/scripts/bootstrap"
+fi
 OUTPOST_VERSION="$version" bash "$installer"
 `;
 }

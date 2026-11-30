@@ -17,7 +17,7 @@ export interface Page {
 }
 
 export const origin = "https://outpostvpn.xyz";
-export const repositorySlug = "Outpost-VPN/outpost-vpn-server";
+export const repositorySlug = "Outpost-VPN/outpost";
 export const repository = `https://github.com/${repositorySlug}`;
 export const releasesApi = `https://api.github.com/repos/${repositorySlug}/releases?per_page=30`;
 export const postinstall = `${origin}/install.sh`;

@@ -11,10 +11,12 @@ if (!localLab && (process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_EN
 const [mode, source] = Bun.argv.slice(2);
 if (!source || !["seed", "baseline", "expanded", "verify", "restored", "diagnostics"].includes(mode!)) throw new Error("Expected fixture mode and source directory");
 const root = resolve(source);
-const databaseModule = existsSync(join(root, "src/server/db/database.ts"))
-  ? join(root, "src/server/db/database.ts")
-  : join(root, "src/server/database.ts");
-const { OutpostDatabase } = await import(databaseModule);
+const resolveModule = (...candidates: string[]) => {
+  const found = candidates.map((candidate) => join(root, candidate)).find((candidate) => existsSync(candidate));
+  if (!found) throw new Error(`Cannot find any of [${candidates.join(", ")}] in ${root}`);
+  return found;
+};
+const { OutpostDatabase } = await import(resolveModule("src/server/db/database.ts", "src/server/database.ts"));
 const { HttpApplication } = await import(join(root, "src/server/http.ts"));
 const db = new OutpostDatabase();
 const app = new HttpApplication(db);
@@ -59,7 +61,7 @@ try {
   if (mode === "seed") {
     const { seedDemo } = await import(join(root, "src/server/demo.ts"));
     const { EngineConfigService, defaultHysteriaTemplate, defaultXrayTemplate, renderHysteria, renderXray } =
-      await import(join(root, "src/server/engines/engines.ts"));
+      await import(resolveModule("src/server/engines/engines.ts", "src/server/adapters/engines.ts"));
     await seedDemo(app);
     const owner = app.auth.authenticate();
     if (!owner) throw new Error("Demo fixture did not create an owner");
@@ -99,14 +101,14 @@ try {
       const {config} = await import(join(root, "src/server/config.ts"));
       db.engines.recoverInstallations();
       db.setSetting("connection_methods", defaultMethods(engineIds, {xhttp:config.xhttpPath, grpc:config.grpcService}));
-      const {EngineConfigService} = await import(join(root, "src/server/engines/engines.ts"));
-      const {EngineRuntimeService} = await import(join(root, "src/server/engines/engine-runtime.ts"));
+      const {EngineConfigService} = await import(resolveModule("src/server/engines/engines.ts", "src/server/adapters/engines.ts"));
+      const {EngineRuntimeService} = await import(resolveModule("src/server/engines/engine-runtime.ts", "src/server/services/engine-runtime.ts"));
       await new EngineConfigService(db).reconcilePresets(app.connections.activeCredentials(), "release-smoke", Object.fromEntries(engineIds.map((id: string) => [id,false])));
       await new EngineRuntimeService(db).prepareRecovery();
       saved.identity = hash(identity());
       saved.restoreIdentity = restoreIdentity();
     }
-    const {applications, advancedDefinitions} = await import(join(root, "src/server/subscriptions/catalog.ts"));
+    const {applications, advancedDefinitions} = await import(resolveModule("src/server/subscriptions/catalog.ts", "src/server/adapters/catalog.ts"));
     const profiles: Profile[] = [];
     for (const credential of app.connections.activeCredentials()) {
       const path = new URL(app.connections.subscription(credential.connectionId).url).pathname;
