@@ -1,0 +1,65 @@
+{
+  "format": 1,
+  "name": "setup",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "7eba9d86aecad2770e14",
+      "name": "exposes the installed address without a bootstrap token"
+    },
+    {
+      "id": "3a30b55062ccc0519416",
+      "name": "returns only the configured status after switching to the permanent domain"
+    },
+    {
+      "id": "ee27f2fb5fea89c240c6",
+      "name": "finalizes a verified domain and creates a hash-only claim handoff"
+    },
+    {
+      "id": "ed6e9d5024f676780476",
+      "name": "does not invoke root-agent or issue a claim before DNS points to the server"
+    },
+    {
+      "id": "887d48c2dee953f1afb0",
+      "name": "rejects a parallel finalization with 409"
+    },
+    {
+      "id": "47325b1494e3fd86266b",
+      "name": "returns an actionable setup error when root-agent fails"
+    },
+    {
+      "id": "8ac0c201ec08f924e27b",
+      "name": "does not accept an IP address or numeric suffix as a permanent domain"
+    },
+    {
+      "id": "34c6f1aa2be8561f02bf",
+      "name": "does not accept an unknown onboarding language"
+    },
+    {
+      "id": "26d3acf2bbfb2d640f7c",
+      "name": "allows a valid first-claim to schedule one browser restore"
+    },
+    {
+      "id": "7d1c44679600493febc6",
+      "name": "rejects a parallel browser restore before it reaches root-agent"
+    },
+    {
+      "id": "14b97dc9b31688747f7f",
+      "name": "keeps the first-claim usable when root-agent rejects a backup"
+    },
+    {
+      "id": "5a491df86267c67db6e8",
+      "name": "rejects browser restore without the current first-claim"
+    }
+  ]
+}

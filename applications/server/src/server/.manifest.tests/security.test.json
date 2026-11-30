@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "name": "security",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "778d4d15adb06351a79c",
+      "name": "encrypts and authenticates JSON values"
+    },
+    {
+      "id": "8ef50e02d87cfcd771f1",
+      "name": "rejects ciphertext changes"
+    },
+    {
+      "id": "270a72c17e5186d0dfe5",
+      "name": "stores tokens as comparable hashes"
+    },
+    {
+      "id": "2a44f09c7c746cc54f49",
+      "name": "derives a stable subscription token without storing it"
+    }
+  ]
+}

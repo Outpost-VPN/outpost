@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "name": "geosite",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "9ac94c00d972c6ef7fd8",
+      "name": "preserves exact, suffix, keyword and regex semantics"
+    },
+    {
+      "id": "af90ff6574d980d21d9a",
+      "name": "builds attribute categories and rejects malformed data"
+    }
+  ]
+}

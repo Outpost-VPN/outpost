@@ -1,0 +1,9 @@
+{
+  "command": [
+    "bun",
+    "manifest/scenes/stand.ts"
+  ],
+  "cwd": ".",
+  "readyPath": "/readyz",
+  "url": "http://127.0.0.1:4329"
+}

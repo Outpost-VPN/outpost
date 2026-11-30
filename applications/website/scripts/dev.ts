@@ -1,0 +1,44 @@
+import { extname, join, normalize } from "node:path";
+import { build, dist } from "./build.ts";
+
+await build();
+
+const args = Bun.argv.slice(2);
+const portIndex = args.indexOf("--port");
+const hostIndex = args.indexOf("--host");
+const port = Number(portIndex >= 0 ? args[portIndex + 1] : process.env.PORT ?? 4173);
+const hostname = hostIndex >= 0 && args[hostIndex + 1] && !args[hostIndex + 1]!.startsWith("--") ? args[hostIndex + 1]! : "127.0.0.1";
+
+const mime: Record<string, string> = {
+	".css": "text/css; charset=utf-8",
+	".html": "text/html; charset=utf-8",
+	".jpg": "image/jpeg",
+	".js": "text/javascript; charset=utf-8",
+	".json": "application/json; charset=utf-8",
+	".png": "image/png",
+	".svg": "image/svg+xml",
+	".webp": "image/webp",
+	".xml": "application/xml; charset=utf-8",
+};
+
+const server = Bun.serve({
+	port,
+	hostname,
+	async fetch(request) {
+		const url = new URL(request.url);
+		const decoded = decodeURIComponent(url.pathname);
+		const requested = decoded.endsWith("/") ? `${decoded}index.html` : decoded;
+		const relative = normalize(requested).replace(/^[/\\]+/, "");
+		let path = join(dist, relative);
+		if (!path.startsWith(dist)) return new Response("Forbidden", { status: 403 });
+		let file = Bun.file(path);
+		if (!await file.exists() && !extname(path)) {
+			path = join(path, "index.html");
+			file = Bun.file(path);
+		}
+		if (!await file.exists()) return new Response(Bun.file(join(dist, "404.html")), { status: 404, headers: { "content-type": "text/html; charset=utf-8" } });
+		return new Response(file, { headers: { "content-type": mime[extname(path)] ?? "application/octet-stream" } });
+	},
+});
+
+console.log(`Outpost preview: ${server.url}`);

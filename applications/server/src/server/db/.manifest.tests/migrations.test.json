@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "name": "migrations",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "a14b68e5ce20aa9b9a7c",
+      "name": "keeps incremental owner language and connection suspension migrations"
+    },
+    {
+      "id": "df514a018b54f3a08464",
+      "name": "connection credentials are keyed by connection, generation and engine"
+    },
+    {
+      "id": "a3e188e2607cacc064f3",
+      "name": "interface settings no longer own the language or avatar"
+    },
+    {
+      "id": "d04768ad4f97edb116fe",
+      "name": "v2 migrates the legacy interface language to the owner"
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "format": 1,
+  "name": "auth",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "a8b46e7bd5b130175066",
+      "name": "marks the current session and ends the others"
+    },
+    {
+      "id": "9d3dc593c2bddac9f7ec",
+      "name": "revokes one non-current session"
+    },
+    {
+      "id": "07f92f55fd35c5c7e3b7",
+      "name": "never revokes the owner's final passkey"
+    },
+    {
+      "id": "c2c7b1d6700c0ae89b5b",
+      "name": "uses a single-use link to add a named passkey and revokes its sessions"
+    },
+    {
+      "id": "df819d6ee8e8c2f6fbb4",
+      "name": "rejects revoked and expired invitations, including an already-started challenge"
+    },
+    {
+      "id": "8b95480a1de16a8aa8b3",
+      "name": "cannot finish an owner-session registration after that session is revoked"
+    },
+    {
+      "id": "bdb750cf05b941e847d7",
+      "name": "stores a claim proof instead of the raw claim token and prunes expired challenges"
+    },
+    {
+      "id": "b71bb0ef549d8d5b076b",
+      "name": "requires a live claim and invalidates an older claim when a new one is issued"
+    },
+    {
+      "id": "fb447c116cf497244113",
+      "name": "checks the claim again at completion and consumes it after creating the owner"
+    },
+    {
+      "id": "c21c21af9aa52d7238b1",
+      "name": "reissues the first-owner claim through bootstrap reset when the handoff was lost"
+    },
+    {
+      "id": "9f67dc8c132942034af4",
+      "name": "keeps owner recovery separate from first claim and revokes existing sessions"
+    }
+  ]
+}

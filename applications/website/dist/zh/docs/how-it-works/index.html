@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-Hans" dir="ltr">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<meta name="color-scheme" content="light">
+		<meta name="theme-color" content="#0b52d6">
+		<meta name="description" content="用于管理 Xray 和 Hysteria 2 的网页控制面板，将连接、路由、流量、配置和服务器运维集中到一个地方。">
+		<meta property="og:type" content="website">
+		<meta property="og:site_name" content="Outpost">
+		<meta property="og:title" content="Outpost VPN 的工作方式 — Outpost VPN">
+		<meta property="og:description" content="用于管理 Xray 和 Hysteria 2 的网页控制面板，将连接、路由、流量、配置和服务器运维集中到一个地方。">
+		<meta property="og:url" content="https://outpostvpn.xyz/zh/docs/how-it-works/">
+		<meta property="og:image" content="https://outpostvpn.xyz/og.svg">
+		<meta name="twitter:card" content="summary_large_image">
+		<link rel="canonical" href="https://outpostvpn.xyz/zh/docs/how-it-works/">
+		<link rel="alternate" hreflang="en" href="https://outpostvpn.xyz/docs/how-it-works/">
+		<link rel="alternate" hreflang="ru" href="https://outpostvpn.xyz/ru/docs/how-it-works/">
+		<link rel="alternate" hreflang="zh-Hans" href="https://outpostvpn.xyz/zh/docs/how-it-works/">
+		<link rel="alternate" hreflang="fa" href="https://outpostvpn.xyz/fa/docs/how-it-works/">
+		<link rel="alternate" hreflang="x-default" href="https://outpostvpn.xyz/docs/how-it-works/">
+		<link rel="icon" href="/favicon-v2.png" type="image/png" sizes="512x512">
+		<link rel="icon" href="/favicon-v2-32.png" type="image/png" sizes="32x32">
+		<link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
+		<link rel="manifest" href="/manifest.webmanifest">
+		<link rel="stylesheet" href="/assets/site.css">
+		<title>Outpost VPN 的工作方式 — Outpost VPN</title>
+		<script type="module" src="/assets/site.js"></script>
+	</head>
+	<body class="docs-page">
+		<header class="site-header">
+		<div class="header-identity"><a class="brand" href="/zh/" aria-label="Outpost VPN — 首页"><img src="/assets/images/outpost-mark.png" width="512" height="512" alt=""><span>Outpost VPN</span></a><span class="beta-badge">Beta</span></div>
+		<nav class="desktop-nav" aria-label="菜单">
+			<a href="/zh/docs/how-it-works/" class="is-active" aria-current="true">文档</a><a href="https://github.com/Outpost-VPN/outpost-vpn-server">GitHub</a>
+		</nav>
+		<div class="header-actions"><details class="language"><summary aria-label="语言"><span class="language-current"><span class="language-flag" aria-hidden="true">🇨🇳</span><span>简体中文</span></span></summary><div><a lang="en" dir="ltr" href="/docs/how-it-works/"><span class="language-option"><span class="language-flag" aria-hidden="true">🇬🇧</span><span>English</span></span><small>EN</small></a><a lang="ru" dir="ltr" href="/ru/docs/how-it-works/"><span class="language-option"><span class="language-flag" aria-hidden="true">🇷🇺</span><span>Русский</span></span><small>RU</small></a><a lang="zh-Hans" dir="ltr" href="/zh/docs/how-it-works/" aria-current="page"><span class="language-option"><span class="language-flag" aria-hidden="true">🇨🇳</span><span>简体中文</span></span><small>中文</small></a><a lang="fa" dir="rtl" href="/fa/docs/how-it-works/"><span class="language-option"><span class="language-flag" aria-hidden="true">🇮🇷</span><span>فارسی</span></span><small>فا</small></a></div></details><a class="button button-small" href="/zh/docs/install/">安装</a></div>
+		<details class="mobile-menu"><summary>菜单</summary><nav><a href="/zh/docs/how-it-works/" class="is-active" aria-current="true">文档</a><a href="https://github.com/Outpost-VPN/outpost-vpn-server">GitHub</a></nav></details>
+	</header>
+		<main class="article-shell"><aside class="docs-nav"><a href="/zh/docs/how-it-works/" aria-current="page">Outpost VPN 的工作方式</a><a href="/zh/docs/install/">安装 Outpost</a><a href="/zh/docs/first-connection/">创建第一个连接</a><a href="/zh/docs/routing/">路由</a><a href="/zh/docs/operations/">运维与恢复</a><a href="/zh/docs/security/">安全模型</a><a href="/zh/docs/troubleshooting/">故障排除</a></aside><article class="article"><p class="eyebrow">文档</p><h1>Outpost VPN 的工作方式</h1><p class="article-lead">用于管理 Xray 和 Hysteria 2 的网页控制面板，将连接、路由、流量、配置和服务器运维集中到一个地方。</p><section><h2>控制面板，而不是新协议</h2><p>Outpost 使用成熟的 Xray 和 Hysteria 2 引擎提供 VPN 传输。它负责安装引擎、同步凭据和服务，并将原本分散的配置文件整合为一个易于理解的系统。</p></section><section><h2>在浏览器中完整配置引擎</h2><p>向导设置覆盖日常操作。需要更深入控制时，所有者还可以编辑完整的 Xray 与 Hysteria 配置模板、预览生成文件、执行验证并应用修改；服务异常时会自动恢复。</p></section><section><h2>管理连接与订阅</h2><p>通过网页界面创建、轮换和归档连接。每个连接都有一条稳定的订阅链接，兼容应用可将其转换为 Hysteria、Xray、Mihomo 或 sing-box 配置。</p></section><section><h2>在一个地方发布路由</h2><p>路由修改经过草稿、检查和发布。订阅设备通过同一链接获得当前规则，因此新增被封锁网站或服务器端修改无需在每台手机和电脑上重复设置。</p></section><section><h2>查看流量和健康状态，而非浏览记录</h2><p>Outpost 收集每个连接的汇总流量与在线状态，并监控服务、端口、磁盘、TLS 和协议健康。它会显示运行情况和需要处理的问题，但不会保存访问目标历史。</p></section><section><h2>使用 AI 管理整台服务器</h2><p>同一面板还管理签名更新、加密备份、恢复、域名和安全事件。原生 MCP 让 AI 助手可以检查状态并准备更改，而敏感操作仍受权限限制并需要明确确认。</p></section></article></main>
+		<footer class="site-footer"><a class="brand" href="/zh/"><img src="/assets/images/outpost-mark.png" width="512" height="512" alt=""><span>Outpost VPN</span></a><nav><a href="/zh/docs/how-it-works/">文档</a><a href="https://github.com/Outpost-VPN/outpost-vpn-server">GitHub</a><a href="/zh/privacy/">隐私与限制</a></nav><p>© 2026 Outpost VPN · AGPL-3.0-only</p></footer>
+	</body>
+</html>

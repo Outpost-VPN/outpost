@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "name": "engine-releases",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "0db4e7f907d59adf7231",
+      "name": "official release discovery preserves installable pins, separates products and respects channels"
+    },
+    {
+      "id": "dd3512ba17b5a5dfdd65",
+      "name": "partial release-check failures are explicit and retryable without changing versions"
+    },
+    {
+      "id": "edf27303d978fd12811d",
+      "name": "method guidance follows protocol compatibility and engine telemetry independently"
+    }
+  ]
+}

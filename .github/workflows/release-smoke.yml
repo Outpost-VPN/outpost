@@ -5,8 +5,8 @@ on:
     paths:
       - .github/workflows/release.yml
       - .github/workflows/release-smoke.yml
-      - scripts/integration-release.sh
-      - scripts/release-smoke-fixture.ts
+      - applications/server/scripts/integration-release.sh
+      - applications/server/scripts/release-smoke-fixture.ts
 
 permissions:
   contents: read
@@ -14,6 +14,9 @@ permissions:
 jobs:
   release-smoke:
     runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: applications/server
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,7 +27,7 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: "1.25.x"
-          cache-dependency-path: agent/go.sum
+          cache-dependency-path: applications/server/agent/go.sum
       - name: Build the candidate and test real update/restore services
         run: |
           bun install --frozen-lockfile

@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "name": "dashboard-events",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "1c87063ba217f8d7761c",
+      "name": "requires an owner session and exposes stream-safe headers"
+    },
+    {
+      "id": "e89a240bc4abe06381ba",
+      "name": "sends ready and co-ordinated collector, mutation and operation revisions"
+    },
+    {
+      "id": "21de73e5f884fb8f66f7",
+      "name": "versions admin assets while keeping development responses revalidated"
+    }
+  ]
+}

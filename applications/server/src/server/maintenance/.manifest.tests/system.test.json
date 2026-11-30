@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "name": "system",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "94be0f1ac6109a5a66be",
+      "name": "migrates network defaults and preserves partial settings across service and database restarts"
+    },
+    {
+      "id": "e7d2bb8b69ba82d5aa7a",
+      "name": "rejects invalid network settings atomically without losing a working profile"
+    },
+    {
+      "id": "0dd3d5df0009eaa10700",
+      "name": "defaults prerelease installations to the candidate channel and validates changes"
+    }
+  ]
+}

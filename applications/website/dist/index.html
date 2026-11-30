@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<meta name="color-scheme" content="light">
+		<meta name="theme-color" content="#0b52d6">
+		<meta name="description" content="A private, resilient VPN on your own server. Install Outpost on a clean Ubuntu VPS and connect the people and devices you care about.">
+		<meta property="og:type" content="website">
+		<meta property="og:site_name" content="Outpost">
+		<meta property="og:title" content="Outpost VPN — your VPN, on your server">
+		<meta property="og:description" content="A private, resilient VPN on your own server. Install Outpost on a clean Ubuntu VPS and connect the people and devices you care about.">
+		<meta property="og:url" content="https://outpostvpn.xyz/">
+		<meta property="og:image" content="https://outpostvpn.xyz/og.svg">
+		<meta name="twitter:card" content="summary_large_image">
+		<link rel="canonical" href="https://outpostvpn.xyz/">
+		<link rel="alternate" hreflang="en" href="https://outpostvpn.xyz/">
+		<link rel="alternate" hreflang="ru" href="https://outpostvpn.xyz/ru/">
+		<link rel="alternate" hreflang="zh-Hans" href="https://outpostvpn.xyz/zh/">
+		<link rel="alternate" hreflang="fa" href="https://outpostvpn.xyz/fa/">
+		<link rel="alternate" hreflang="x-default" href="https://outpostvpn.xyz/">
+		<link rel="icon" href="/favicon-v2.png" type="image/png" sizes="512x512">
+		<link rel="icon" href="/favicon-v2-32.png" type="image/png" sizes="32x32">
+		<link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
+		<link rel="manifest" href="/manifest.webmanifest">
+		<link rel="stylesheet" href="/assets/site.css">
+		<title>Outpost VPN — your VPN, on your server</title>
+		<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Outpost VPN","applicationCategory":"SecurityApplication","operatingSystem":"Ubuntu 24.04 amd64","isAccessibleForFree":true,"license":"https://github.com/Outpost-VPN/outpost-vpn-server/blob/main/LICENSE","url":"https://outpostvpn.xyz","codeRepository":"https://github.com/Outpost-VPN/outpost-vpn-server"}</script>
+		<script type="module" src="/assets/site.js"></script>
+	</head>
+	<body class="home-page">
+		<header class="site-header">
+		<div class="header-identity"><a class="brand" href="/" aria-label="Outpost VPN — Home"><img src="/assets/images/outpost-mark.png" width="512" height="512" alt=""><span>Outpost VPN</span></a><span class="beta-badge">Beta</span></div>
+		<nav class="desktop-nav" aria-label="Menu">
+			<a href="/docs/how-it-works/">Docs</a><a href="https://github.com/Outpost-VPN/outpost-vpn-server">GitHub</a>
+		</nav>
+		<div class="header-actions"><details class="language"><summary aria-label="Language"><span class="language-current"><span class="language-flag" aria-hidden="true">🇬🇧</span><span>English</span></span></summary><div><a lang="en" dir="ltr" href="/" aria-current="page"><span class="language-option"><span class="language-flag" aria-hidden="true">🇬🇧</span><span>English</span></span><small>EN</small></a><a lang="ru" dir="ltr" href="/ru/"><span class="language-option"><span class="language-flag" aria-hidden="true">🇷🇺</span><span>Русский</span></span><small>RU</small></a><a lang="zh-Hans" dir="ltr" href="/zh/"><span class="language-option"><span class="language-flag" aria-hidden="true">🇨🇳</span><span>简体中文</span></span><small>中文</small></a><a lang="fa" dir="rtl" href="/fa/"><span class="language-option"><span class="language-flag" aria-hidden="true">🇮🇷</span><span>فارسی</span></span><small>فا</small></a></div></details><a class="button button-small" href="/docs/install/">Install</a></div>
+		<details class="mobile-menu"><summary>Menu</summary><nav><a href="/docs/how-it-works/">Docs</a><a href="https://github.com/Outpost-VPN/outpost-vpn-server">GitHub</a></nav></details>
+	</header>
+		<main>
+		<section class="chapter hero" aria-labelledby="hero-title">
+			<div class="hero-copy"><p class="eyebrow">Self-hosted VPN, made simple</p><h1 id="hero-title"><span>Your server.</span> <span>Your rules.</span></h1><p class="lead">A private VPN on your own VPS — simple to install, simple to share, and simple to keep working.</p><div class="actions"><a class="button" href="/docs/install/">Install Outpost</a><a class="button button-ghost" href="/docs/how-it-works/">What is it?</a></div><ul class="hero-proof"><li>No Linux knowledge</li><li>AI-ready</li><li>Everything in one place</li></ul></div>
+			<div class="hero-visual visual"><img src="/assets/images/hero-network.webp" width="1536" height="1024" alt="" fetchpriority="high"></div>
+		</section>
+
+		<section class="chapter chapter-blue install" id="works" aria-labelledby="install-title">
+			<div class="section-heading"><p class="eyebrow">From VPS to VPN — without a terminal</p><h2 id="install-title"><span>Set up your own VPN in the browser.</span></h2></div>
+			<div class="install-setup"><p class="lead">Paste this link into your provider's Post-install script URL field when you create the VPS. Outpost will be ready when the server starts.</p><div class="install-url"><span>Post-install script URL · Latest signed release</span><div><code>https://outpostvpn.xyz/install.sh</code><button type="button" data-copy="https://outpostvpn.xyz/install.sh" data-copy-label="Copy" data-copied-label="Copied">Copy</button></div></div></div>
+			<div class="install-flow"><div class="wide-visual"><img src="/assets/images/install-flow.webp" width="1942" height="809" alt="" loading="lazy" decoding="async"></div><ol class="step-grid"><li><span class="step-number">01</span><div><h3>Create the VPS</h3><p>Create a fresh VPS in your provider panel and paste the Post-install link before launch.</p><span class="step-requirement">Requires a clean Ubuntu 24.04 amd64 VPS</span></div></li><li><span class="step-number">02</span><div><h3>Outpost installs</h3><p>Outpost installs automatically, prepares a temporary HTTPS certificate, and becomes available at your server's IP address as soon as the VPS starts.</p></div></li><li><span class="step-number">03</span><div><h3>Continue in the browser</h3><p>Open that address in any browser and connect your domain for a permanent HTTPS certificate. Then manage connections, routing, profiles, updates, and the rest of your VPN there.</p></div></li></ol></div>
+		</section>
+
+		<section class="chapter chapter-blue panel" id="admin" aria-labelledby="panel-title">
+			<div class="panel-heading"><div><p class="eyebrow">Everything in one place</p><h2 id="panel-title"><span>One clear web panel.</span> <span>Your whole VPN.</span></h2></div><div><p class="lead">See server health and traffic, create connections, publish routes, configure Hysteria 2 and Xray, install updates, and maintain the server — all from the browser.</p><ul class="panel-proof"><li>Connections and traffic</li><li>Routes and protocols</li><li>Updates and maintenance</li></ul></div></div>
+			<div class="panel-window"><img src="/assets/images/outpost-dashboard-en.jpg" width="1280" height="720" alt="Outpost web panel showing server health, traffic, and connections" loading="lazy" decoding="async"></div>
+		</section>
+
+		<section class="chapter chapter-light clients" id="apps" aria-labelledby="clients-title">
+			<div class="feature-heading"><p class="eyebrow">One link. Every major platform.</p><h2 id="clients-title"><span>Open internet.</span> <span>Any device.</span></h2></div>
+			<div class="feature-row"><p class="lead">Outpost works with a growing range of compatible VPN clients across iOS, macOS, Android, Windows, and Linux. Pick the app you prefer and add the connection with a link or QR code.</p><div class="clients-visual visual"><img src="/assets/images/client-devices-v3.webp" width="1672" height="941" alt="" loading="lazy" decoding="async"><ul class="platforms"><li>iOS</li><li>macOS</li><li>Android</li><li>Windows</li><li>Linux</li></ul></div></div>
+		</section>
+
+		<section class="chapter chapter-blue blocking" id="protocols" aria-labelledby="blocking-title">
+			<div class="feature-heading"><p class="eyebrow">Built for heavy blocking</p><h2 id="blocking-title"><span>Two ways through.</span></h2></div>
+			<div class="feature-row"><p class="lead">Outpost gives compatible clients two encrypted ways to reach the same server. Both are built for difficult networks. Set their priority centrally, and add future transports without replacing every client link.</p><div class="blocking-visual visual"><img src="/assets/images/protocol-paths-v6.webp" width="1670" height="702" alt="" loading="lazy" decoding="async"></div></div>
+		</section>
+
+		<section class="chapter chapter-blue sync" id="why" aria-labelledby="sync-title">
+			<div class="split-copy"><div><p class="eyebrow">Split tunneling, managed centrally</p><h2 id="sync-title"><span>Only the traffic that needs Outpost goes through Outpost.</span></h2><p class="lead">Blocked and selected destinations travel through your server. Local services and anything you choose can connect directly, keeping local speed and location.</p></div><div class="accent-copy"><h3><span>Change the rules in one place.</span></h3><p>Outpost publishes the routing policy centrally. Compatible clients download updates automatically through the same subscription link — no manual changes on every device.</p></div></div>
+			<div class="sync-visual visual"><img src="/assets/images/split-tunneling-v4.webp" width="1657" height="913" alt="" loading="lazy" decoding="async"></div>
+		</section>
+
+		<section class="chapter chapter-blue trust" aria-labelledby="trust-title">
+			<div class="section-heading centered"><p class="eyebrow">Your server. Your control.</p><h2 id="trust-title"><span>Private by design.</span> <span>Controlled by you.</span></h2></div>
+			<div class="trust-visual"><img src="/assets/images/trust-boundaries-v3.webp" width="1774" height="887" alt="" loading="lazy" decoding="async"></div><div class="trust-grid"><article><h3>Open source</h3><p>Transparent and auditable.</p></article><article><h3>Your VPS</h3><p>You own the server and control the data.</p></article><article><h3>No traffic inspection</h3><p>Outpost does not inspect your traffic.</p></article><article><h3>AI-ready</h3><p>Install and manage Outpost through native MCP.</p></article></div>
+		</section>
+	</main>
+		<footer class="site-footer"><a class="brand" href="/"><img src="/assets/images/outpost-mark.png" width="512" height="512" alt=""><span>Outpost VPN</span></a><nav><a href="/docs/how-it-works/">Docs</a><a href="https://github.com/Outpost-VPN/outpost-vpn-server">GitHub</a><a href="/privacy/">Privacy &amp; limitations</a></nav><p>© 2026 Outpost VPN · AGPL-3.0-only</p></footer>
+	</body>
+</html>

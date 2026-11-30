@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "name": "protocol-expansion",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "2e79bde4daceb3ab1084",
+      "name": "separates passwords by protocol and rotates the entire credential family"
+    },
+    {
+      "id": "45cfb8b2c09b8c88c062",
+      "name": "exports only this AWG peer and rejects injected native directives"
+    },
+    {
+      "id": "33ede1c41c6446fac849",
+      "name": "keeps optional runtimes absent until installation and preserves installed versions across pin reconciliation"
+    },
+    {
+      "id": "c56dec1c93cbe0b6b57b",
+      "name": "recovers actual installed versions from managed links after a database restore"
+    },
+    {
+      "id": "fac9790e3a64d147263b",
+      "name": "protects managed listeners and never opens passwordless listeners"
+    },
+    {
+      "id": "44c350abc57bd4d8fc79",
+      "name": "gates modern exports by server installation and explicit client capabilities"
+    },
+    {
+      "id": "0839afd92535dc279502",
+      "name": "includes installed optional engines in create, suspension, rotation and archive"
+    }
+  ]
+}

@@ -1,0 +1,85 @@
+{
+  "format": 1,
+  "name": "routes",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "c87c9ad9e6fdb01a0a4d",
+      "name": "starts with a neutral system policy"
+    },
+    {
+      "id": "5aa3554e077482972b81",
+      "name": "promotes untouched defaults left unpublished by an earlier installation"
+    },
+    {
+      "id": "e3941a75d7ee0e6b2ff3",
+      "name": "does not publish an edited legacy draft automatically"
+    },
+    {
+      "id": "51f054be97adaca6fa7d",
+      "name": "keeps catch-all last and publishes immutable revisions"
+    },
+    {
+      "id": "9e849c7c59deb2322491",
+      "name": "accepts a top-level domain as a suffix and stores it canonically"
+    },
+    {
+      "id": "bf7f558b18a3c3c944fc",
+      "name": "accepts individual IP addresses and stores host prefixes"
+    },
+    {
+      "id": "a17581acd1cbf9149396",
+      "name": "rejects normalized duplicates on create, update and publish"
+    },
+    {
+      "id": "a1079a197325bcb30fb1",
+      "name": "rejects invalid geo rules while saving and in legacy drafts"
+    },
+    {
+      "id": "84650d538a1b0cc695da",
+      "name": "removes an invalid legacy user rule without validating it"
+    },
+    {
+      "id": "932bd4d107deb8194792",
+      "name": "rejects malformed domain and CIDR matchers while saving"
+    },
+    {
+      "id": "1a0fff578fb36a570d8b",
+      "name": "checks ruleset availability before persisting a geo rule"
+    },
+    {
+      "id": "6a5fdd358eccab236b3e",
+      "name": "prepares GeoSite rules on publish and activates the cache after the revision"
+    },
+    {
+      "id": "230edc6396801d2bcfdf",
+      "name": "does not publish when GeoSite preparation fails"
+    },
+    {
+      "id": "dc822bc52427f332ac4c",
+      "name": "publishes a typed route revision event"
+    },
+    {
+      "id": "f9559c8b1b4a0b77faa0",
+      "name": "protects system rules"
+    },
+    {
+      "id": "14bd9b30eac911e46e04",
+      "name": "pins the local-network group first and catch-all last"
+    },
+    {
+      "id": "d4044a4fd27d4b5829ac",
+      "name": "discards draft changes without creating a revision"
+    }
+  ]
+}

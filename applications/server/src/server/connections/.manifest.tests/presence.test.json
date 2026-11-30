@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "name": "presence",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "2425fa9120cbef663b7d",
+      "name": "records combined clients as one online connection"
+    },
+    {
+      "id": "06a2e330b7b9e36519a3",
+      "name": "uses Xray deltas and ignores counter resets"
+    },
+    {
+      "id": "b87b089777ca98a16ed5",
+      "name": "emits first seen, long absence and return once per connection"
+    },
+    {
+      "id": "2bc562c10cd738cc4c1c",
+      "name": "telemetry errors produce unknown without an offline incident"
+    },
+    {
+      "id": "54ed96adba3c464c2d52",
+      "name": "does not probe engine telemetry during setup"
+    }
+  ]
+}

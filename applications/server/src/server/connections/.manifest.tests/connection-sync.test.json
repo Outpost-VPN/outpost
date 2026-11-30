@@ -1,0 +1,49 @@
+{
+  "format": 1,
+  "name": "connection-sync",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "6bde1d524136bad9de6f",
+      "name": "activates immediately when the engine succeeds"
+    },
+    {
+      "id": "e939d9b190d7c62b389f",
+      "name": "suspends and resumes a connection without changing its link"
+    },
+    {
+      "id": "22eb2b71df8036d03cae",
+      "name": "retries interrupted suspension changes without exposing a partial resume"
+    },
+    {
+      "id": "1dac412e341a2ab30ced",
+      "name": "keeps provisioning persistent after an engine failure and retries"
+    },
+    {
+      "id": "35421aafc6ce0b45f67d",
+      "name": "returns interrupted jobs to the retryable queue"
+    },
+    {
+      "id": "1d06ca2e5065d7845444",
+      "name": "rotation invalidates the old link immediately and can be retried"
+    },
+    {
+      "id": "f63b1c9ff19dbc71d58d",
+      "name": "archive closes the link before engine cleanup succeeds"
+    },
+    {
+      "id": "6e2d3cdcb6f94200b21d",
+      "name": "archives a connection that never reached an engine"
+    }
+  ]
+}

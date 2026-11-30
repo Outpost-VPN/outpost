@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "name": "connection-activity",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "0200ada2b142869f8c99",
+      "name": "distinguishes unmeasured resource values from real zero usage"
+    },
+    {
+      "id": "729def104ad09d5fc708",
+      "name": "keeps localized transfer-rate precision across unit boundaries"
+    },
+    {
+      "id": "fe19606633f9b6416d31",
+      "name": "shows the last activity while the current presence remains unknown"
+    },
+    {
+      "id": "40625b3d78cf1f6b151d",
+      "name": "distinguishes unknown activity from a confirmed unused connection"
+    },
+    {
+      "id": "6560283a2d098e8a6652",
+      "name": "keeps online, suspended and pending actions ahead of historical activity"
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "name": "connection-methods",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "0b9f1a1db8d0d5dc76c3",
+      "name": "migrates configured default listeners once, preserving historical order"
+    },
+    {
+      "id": "8234b52d0893ce8ce37b",
+      "name": "saves independent implementations and applies before publishing the new state"
+    },
+    {
+      "id": "19cbb754366fe4448a59",
+      "name": "rejects uninstalled cores, unsupported server transports, reserved and overlapping sockets"
+    },
+    {
+      "id": "e696b3a127a47aaab342",
+      "name": "reorders methods independently of engine and permits an intentionally empty configuration"
+    },
+    {
+      "id": "7811fc70e3f4d5252815",
+      "name": "renders and exports the same settings across server providers and filters by the client profile"
+    },
+    {
+      "id": "fb77c37aa56575e5c3cd",
+      "name": "restores the runtime snapshot if publishing the settings transaction fails"
+    },
+    {
+      "id": "73138e8959112be4e463",
+      "name": "health and firewall ports follow configured listeners and headless states"
+    }
+  ]
+}

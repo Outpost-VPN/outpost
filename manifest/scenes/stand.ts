@@ -1,0 +1,106 @@
+import { tmpdir } from "node:os";
+import { extname, join, normalize, resolve } from "node:path";
+
+const root = resolve(import.meta.dir, "../..");
+const serverDir = resolve(root, "applications/server");
+const websiteDist = resolve(root, "applications/website/dist");
+
+const port = Number(process.env.OUTPOST_STAND_PORT ?? 4329);
+const demoDataDir = resolve(process.env.OUTPOST_PREVIEW_DATA_DIR ?? join(tmpdir(), "outpost-preview-stand"));
+
+process.env.OUTPOST_DEMO = "1";
+process.env.OUTPOST_DATA_DIR = demoDataDir;
+process.env.OUTPOST_WEB_ROOT = resolve(serverDir, "public");
+process.env.OUTPOST_LISTEN = `127.0.0.1:${port}`;
+process.env.OUTPOST_DOMAIN = "127.0.0.1";
+process.env.OUTPOST_ORIGIN = `http://127.0.0.1:${port}`;
+
+const { OutpostDatabase } = await import("../../applications/server/src/server/db/database");
+const { HttpApplication } = await import("../../applications/server/src/server/http");
+const { seedDemo } = await import("../../applications/server/src/server/demo");
+
+const db = new OutpostDatabase();
+const app = new HttpApplication(db);
+await seedDemo(app);
+app.monitoring.resources.sample();
+void app.collectMonitoring();
+
+const mime: Record<string, string> = {
+  ".css": "text/css; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".jpg": "image/jpeg",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".webp": "image/webp",
+  ".xml": "application/xml; charset=utf-8",
+};
+
+function isPanelPath(pathname: string): boolean {
+  return (
+    pathname === "/admin" ||
+    pathname.startsWith("/admin/") ||
+    pathname.startsWith("/api/") ||
+    pathname === "/app.js" ||
+    pathname === "/catalog.js" ||
+    pathname === "/brand.css" ||
+    pathname === "/client-compatibility.css" ||
+    pathname === "/readyz" ||
+    pathname === "/healthz" ||
+    pathname.startsWith("/vendor/") ||
+    pathname.startsWith("/brand-mark") ||
+    pathname.startsWith("/assets/apps/") ||
+    pathname.startsWith("/assets/avatars/") ||
+    pathname.startsWith("/assets/devices/") ||
+    pathname.startsWith("/assets/engines/") ||
+    pathname.startsWith("/c/") ||
+    pathname.startsWith("/s/")
+  );
+}
+
+const server = Bun.serve({
+  hostname: "127.0.0.1",
+  port,
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (isPanelPath(url.pathname)) {
+      return app.fetch(request);
+    }
+
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(url.pathname);
+    } catch {
+      return new Response("Bad Request", { status: 400 });
+    }
+    const requested = decoded.endsWith("/") ? `${decoded}index.html` : decoded;
+    const relative = normalize(requested).replace(/^[/\\]+/, "");
+    let filePath = join(websiteDist, relative);
+    if (!filePath.startsWith(websiteDist)) return new Response("Forbidden", { status: 403 });
+    let file = Bun.file(filePath);
+    if (!(await file.exists()) && !extname(filePath)) {
+      filePath = join(filePath, "index.html");
+      file = Bun.file(filePath);
+    }
+    if (!(await file.exists())) {
+      return new Response(Bun.file(join(websiteDist, "404.html")), {
+        status: 404,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    }
+    return new Response(file, {
+      headers: { "content-type": mime[extname(filePath)] ?? "application/octet-stream" },
+    });
+  },
+});
+
+console.log(`Outpost Preview Stand ready at ${server.url}`);
+
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.on(signal, () => {
+    db.close();
+    server.stop(true);
+    process.exit(0);
+  });
+}

@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "name": "mcp-http",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "b4dcb9696e191834711b",
+      "name": "a standard HTTP MCP client initializes and updates the same settings as the panel"
+    },
+    {
+      "id": "d30be8e7e0fbffbc1716",
+      "name": "requires an active API token on every request, never a browser session or URL token"
+    },
+    {
+      "id": "bd14c67257abf28ec7ce",
+      "name": "isolates concurrent tokens and preserves scoped API permissions and validation"
+    },
+    {
+      "id": "f0465aac9dac68463ad3",
+      "name": "rejects foreign origins and hosts and implements the stateless HTTP transport contract"
+    },
+    {
+      "id": "a0d57e04eba97a9317d6",
+      "name": "does not inherit the anonymous demo owner or expose MCP during setup"
+    }
+  ]
+}

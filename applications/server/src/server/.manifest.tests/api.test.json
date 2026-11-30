@@ -1,0 +1,89 @@
+{
+  "format": 1,
+  "name": "api",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "b8a5df3c728195041527",
+      "name": "separates installed engines from methods and exports only compatible enabled endpoints"
+    },
+    {
+      "id": "511b16dcd6e1492e54c1",
+      "name": "public health endpoints are available and protected endpoints require a session"
+    },
+    {
+      "id": "505eb96463ec9b58cc7c",
+      "name": "only a browser owner can issue and revoke a single-use invitation"
+    },
+    {
+      "id": "a175253c4398a6bae72f",
+      "name": "scoped settings writes immediately update existing subscription URLs and ETags"
+    },
+    {
+      "id": "d872d0789e07d329f68c",
+      "name": "selects setup only for the forced IP surface and removes legacy setup pages"
+    },
+    {
+      "id": "2f97abba378a0d52ed62",
+      "name": "normalizes, deduplicates and deletes legacy-invalid routes"
+    },
+    {
+      "id": "dfa4494be113804acd04",
+      "name": "only the dedicated secret scope can read subscription links"
+    },
+    {
+      "id": "ef297a452fd0f0aa71f9",
+      "name": "requires a name and creates connections with one secret link"
+    },
+    {
+      "id": "046fcb994d85766c678a",
+      "name": "renames, rotates and archives a connection"
+    },
+    {
+      "id": "8975b8c7b6482f0a25c6",
+      "name": "API tokens rotate connections only through a matching confirmation"
+    },
+    {
+      "id": "bef6d86cfb338e930e57",
+      "name": "rejects physical-device fields and all removed APIs"
+    },
+    {
+      "id": "05eac480ead9a8251a7a",
+      "name": "returns 202 while activation is queued for retry"
+    },
+    {
+      "id": "53516997f74264d1d3c3",
+      "name": "application profiles support GET, HEAD, ETag, no-store, lazy QR and legacy 410 semantics"
+    },
+    {
+      "id": "b3a44b50a7df04f7192e",
+      "name": "Happ subscription refreshes when routes change while its connection links stay the same"
+    },
+    {
+      "id": "8d0aff2872cd16b3be0e",
+      "name": "universal subscriptions preserve legacy client formats and browser catalog access"
+    },
+    {
+      "id": "e05c44704fb5a3638d7e",
+      "name": "connection appearance and owner timezone remain editable"
+    },
+    {
+      "id": "308851c4479baea8ec7c",
+      "name": "persists the owner language and rejects unknown locales with a stable localized error"
+    },
+    {
+      "id": "7e337a21ecb01ddd8dfb",
+      "name": "localizes public errors and server pages from an explicit locale"
+    }
+  ]
+}

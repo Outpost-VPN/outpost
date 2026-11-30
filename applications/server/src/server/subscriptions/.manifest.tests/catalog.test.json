@@ -1,0 +1,85 @@
+{
+  "format": 1,
+  "name": "catalog",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "72b3d0441009e779baa5",
+      "name": "catalog v8 is complete and every application has explicit pricing"
+    },
+    {
+      "id": "952f853db241abaad5bd",
+      "name": "app support describes the actual enabled methods across server engines"
+    },
+    {
+      "id": "0c8197920a4d5dcaad6a",
+      "name": "manual profiles expose routing exceptions and requirements only for selected methods"
+    },
+    {
+      "id": "9876daa5fa9542ca0913",
+      "name": "AnyTLS-only subscriptions show usable apps and the required app or core versions"
+    },
+    {
+      "id": "fc119dc580c2928dd34e",
+      "name": "new profile links respect app-specific capabilities and keep basic subscription URLs stable"
+    },
+    {
+      "id": "e0e35a86b741d7fa5a86",
+      "name": "prioritizes full routes and the most configured protocols before platform preferences"
+    },
+    {
+      "id": "adc3be376881d9bca2c8",
+      "name": "full routes outrank limited routes even with fewer compatible protocols"
+    },
+    {
+      "id": "e20c08b10bdd51768733",
+      "name": "ranking counts distinct active protocols and changes with server availability"
+    },
+    {
+      "id": "530f45ea7ce3006ac189",
+      "name": "flat owner catalog supplies the same platform order and primary choices as the public page"
+    },
+    {
+      "id": "13120f94d2db58add24e",
+      "name": "exposes stable app profiles, lazy QR and only verified deep links"
+    },
+    {
+      "id": "f89df2667bde5a75026f",
+      "name": "Clash Mi is available on every platform with its own import scheme and supported modern methods"
+    },
+    {
+      "id": "728cfc2e809d38375cc3",
+      "name": "all application and advanced labels exist in four locales"
+    },
+    {
+      "id": "bcfcc91052025e60c5e1",
+      "name": "detects desktop and mobile operating systems"
+    },
+    {
+      "id": "8e3cf4c11f9fc6eabccc",
+      "name": "browser catalog is responsive, app-oriented and does not expose the connection name"
+    },
+    {
+      "id": "9b28b3b9899a7703d7d2",
+      "name": "renders Persian RTL while app names, profiles and transports stay technical"
+    },
+    {
+      "id": "3bb3f7386ceabd19e96a",
+      "name": "admin connection dialog uses the same flat application model"
+    },
+    {
+      "id": "0db3917bdacd99b2323b",
+      "name": "shared compatibility markup escapes profile content before insertion into the panel"
+    }
+  ]
+}

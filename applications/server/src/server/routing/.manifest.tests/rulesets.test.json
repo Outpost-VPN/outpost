@@ -1,0 +1,49 @@
+{
+  "format": 1,
+  "name": "rulesets",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "3acb10c61fe463f75933",
+      "name": "installs a checked bundle and rejects unknown published codes"
+    },
+    {
+      "id": "b081eeaa1572f8d992ad",
+      "name": "signature and checksum failures retain the previous working version"
+    },
+    {
+      "id": "579c5647e9a92130b0d8",
+      "name": "keeps the active version and two previous bundles"
+    },
+    {
+      "id": "ebdd45a49372e9433219",
+      "name": "re-downloads a recently checked legacy bundle that has no GeoSite database"
+    },
+    {
+      "id": "5cb4a4dfd025538cef73",
+      "name": "warms published GeoSite categories before activating a downloaded bundle"
+    },
+    {
+      "id": "f452047ca3f5746c92c4",
+      "name": "warms a newly published GeoSite category before a subscription request"
+    },
+    {
+      "id": "150257f1dcac9585cd7d",
+      "name": "retains the active bundle and warm cache when an update omits a published code"
+    },
+    {
+      "id": "669a1aba0cc71ba73d3c",
+      "name": "retains the active bundle when staged GeoSite domains cannot be materialized"
+    }
+  ]
+}

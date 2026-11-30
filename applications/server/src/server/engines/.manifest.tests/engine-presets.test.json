@@ -1,0 +1,53 @@
+{
+  "format": 1,
+  "name": "engine-presets",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "b2fd109bffe1e70bec1f",
+      "name": "enables authenticated Hysteria speedtest while retaining an explicit user opt-out"
+    },
+    {
+      "id": "4275931c02c557353caa",
+      "name": "adds the protected sing-box API while preserving existing settings"
+    },
+    {
+      "id": "6153e5e6fa3fe86c197c",
+      "name": "keeps Hysteria user changes and adds new system ACL entries"
+    },
+    {
+      "id": "27f20395fe7d26cc66ae",
+      "name": "merges Xray arrays by stable tags and routing rules by value"
+    },
+    {
+      "id": "695423abae17595075d2",
+      "name": "preserves a user deletion when the preset did not change that field"
+    },
+    {
+      "id": "c117236e70307b6850a0",
+      "name": "reports a collision when user and preset add the same array tag differently"
+    },
+    {
+      "id": "0dc91ff4515c54b29acd",
+      "name": "reconciles an existing revision once and records the new preset version"
+    },
+    {
+      "id": "2d0b01212b3e10bb2069",
+      "name": "leaves a conflicting active revision untouched for manual resolution"
+    },
+    {
+      "id": "31000e7ad8abb13c5fd4",
+      "name": "rebases rollback of an old revision onto the current protected preset"
+    }
+  ]
+}

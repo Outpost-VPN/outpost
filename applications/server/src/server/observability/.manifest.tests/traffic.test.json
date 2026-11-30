@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "name": "traffic",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "2e1d7e84c2c1102adf70",
+      "name": "filters ranges and connections, bounds automatic series and preserves exact totals"
+    },
+    {
+      "id": "e01fb5205e1411d4bafd",
+      "name": "computes connection deltas and handles engine counter resets"
+    },
+    {
+      "id": "529932d15c4f37e13efe",
+      "name": "parses Xray user counters"
+    },
+    {
+      "id": "d8bd6887897beb4d808d",
+      "name": "uses the owner timezone for calendar periods"
+    }
+  ]
+}

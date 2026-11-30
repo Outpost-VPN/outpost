@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "name": "independent-engines",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "e90529bcc505791757a1",
+      "name": "independent candidates survive startup, require exact confirmation and do not modify installed versions"
+    },
+    {
+      "id": "c57cb91de77d0c653dd7",
+      "name": "privileged resolution reconstructs known official assets and rejects substituted metadata"
+    },
+    {
+      "id": "d3ae254d87bdeca6ab0b",
+      "name": "AWG standalone bundles require their own signed asset and report a missing build without a panel requirement"
+    }
+  ]
+}

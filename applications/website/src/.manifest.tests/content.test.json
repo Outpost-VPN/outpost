@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "name": "content",
+  "inputs": [
+    "applications/website/package.json",
+    "applications/website/bun.lock",
+    "applications/website/bunfig.toml",
+    "applications/website/tsconfig.json",
+    "applications/website/src/**",
+    "applications/website/scripts/**",
+    "applications/website/public/**",
+    "applications/website/dist/**"
+  ],
+  "cases": [
+    {
+      "id": "9090c116ad0aa2d7f8ae",
+      "name": "every locale has every content page"
+    },
+    {
+      "id": "8fa06c19e1fd38ee508a",
+      "name": "public copy contains no legacy brand"
+    },
+    {
+      "id": "544266255950d489010f",
+      "name": "routes are unique per locale"
+    }
+  ]
+}

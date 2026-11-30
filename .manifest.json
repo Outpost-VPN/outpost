@@ -1,0 +1,21 @@
+{
+  "version": {
+    "value": "0.0.25",
+    "fingerprint": "7349a2f88e4de9f0045b01ef6a7fea2c16c9da25630996ef3b5690a261214abf",
+    "at": 1793198604150
+  },
+  "toolBindings": {
+    "infrastructure": "87b2e415-6c64-49b9-9945-450098d6ff1b",
+    "showcase": {
+      "owner": "23f376f2-12da-4466-abd4-46d0419c8966"
+    }
+  },
+  "projectTools": {
+    "build": {
+      "command": [
+        "bun",
+        "manifest/infrastructure/build.ts"
+      ]
+    }
+  }
+}

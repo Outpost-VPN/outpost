@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-Hans" dir="ltr">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<meta name="color-scheme" content="light">
+		<meta name="theme-color" content="#0b52d6">
+		<meta name="description" content="创建 VPS 时自动安装，或连接到已经运行的全新服务器并执行一条命令。">
+		<meta property="og:type" content="website">
+		<meta property="og:site_name" content="Outpost">
+		<meta property="og:title" content="安装 Outpost — Outpost VPN">
+		<meta property="og:description" content="创建 VPS 时自动安装，或连接到已经运行的全新服务器并执行一条命令。">
+		<meta property="og:url" content="https://outpostvpn.xyz/zh/docs/install/">
+		<meta property="og:image" content="https://outpostvpn.xyz/og.svg">
+		<meta name="twitter:card" content="summary_large_image">
+		<link rel="canonical" href="https://outpostvpn.xyz/zh/docs/install/">
+		<link rel="alternate" hreflang="en" href="https://outpostvpn.xyz/docs/install/">
+		<link rel="alternate" hreflang="ru" href="https://outpostvpn.xyz/ru/docs/install/">
+		<link rel="alternate" hreflang="zh-Hans" href="https://outpostvpn.xyz/zh/docs/install/">
+		<link rel="alternate" hreflang="fa" href="https://outpostvpn.xyz/fa/docs/install/">
+		<link rel="alternate" hreflang="x-default" href="https://outpostvpn.xyz/docs/install/">
+		<link rel="icon" href="/favicon-v2.png" type="image/png" sizes="512x512">
+		<link rel="icon" href="/favicon-v2-32.png" type="image/png" sizes="32x32">
+		<link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
+		<link rel="manifest" href="/manifest.webmanifest">
+		<link rel="stylesheet" href="/assets/site.css">
+		<title>安装 Outpost — Outpost VPN</title>
+		<script type="module" src="/assets/site.js"></script>
+	</head>
+	<body class="docs-page">
+		<header class="site-header">
+		<div class="header-identity"><a class="brand" href="/zh/" aria-label="Outpost VPN — 首页"><img src="/assets/images/outpost-mark.png" width="512" height="512" alt=""><span>Outpost VPN</span></a><span class="beta-badge">Beta</span></div>
+		<nav class="desktop-nav" aria-label="菜单">
+			<a href="/zh/docs/how-it-works/" class="is-active" aria-current="true">文档</a><a href="https://github.com/Outpost-VPN/outpost-vpn-server">GitHub</a>
+		</nav>
+		<div class="header-actions"><details class="language"><summary aria-label="语言"><span class="language-current"><span class="language-flag" aria-hidden="true">🇨🇳</span><span>简体中文</span></span></summary><div><a lang="en" dir="ltr" href="/docs/install/"><span class="language-option"><span class="language-flag" aria-hidden="true">🇬🇧</span><span>English</span></span><small>EN</small></a><a lang="ru" dir="ltr" href="/ru/docs/install/"><span class="language-option"><span class="language-flag" aria-hidden="true">🇷🇺</span><span>Русский</span></span><small>RU</small></a><a lang="zh-Hans" dir="ltr" href="/zh/docs/install/" aria-current="page"><span class="language-option"><span class="language-flag" aria-hidden="true">🇨🇳</span><span>简体中文</span></span><small>中文</small></a><a lang="fa" dir="rtl" href="/fa/docs/install/"><span class="language-option"><span class="language-flag" aria-hidden="true">🇮🇷</span><span>فارسی</span></span><small>فا</small></a></div></details><a class="button button-small" href="/zh/docs/install/">安装</a></div>
+		<details class="mobile-menu"><summary>菜单</summary><nav><a href="/zh/docs/how-it-works/" class="is-active" aria-current="true">文档</a><a href="https://github.com/Outpost-VPN/outpost-vpn-server">GitHub</a></nav></details>
+	</header>
+		<main class="article-shell"><aside class="docs-nav"><a href="/zh/docs/how-it-works/">Outpost VPN 的工作方式</a><a href="/zh/docs/install/" aria-current="page">安装 Outpost</a><a href="/zh/docs/first-connection/">创建第一个连接</a><a href="/zh/docs/routing/">路由</a><a href="/zh/docs/operations/">运维与恢复</a><a href="/zh/docs/security/">安全模型</a><a href="/zh/docs/troubleshooting/">故障排除</a></aside><article class="article"><p class="eyebrow">文档</p><h1>安装 Outpost</h1><p class="article-lead">创建 VPS 时自动安装，或连接到已经运行的全新服务器并执行一条命令。</p><section><h2>服务器要求</h2><p>使用带公共 IPv4 的全新 Ubuntu 24.04 amd64 VPS。</p><ul><li>至少 1 GB 内存与 10 GB 可用磁盘</li><li>TCP 22、80、443 可访问</li><li>UDP 443 可访问</li><li>80/443 端口没有其他 Web 服务或 VPN</li></ul></section><section><h2>方式一：创建 VPS 时安装</h2><p>如果服务商支持 Post-install 脚本 URL，请在创建或重装 VPS 时粘贴下方链接。服务器首次启动后，Outpost 会自动安装。</p><div class="command"><code>https://outpostvpn.xyz/install.sh</code><button type="button" data-copy="https://outpostvpn.xyz/install.sh" data-copy-label="复制" data-copied-label="已复制">复制</button></div><aside class="note">不同服务商使用的字段名称不同，请选择接受启动脚本 URL 的字段。</aside></section><section><h2>方式二：安装到已运行的 VPS</h2><p>打开终端，通过 SSH 以 root 身份连接服务器，或使用服务商的网页控制台。将 SERVER_IP 替换为公共地址，然后执行安装命令。</p><div class="command"><code>ssh root@SERVER_IP</code><button type="button" data-copy="ssh root@SERVER_IP" data-copy-label="复制" data-copied-label="已复制">复制</button></div><div class="command"><code>curl -fsSLo /tmp/outpost-install https://outpostvpn.xyz/install.sh &amp;&amp; sudo bash /tmp/outpost-install</code><button type="button" data-copy="curl -fsSLo /tmp/outpost-install https://outpostvpn.xyz/install.sh &amp;&amp; sudo bash /tmp/outpost-install" data-copy-label="复制" data-copied-label="已复制">复制</button></div><aside class="note">安装程序先把脚本保存到文件并验证签名发布版本，然后才以 root 身份安装。</aside></section><section><h2>在浏览器中继续</h2><p>安装结束后，在浏览器中打开 https://SERVER_IP/。选择免费主机名或自己的域名，等待 DNS 与最终证书完成，然后在永久域名上创建所有者 passkey。</p><aside class="note">IP 地址是固定的初始设置入口，并非一次性安装链接。</aside></section></article></main>
+		<footer class="site-footer"><a class="brand" href="/zh/"><img src="/assets/images/outpost-mark.png" width="512" height="512" alt=""><span>Outpost VPN</span></a><nav><a href="/zh/docs/how-it-works/">文档</a><a href="https://github.com/Outpost-VPN/outpost-vpn-server">GitHub</a><a href="/zh/privacy/">隐私与限制</a></nav><p>© 2026 Outpost VPN · AGPL-3.0-only</p></footer>
+	</body>
+</html>

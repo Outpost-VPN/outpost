@@ -1,0 +1,57 @@
+{
+  "format": 1,
+  "name": "monitoring",
+  "inputs": [
+    "applications/server/package.json",
+    "applications/server/bun.lock",
+    "applications/server/bunfig.toml",
+    "applications/server/tsconfig.json",
+    "applications/server/src/**",
+    "applications/server/agent/internal/policy/**",
+    "applications/server/infra/**",
+    "applications/server/scripts/**",
+    "applications/server/.github/workflows/**"
+  ],
+  "cases": [
+    {
+      "id": "60468c469259a743850a",
+      "name": "uses SNI for domains but not for trusted IP certificates"
+    },
+    {
+      "id": "90b1f301971861e8a87c",
+      "name": "emits one incident after two failures and one recovery"
+    },
+    {
+      "id": "3080eeae82dd8b82604a",
+      "name": "tracks disk and TLS warning, critical and recovery thresholds"
+    },
+    {
+      "id": "72e9b4a8d1cb3a9fa602",
+      "name": "keeps expected setup services and a fresh short-lived IP certificate healthy"
+    },
+    {
+      "id": "ea827bbce8b44f46e01d",
+      "name": "uses renewal-aware warning and critical thresholds for setup certificates"
+    },
+    {
+      "id": "cdd7694d20ac6d554d19",
+      "name": "clears rc.10 setup false positives once"
+    },
+    {
+      "id": "50ee8757f9fb7fdbf44a",
+      "name": "keeps a compact rolling network-rate history in the monitor snapshot"
+    },
+    {
+      "id": "03c92fa5dacd048d49f5",
+      "name": "keeps the concrete TLS probe error in the public monitor snapshot"
+    },
+    {
+      "id": "41bc4fd2db7363091f15",
+      "name": "reports XHTTP and gRPC listeners separately"
+    },
+    {
+      "id": "34800143defc299ba986",
+      "name": "refreshes live service states without replacing the rest of the monitor snapshot"
+    }
+  ]
+}
