@@ -109,10 +109,11 @@ fixture() {
   # shellcheck source=/dev/null
   . /etc/outpost/outpost.env
   set +a
-  "$bun_binary" "$source_root/scripts/release-smoke-fixture.ts" "$1" "$source_root"
+  "$bun_binary" "$source_root/scripts/release-smoke-fixture.ts" "$1" "${2:-$source_root}"
 }
 ready
-"$bun_binary" "$source_root/scripts/release-smoke-fixture.ts" baseline "$lab/legacy-source"before_hysteria=$(systemctl show -p MainPID --value hysteria-server)
+fixture baseline "$lab/legacy-source"
+before_hysteria=$(systemctl show -p MainPID --value hysteria-server)
 before_xray=$(systemctl show -p MainPID --value xray)
 test "$before_hysteria" -gt 0
 test "$before_xray" -gt 0
