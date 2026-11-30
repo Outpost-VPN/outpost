@@ -11,7 +11,10 @@ if (!localLab && (process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_EN
 const [mode, source] = Bun.argv.slice(2);
 if (!source || !["seed", "baseline", "expanded", "verify", "restored", "diagnostics"].includes(mode!)) throw new Error("Expected fixture mode and source directory");
 const root = resolve(source);
-const { OutpostDatabase } = await import(join(root, "src/server/db/database.ts"));
+const databaseModule = existsSync(join(root, "src/server/db/database.ts"))
+  ? join(root, "src/server/db/database.ts")
+  : join(root, "src/server/database.ts");
+const { OutpostDatabase } = await import(databaseModule);
 const { HttpApplication } = await import(join(root, "src/server/http.ts"));
 const db = new OutpostDatabase();
 const app = new HttpApplication(db);
@@ -42,8 +45,7 @@ async function profileFingerprint(profile: Profile) {
   return hash({contentType, value: canonical(value)});
 }
 
-function identity() {
-  return {
+function identity() {  return {
     owner: db.raw.query("SELECT id FROM owners ORDER BY id").all(),
     passkeys: db.raw.query("SELECT id, owner_id, hex(public_key) AS key, counter FROM passkeys ORDER BY id").all(),
     credentials: app.connections.activeCredentials().map((entry: any) => ({
