@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "files": [
+    "manifest/scenes/stand.ts"
+  ],
+  "run": "23f376f2-12da-4466-abd4-46d0419c8966",
+  "standUrl": "http://127.0.0.1:4329/admin/"
+}
