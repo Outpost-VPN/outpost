@@ -3,7 +3,7 @@ import { extname, join, normalize, resolve } from "node:path";
 
 const root = resolve(import.meta.dir, "../..");
 const serverDir = resolve(root, "applications/server");
-const websiteDist = resolve(root, "applications/website/dist");
+const websiteDist = resolve(root, "manifest/releases/builds/website");
 
 const port = Number(process.env.OUTPOST_STAND_PORT ?? 4329);
 const demoDataDir = resolve(process.env.OUTPOST_PREVIEW_DATA_DIR ?? join(tmpdir(), "outpost-preview-stand"));

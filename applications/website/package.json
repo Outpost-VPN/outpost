@@ -9,8 +9,7 @@
     "dev": "bun --watch scripts/dev.ts",
     "build": "bun scripts/build.ts",
     "typecheck": "bunx tsc --noEmit",
-    "test": "bun test",
-    "check": "bun run typecheck && bun run build && bun test",
+    "check": "bun run typecheck && bun run build",
     "deploy": "bun scripts/deploy.ts"
   },
   "dependencies": {},

@@ -78,7 +78,7 @@ set +a
 
 # Seed through the baseline's application owners, never through a deployed DB.
 mkdir "$lab/legacy-source"
-git -C "$source_root" archive "v$baseline" | tar -x -C "$lab/legacy-source"
+git -C "$(git -C "$source_root" rev-parse --show-toplevel)" archive "v$baseline" | tar -x -C "$lab/legacy-source"
 ln -s "$source_root/node_modules" "$lab/legacy-source/node_modules"
 OUTPOST_DEMO=1 OUTPOST_ENV=development "$bun_binary" "$source_root/scripts/release-smoke-fixture.ts" seed "$lab/legacy-source"
 /opt/outpost/current/infra/scripts/install-engines
@@ -112,8 +112,7 @@ fixture() {
   "$bun_binary" "$source_root/scripts/release-smoke-fixture.ts" "$1" "$source_root"
 }
 ready
-"$bun_binary" "$source_root/scripts/release-smoke-fixture.ts" baseline "$lab/legacy-source"
-before_hysteria=$(systemctl show -p MainPID --value hysteria-server)
+"$bun_binary" "$source_root/scripts/release-smoke-fixture.ts" baseline "$lab/legacy-source"before_hysteria=$(systemctl show -p MainPID --value hysteria-server)
 before_xray=$(systemctl show -p MainPID --value xray)
 test "$before_hysteria" -gt 0
 test "$before_xray" -gt 0

@@ -1,19 +1,13 @@
 import { cp, mkdir, rm } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { copies } from "../src/content.ts";
 import { href, locales, origin, pages, releasesApi, repositorySlug, type Locale, type Page } from "../src/config.ts";
 import { renderNotFound, renderPage } from "../src/render.ts";
 
 export const root = join(import.meta.dir, "..");
-export const dist = join(root, "dist");
+export const dist = resolve(process.env.OUTPOST_WEBSITE_DIST ?? join(root, "../../manifest/releases/builds/website"));
 
 export async function build(): Promise<void> {
-	if (process.env.CF_PAGES === "1") {
-		if (!await Bun.file(join(dist, "index.html")).exists()) throw new Error("Committed dist is missing. Run bun run deploy locally.");
-		console.log("Using the committed production build from dist");
-		return;
-	}
-
 	await rm(dist, { recursive: true, force: true });
 	await mkdir(dist, { recursive: true });
 	await cp(join(root, "public"), dist, { recursive: true, filter: (path) => !basename(path).startsWith(".manifest") });
@@ -49,7 +43,7 @@ export async function build(): Promise<void> {
 		],
 	}, null, 2));
 
-	console.log(`Built ${locales.length * pages.length} static pages in dist`);
+	console.log(`Built ${locales.length * pages.length} static pages in ${dist}`);
 }
 
 function file(locale: Locale, page: Page): string {
