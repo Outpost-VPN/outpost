@@ -63,11 +63,11 @@
     "file": "mihomo.yaml",
     "format": "YAML",
     "optional": true,
-    "version": "1.19.32",
-    "sha256": "306f81e723e60ce6b828899a6fe83e1d00e9ecefb2dc8d4d849312a5bc00efdc",
+    "version": "1.19.34",
+    "sha256": "0c07340a01408d033dda4088ea2a4c1e4d82aeed7b2f84f7c046e93b6ff3290c",
     "repository": "MetaCubeX/mihomo",
-    "tag": "v1.19.32",
-    "asset": "mihomo-linux-amd64-v1-v1.19.32.gz",
+    "tag": "v1.19.34",
+    "asset": "mihomo-linux-amd64-v1-v1.19.34.gz",
     "archive": "gzip",
     "binary": "mihomo",
     "protocols": {
@@ -81,6 +81,20 @@
       "trusttunnel": {
         "name": "TrustTunnel",
         "port": 2443,
+        "networks": [
+          "tcp"
+        ]
+      },
+      "sudoku": {
+        "name": "Sudoku",
+        "port": 4443,
+        "networks": [
+          "tcp"
+        ]
+      },
+      "mieru": {
+        "name": "Mieru",
+        "port": 5443,
         "networks": [
           "tcp"
         ]

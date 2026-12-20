@@ -1,7 +1,7 @@
 import type { ConnectionMethod } from "@outpost/shared/connection-methods";
 import type { ConnectionCredential, EngineId } from "../models";
 import { config } from "../config";
-import { protocolCredential } from "../connections/protocol-credentials";
+import { anytlsWrapperCredentials, hy2ObfsPassword, protocolCredential, sudokuKey, sudokuPathRoot } from "../connections/protocol-credentials";
 
 function tlsPaths() {
   return {
@@ -25,25 +25,72 @@ export function mihomoListeners(methods: readonly ConnectionMethod[], credential
         "private-key": key,
       };
       if (protocol === "anytls") {
+        const users = Object.fromEntries(credentials.map((credential) => {
+          const user = protocolCredential(credential, "anytls");
+          return [user.username, user.password];
+        }));
+        const wrapper = settings.tlsWrapper;
+        const dest = settings.wrapperDest?.trim();
+        if (wrapper && wrapper !== "none" && dest) {
+          // Mihomo forbids root certificate/private-key when ShadowTLS, ResTLS or JLS is enabled.
+          const { certificate: _cert, "private-key": _key, ...bare } = listener;
+          const auth = anytlsWrapperCredentials(id);
+          const target = `${dest}:443`;
+          if (wrapper === "shadowtls") {
+            return { ...bare, users, "shadow-tls": { enable: true, version: 3, users: [{ name: auth.username, password: auth.password }], handshake: { dest: target } } };
+          }
+          if (wrapper === "restls") {
+            return { ...bare, users, "res-tls": { enable: true, dest: target, password: auth.password } };
+          }
+          return { ...bare, users, "jls-config": { enable: true, users: [{ username: auth.username, password: auth.password }], dest: target } };
+        }
+        return { ...listener, users };
+      }
+      if (protocol === "sudoku") {
+        const { certificate: _cert, "private-key": _key, ...bare } = listener;
+        const mode = settings.sudokuHttpMode ?? "legacy";
         return {
-          ...listener,
+          ...bare,
+          key: sudokuKey(id),
+          "aead-method": "chacha20-poly1305",
+          "padding-min": 2,
+          "padding-max": 7,
+          "table-type": settings.sudokuTable ?? "prefer_ascii",
+          httpmask: { disable: false, mode, ...(mode !== "legacy" ? { "path-root": sudokuPathRoot(id) } : {}) },
+        };
+      }
+      if (protocol === "mieru") {
+        const { certificate: _cert, "private-key": _key, ...bare } = listener;
+        return {
+          ...bare,
+          transport: settings.mieruTransport ?? "TCP",
           users: Object.fromEntries(credentials.map((credential) => {
-            const user = protocolCredential(credential, "anytls");
+            const user = protocolCredential(credential, "mieru");
             return [user.username, user.password];
           })),
         };
       }
       if (protocol === "trusttunnel") {
+        const quic = Boolean(settings.quic);
         return {
           ...listener,
-          network: ["tcp"],
+          network: quic ? ["tcp", "udp"] : ["tcp"],
+          ...(quic && settings.congestionController ? { "congestion-controller": settings.congestionController } : {}),
           users: credentials.map((credential) => protocolCredential(credential, "trusttunnel")),
         };
       }
       if (protocol === "hysteria2") {
+        const obfs = settings.obfs;
         return {
           ...listener,
           alpn: ["h3"],
+          ...(obfs === "salamander" || obfs === "gecko"
+            ? {
+                obfs,
+                "obfs-password": hy2ObfsPassword(id),
+                ...(obfs === "gecko" ? { "obfs-min-packet-size": 512, "obfs-max-packet-size": 1200 } : {}),
+              }
+            : {}),
           users: Object.fromEntries(credentials.map((credential) => [credential.hysteria.id, credential.hysteria.password])),
         };
       }
@@ -78,8 +125,18 @@ export function singBoxInbounds(methods: readonly ConnectionMethod[], credential
         };
       }
       if (protocol === "hysteria2") {
+        const obfs = settings.obfs;
         return {
           ...inbound,
+          ...(obfs === "salamander" || obfs === "gecko"
+            ? {
+                obfs: {
+                  type: obfs,
+                  password: hy2ObfsPassword(id),
+                  ...(obfs === "gecko" ? { min_packet_size: 512, max_packet_size: 1200 } : {}),
+                },
+              }
+            : {}),
           users: credentials.map((credential) => ({ name: credential.hysteria.id, password: credential.hysteria.password })),
         };
       }

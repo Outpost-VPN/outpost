@@ -1,7 +1,7 @@
 import type { ConnectionMethod } from "@outpost/shared/connection-methods";
 import type { Connection, ConnectionCredential } from "../models";
 import { config } from "../config";
-import { protocolCredential } from "../connections/protocol-credentials";
+import { anytlsWrapperCredentials, hy2ObfsPassword, protocolCredential, sudokuKey, sudokuPathRoot } from "../connections/protocol-credentials";
 import { amneziaProxy } from "../engines/amneziawg";
 
 export interface ClientEndpoint {
@@ -26,7 +26,15 @@ export function methodLink(method: ConnectionMethod, context: ClientEndpoint) {
   const legacy = method.id === `${method.engine}-${protocol}`;
   const suffix = protocol === "hysteria2" ? "Hysteria" : protocol === "xhttp" ? "XHTTP" : "gRPC";
   const label = encodeURIComponent(legacy ? `${context.connection.name} ${suffix}` : `${context.connection.name} · ${method.name}`);
-  if (protocol === "hysteria2") return `hysteria2://${encodeURIComponent(context.credentials.hysteria.password)}@${host}:${settings.port}/?sni=${context.serverName}&insecure=0#${label}`;
+  if (protocol === "hysteria2") {
+    const query = new URLSearchParams({ sni: context.serverName, insecure: "0" });
+    if (settings.obfs === "salamander" || settings.obfs === "gecko") {
+      query.set("obfs", settings.obfs);
+      query.set("obfs-password", hy2ObfsPassword(method.id));
+    }
+    if (settings.hopPorts) query.set("mport", settings.hopPorts);
+    return `hysteria2://${encodeURIComponent(context.credentials.hysteria.password)}@${host}:${settings.port}/?${query.toString()}#${label}`;
+  }
   return `vless://${context.credentials.xray.id}@${host}:${settings.port}?encryption=none&security=tls&sni=${context.serverName}&fp=${settings.fingerprint ?? "chrome"}&type=${protocol}&${protocol === "xhttp" ? `path=${encodeURIComponent(settings.path!)}&mode=packet-up` : `serviceName=${encodeURIComponent(settings.path!)}&mode=gun`}#${label}`;
 }
 
@@ -34,16 +42,75 @@ export function mihomoOutbound(method: ConnectionMethod, context: ClientEndpoint
   const host = context.server;
   const { protocol, settings } = method;
   const credential = context.credentials;
-  if (protocol === "hysteria2") return { name: method.name, type: "hysteria2", server: host, port: settings.port,
-    password: credential.hysteria.password, sni: context.serverName, "skip-cert-verify": false, alpn: ["h3"] };
+  if (protocol === "hysteria2") {
+    const obfs = settings.obfs;
+    return { name: method.name, type: "hysteria2", server: host, port: settings.port,
+      password: credential.hysteria.password, sni: context.serverName, "skip-cert-verify": false, alpn: ["h3"],
+      ...(obfs === "salamander" || obfs === "gecko"
+        ? {
+            obfs,
+            "obfs-password": hy2ObfsPassword(method.id),
+            ...(obfs === "gecko" ? { "obfs-min-packet-size": 512, "obfs-max-packet-size": 1200 } : {}),
+          }
+        : {}),
+      ...(settings.hopPorts
+        ? { ports: settings.hopPorts, "hop-interval": settings.minHopInterval ?? 30 }
+        : {}) };
+  }
   if (protocol === "xhttp" || protocol === "grpc") return { name: method.name, type: "vless", server: host, port: settings.port,
     uuid: credential.xray.id, udp: true, tls: true, servername: context.serverName, "client-fingerprint": settings.fingerprint ?? "chrome", network: protocol,
     ...(protocol === "xhttp" ? { "xhttp-opts": { path: settings.path, mode: "packet-up" } } : { "grpc-opts": { "grpc-service-name": settings.path } }) };
-  if (protocol === "amneziawg") return { ...amneziaProxy(credential, context.connection.serial, host), name: method.name, port: settings.port };
+  if (protocol === "amneziawg") return { ...amneziaProxy(credential, context.connection.serial, host, undefined, settings.awgProfile ?? "legacy"), name: method.name, port: settings.port };
+  if (protocol === "sudoku") {
+    const mode = settings.sudokuHttpMode ?? "legacy";
+    return {
+      name: method.name,
+      type: "sudoku",
+      server: host,
+      port: settings.port,
+      key: sudokuKey(method.id),
+      "aead-method": "chacha20-poly1305",
+      "padding-min": 2,
+      "padding-max": 7,
+      "table-type": settings.sudokuTable ?? "prefer_ascii",
+      httpmask: {
+        disable: false,
+        mode,
+        ...(mode !== "legacy" ? { tls: true, host: context.serverName, "path-root": sudokuPathRoot(method.id) } : {}),
+      },
+    };
+  }
+  if (protocol === "mieru") {
+    const user = protocolCredential(credential, "mieru");
+    return {
+      name: method.name,
+      type: "mieru",
+      server: host,
+      port: settings.port,
+      transport: settings.mieruTransport ?? "TCP",
+      username: user.username,
+      password: user.password,
+      multiplexing: "MULTIPLEXING_LOW",
+    };
+  }
   const user = protocolCredential(credential, protocol as "anytls" | "trusttunnel");
+  if (protocol === "anytls" && settings.tlsWrapper && settings.tlsWrapper !== "none" && settings.wrapperDest?.trim()) {
+    const auth = anytlsWrapperCredentials(method.id);
+    const dest = settings.wrapperDest.trim();
+    const wrapperOpts = settings.tlsWrapper === "shadowtls"
+      ? { "shadow-tls-opts": { version: 3, password: auth.password } }
+      : settings.tlsWrapper === "restls"
+        ? { "restls-opts": { password: auth.password, "version-hint": "tls13" } }
+        : { "jls-opts": { username: auth.username, password: auth.password } };
+    return { name: method.name, type: "anytls", server: host, port: settings.port,
+      password: user.password, sni: dest, "skip-cert-verify": true,
+      "client-fingerprint": settings.fingerprint ?? "chrome", udp: true, ...wrapperOpts };
+  }
+  const quic = protocol === "trusttunnel" && Boolean(settings.quic);
   return { name: method.name, type: protocol, server: host, port: settings.port,
     ...(protocol === "anytls" ? { password: user.password } : user), sni: context.serverName, "skip-cert-verify": false,
-    "client-fingerprint": settings.fingerprint ?? "chrome", udp: true, ...(protocol === "trusttunnel" ? { quic: false } : {}) };
+    "client-fingerprint": settings.fingerprint ?? "chrome", udp: true,
+    ...(protocol === "trusttunnel" ? { quic, ...(quic && settings.congestionController ? { "congestion-controller": settings.congestionController } : {}) } : {}) };
 }
 
 export function singBoxOutbound(method: ConnectionMethod, context: ClientEndpoint) {
@@ -52,7 +119,33 @@ export function singBoxOutbound(method: ConnectionMethod, context: ClientEndpoin
   const tls = { enabled: true, server_name: context.serverName };
   const fingerprint = settings.fingerprint ?? "chrome";
   const secure = { ...tls, ...(fingerprint !== "none" ? { utls: { enabled: true, fingerprint } } : {}) };
-  if (protocol === "hysteria2") return { ...base, password: context.credentials.hysteria.password, tls };
+  if (protocol === "hysteria2") {
+    const obfs = settings.obfs;
+    const { server_port: _port, ...withoutPort } = base;
+    const minInterval = settings.minHopInterval ?? 30;
+    const maxInterval = settings.maxHopInterval;
+    return {
+      ...(settings.hopPorts
+        ? {
+            ...withoutPort,
+            server_ports: [settings.hopPorts],
+            hop_interval: `${minInterval}s`,
+            ...(maxInterval && maxInterval > minInterval ? { hop_interval_max: `${maxInterval}s` } : {}),
+          }
+        : base),
+      password: context.credentials.hysteria.password,
+      ...(obfs === "salamander" || obfs === "gecko"
+        ? {
+            obfs: {
+              type: obfs,
+              password: hy2ObfsPassword(method.id),
+              ...(obfs === "gecko" ? { min_packet_size: 512, max_packet_size: 1200 } : {}),
+            },
+          }
+        : {}),
+      tls,
+    };
+  }
   if (protocol === "grpc") return { ...base, uuid: context.credentials.xray.id, tls: secure, transport: { type: "grpc", service_name: settings.path } };
   const user = protocolCredential(context.credentials, protocol as "anytls" | "naive");
   return { ...base, ...(protocol === "anytls" ? { password: user.password } : user), tls: protocol === "anytls" ? secure : tls };
@@ -64,5 +157,6 @@ export function xrayMethodOutbound(method: ConnectionMethod, context: ClientEndp
   return { protocol: "vless", tag: `proxy-${suffix}`,
     settings: { vnext: [{ address: context.server, port: settings.port, users: [{ id: context.credentials.xray.id, encryption: "none" }] }] },
     streamSettings: { network: protocol, security: "tls", tlsSettings: { serverName: context.serverName, ...(settings.fingerprint !== "none" ? { fingerprint: settings.fingerprint ?? "chrome" } : {}) },
-      ...(protocol === "xhttp" ? { xhttpSettings: { path: settings.path, mode: "packet-up" } } : { grpcSettings: { serviceName: settings.path, multiMode: false } }) } };
+      ...(protocol === "xhttp" ? { xhttpSettings: { path: settings.path, mode: "packet-up" } } : { grpcSettings: { serviceName: settings.path, multiMode: false } }),
+      ...(settings.fragment ? { finalmask: { tcp: [{ type: "fragment", settings: { packets: "tlshello", lengths: ["10-30"], delays: ["10-30"] } }] } } : {}) } };
 }

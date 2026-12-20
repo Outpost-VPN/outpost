@@ -1,5 +1,5 @@
 import { engineIds, isEngine, type EngineId } from "@outpost/shared/engines";
-import { defaultMethods, methodInputSchema, engineCapabilities, managedEdge, methodNetworks, methodSettings, singletonEngine, type ConnectionMethod } from "@outpost/shared/connection-methods";
+import { defaultMethods, methodInputSchema, engineCapabilities, managedEdge, methodNetworks, methodSettings, parsePortRange, singletonEngine, type ConnectionMethod, type MethodSettings } from "@outpost/shared/connection-methods";
 import { protocols } from "@outpost/shared/protocols";
 import type { OutpostDatabase } from "../db/database";
 import { config } from "../config";
@@ -9,6 +9,12 @@ import {engineApi} from "./engine-api";
 
 const paths = () => ({ xhttp: config.xhttpPath, grpc: config.grpcService });
 const reservedPorts = [8181, 8443, 10000, 10001, ...Object.values(engineApi).map((address) => Number(address.split(":")[1]))];
+const extraOptionKeys = [
+  "obfs", "masqueradeUrl", "hopPorts", "minHopInterval", "maxHopInterval",
+  "awgProfile", "fragment", "quic", "congestionController",
+  "tlsWrapper", "wrapperDest", "sudokuTable", "sudokuHttpMode", "mieruTransport",
+] as const;
+const wrapperHostPattern = /^(?=.{4,180}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 
 type MethodRow = {
   id: string;
@@ -20,17 +26,43 @@ type MethodRow = {
   port: number;
   path: string | null;
   fingerprint: NonNullable<ConnectionMethod["settings"]["fingerprint"]> | null;
+  options_json: string | null;
   updated_at: number;
 };
+
+function extractExtraOptions(settings: MethodSettings): Record<string, unknown> {
+  const options: Record<string, unknown> = {};
+  for (const key of extraOptionKeys) {
+    const value = settings[key];
+    if (value !== undefined && value !== "") options[key] = value;
+  }
+  return options;
+}
+
+function parseExtraOptions(raw: string | null): Partial<MethodSettings> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const options: Record<string, unknown> = {};
+    for (const key of extraOptionKeys) {
+      if (key in parsed && parsed[key] !== undefined && parsed[key] !== null) options[key] = parsed[key];
+    }
+    return options as Partial<MethodSettings>;
+  } catch {
+    return {};
+  }
+}
 
 export class ConnectionMethodStore {
   constructor(protected db: OutpostDatabase) {}
 
   list(): ConnectionMethod[] {
     const rows = this.db.raw.query<MethodRow, []>(
-      "SELECT id, position, engine, protocol, name, enabled, port, path, fingerprint, updated_at FROM connection_methods ORDER BY position",
+      "SELECT id, position, engine, protocol, name, enabled, port, path, fingerprint, options_json, updated_at FROM connection_methods ORDER BY position",
     ).all();
     return rows.map((row) => {
+      const extras = parseExtraOptions(row.options_json);
       const method: ConnectionMethod = {
         id: row.id,
         engine: row.engine,
@@ -41,6 +73,7 @@ export class ConnectionMethodStore {
           port: row.port,
           ...(row.path !== null ? { path: row.path } : {}),
           ...(row.fingerprint !== null ? { fingerprint: row.fingerprint } : {}),
+          ...extras,
         },
         updatedAt: row.updated_at,
       };
@@ -54,10 +87,11 @@ export class ConnectionMethodStore {
     this.db.raw.transaction(() => {
       this.db.raw.exec("DELETE FROM connection_methods");
       const insert = this.db.raw.query(`
-        INSERT INTO connection_methods (id, position, engine, protocol, name, enabled, port, path, fingerprint, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO connection_methods (id, position, engine, protocol, name, enabled, port, path, fingerprint, options_json, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       methods.forEach((method, position) => {
+        const extras = extractExtraOptions(method.settings);
         insert.run(
           method.id,
           position,
@@ -68,6 +102,7 @@ export class ConnectionMethodStore {
           method.settings.port,
           method.settings.path ?? null,
           method.settings.fingerprint ?? null,
+          Object.keys(extras).length ? JSON.stringify(extras) : null,
           method.updatedAt,
         );
       });
@@ -143,7 +178,59 @@ export class ConnectionMethodService extends ConnectionMethodStore {
     if (method.protocol === "xhttp" && !/^\/[A-Za-z0-9_./-]+$/.test(method.settings.path ?? "")) throw new ServiceError(400, "Invalid XHTTP path", undefined, "method.invalid_xhttp_path");
     if (method.protocol === "grpc" && !/^[A-Za-z0-9_.-]+$/.test(method.settings.path ?? "")) throw new ServiceError(400, "Invalid gRPC service name", undefined, "method.invalid_grpc_path");
     if (method.settings.path && !["xhttp", "grpc"].includes(method.protocol)) throw new ServiceError(400, "This protocol has no transport path", undefined, "method.unused_path");
-    if (method.enabled && peers.some((item) => item.enabled && item.settings.port === method.settings.port && methodNetworks(item).some((network) => methodNetworks(method).includes(network)) && !(managedEdge(item) && managedEdge(method)))) throw new ServiceError(409, "Another connection method already uses this port and network", undefined, "method.port_conflict");
+    const { obfs, masqueradeUrl, hopPorts, minHopInterval, maxHopInterval, awgProfile, fragment, quic, congestionController } = method.settings;
+    if ((obfs !== undefined || hopPorts !== undefined || minHopInterval !== undefined || maxHopInterval !== undefined) && method.protocol !== "hysteria2") {
+      throw new ServiceError(400, "These options apply only to Hysteria 2", undefined, "method.unused_option");
+    }
+    if (masqueradeUrl !== undefined && (method.engine !== "hysteria" || method.protocol !== "hysteria2")) {
+      throw new ServiceError(400, "Masquerade URL applies only to the native Hysteria 2 engine", undefined, "method.unused_option");
+    }
+    if (masqueradeUrl && masqueradeUrl !== "local") {
+      let validUrl = false;
+      try {
+        const parsed = new URL(masqueradeUrl);
+        validUrl = parsed.protocol === "https:" && !parsed.username && !parsed.password && Boolean(parsed.hostname);
+      } catch { validUrl = false; }
+      if (!validUrl) throw new ServiceError(400, "Masquerade URL must be a valid https:// URL or 'local'", undefined, "method.invalid_masquerade");
+    }
+    if (hopPorts) {
+      const range = parsePortRange(hopPorts);
+      if (!range) throw new ServiceError(400, "Port hopping range must look like 20000-29999 within 1024-65535 (max span 10000)", undefined, "method.invalid_hop_ports");
+      if (reservedPorts.some((port) => port >= range.start && port <= range.end)) throw new ServiceError(409, "Port hopping range overlaps a reserved port", undefined, "method.reserved_port");
+      if (method.enabled && peers.some((item) => {
+        if (!item.enabled || !methodNetworks(item).includes("udp")) return false;
+        if (item.settings.port >= range.start && item.settings.port <= range.end) return true;
+        const peerRange = item.settings.hopPorts ? parsePortRange(item.settings.hopPorts) : null;
+        return Boolean(peerRange && range.start <= peerRange.end && peerRange.start <= range.end);
+      })) throw new ServiceError(409, "Port hopping range overlaps another enabled UDP listener", undefined, "method.port_conflict");
+    }
+    if (minHopInterval !== undefined && maxHopInterval !== undefined && minHopInterval > maxHopInterval) {
+      throw new ServiceError(400, "Minimum hop interval must not exceed maximum hop interval", undefined, "method.invalid_hop_interval");
+    }
+    if (awgProfile !== undefined && method.protocol !== "amneziawg") throw new ServiceError(400, "AmneziaWG profile applies only to AmneziaWG", undefined, "method.unused_option");
+    if (fragment !== undefined && (!managedEdge(method) || !["xhttp", "grpc"].includes(method.protocol))) throw new ServiceError(400, "Fragmentation applies only to Xray methods", undefined, "method.unused_option");
+    if ((quic !== undefined || congestionController !== undefined) && method.protocol !== "trusttunnel") throw new ServiceError(400, "QUIC options apply only to TrustTunnel", undefined, "method.unused_option");
+    const { tlsWrapper, wrapperDest, sudokuTable, sudokuHttpMode, mieruTransport } = method.settings;
+    if ((tlsWrapper !== undefined || wrapperDest !== undefined) && (method.engine !== "mihomo" || method.protocol !== "anytls")) {
+      throw new ServiceError(400, "TLS wrapper options apply only to AnyTLS on Mihomo", undefined, "method.unused_option");
+    }
+    if (tlsWrapper && tlsWrapper !== "none") {
+      if (!wrapperDest || !wrapperHostPattern.test(wrapperDest.trim())) {
+        throw new ServiceError(400, "Specify a valid decoy hostname (for example www.cloudflare.com) for the TLS wrapper", undefined, "method.invalid_wrapper_dest");
+      }
+    }
+    if ((sudokuTable !== undefined || sudokuHttpMode !== undefined) && method.protocol !== "sudoku") {
+      throw new ServiceError(400, "Sudoku options apply only to Sudoku", undefined, "method.unused_option");
+    }
+    if (mieruTransport !== undefined && method.protocol !== "mieru") {
+      throw new ServiceError(400, "Mieru transport applies only to Mieru", undefined, "method.unused_option");
+    }
+    if (method.enabled && peers.some((item) => {
+      if (!item.enabled || !methodNetworks(item).some((network) => methodNetworks(method).includes(network))) return false;
+      if (item.settings.port === method.settings.port && !(managedEdge(item) && managedEdge(method))) return true;
+      const peerRange = methodNetworks(method).includes("udp") && methodNetworks(item).includes("udp") && item.settings.hopPorts ? parsePortRange(item.settings.hopPorts) : null;
+      return Boolean(peerRange && method.settings.port >= peerRange.start && method.settings.port <= peerRange.end);
+    })) throw new ServiceError(409, "Another connection method already uses this port and network", undefined, "method.port_conflict");
   }
 
   private async commit(before: ConnectionMethod[], next: ConnectionMethod[], actor: string, engine?: EngineId) {
@@ -160,5 +247,19 @@ export class ConnectionMethodService extends ConnectionMethodStore {
       if (engine) await this.apply(engine, before);
       throw error;
     }
+    if (engine && this.natChanged(engine, before, next)) {
+      // engine-nat-redirects reads persisted methods from SQLite; re-running
+      // apply hits the FilesEqual path and refreshes iptables/NAT without restart.
+      await this.apply(engine, next);
+    }
+  }
+
+  private natChanged(engine: EngineId, before: readonly ConnectionMethod[], next: readonly ConnectionMethod[]) {
+    const key = (items: readonly ConnectionMethod[]) => items
+      .filter((item) => item.engine === engine && item.enabled && item.protocol === "hysteria2" && item.settings.hopPorts)
+      .map((item) => `${item.settings.hopPorts}->${item.settings.port}`)
+      .sort()
+      .join(",");
+    return key(before) !== key(next);
   }
 }

@@ -74,9 +74,21 @@ tag outpost-method-list
 							<span.state .working=working(method) title=(method.enabled ? t('methods.network_hint') : t('methods.disabled'))> t(working(method) ? 'system.active' : 'methods.not_working')
 						<p> "{protocols[method.protocol].name} · {engines[method.engine].name}"
 					<div.endpoint>
-						<strong> "{protocols[method.protocol].networks.join('/').toUpperCase!} {method.settings.port}"
+						<strong> "{method.protocol == 'trusttunnel' and method.settings.quic ? 'TCP/UDP' : method.protocol == 'mieru' and method.settings.mieruTransport ? method.settings.mieruTransport : protocols[method.protocol].networks.join('/').toUpperCase!} {method.settings.port}"
+						if method.settings.hopPorts
+							<code> "hop {method.settings.hopPorts}"
 						if method.settings.path
 							<code> method.settings.path
+						if method.settings.obfs and method.settings.obfs != 'none'
+							<code> "obfs: {method.settings.obfs}"
+						if method.settings.tlsWrapper and method.settings.tlsWrapper != 'none'
+							<code> method.settings.tlsWrapper
+						if method.protocol == 'sudoku' and method.settings.sudokuTable
+							<code> "{method.settings.sudokuTable} · {method.settings.sudokuHttpMode or 'legacy'}"
+						if method.settings.awgProfile == 'unique'
+							<code> t('methods.awg_unique')
+						if method.settings.fragment
+							<code> "fragment"
 					<outpost-method-usage method=method>
 					<button.icon-button.configure type="button" @click=(do edit(method)) aria-label="{t('methods.edit')}: {method.name}" title=t('methods.edit')><outpost-icon name="gear-six">
 			unless methods.length
@@ -126,6 +138,7 @@ tag outpost-method-editor
 		const method = store.selected
 		if method
 			draft = window.structuredClone(method)
+			normalize!
 		else
 			const available = installed.find do(engine)
 				!singletonEngine(engine.id) and (engine.id != 'xray' or store.data.methods.items.filter(do(method) method.engine == engine.id).length < 2)
@@ -134,13 +147,35 @@ tag outpost-method-editor
 			choose!
 		imba.commit!
 
+	def normalize
+		return unless draft and draft.protocol
+		const meta = methodFields(draft.protocol, draft.engine)
+		draft.settings.obfs = 'none' if meta.obfs and !draft.settings.obfs
+		draft.settings.awgProfile = 'legacy' if meta.awgProfile and !draft.settings.awgProfile
+		draft.settings.congestionController = 'bbr' if meta.quic and !draft.settings.congestionController
+		draft.settings.tlsWrapper = 'none' if meta.tlsWrapper and !draft.settings.tlsWrapper
+		if meta.sudoku
+			draft.settings.sudokuTable = 'prefer_ascii' unless draft.settings.sudokuTable
+			draft.settings.sudokuHttpMode = 'legacy' unless draft.settings.sudokuHttpMode
+		draft.settings.mieruTransport = 'TCP' if meta.mieru and !draft.settings.mieruTransport
+
 	get installed
 		store.data.system.versions.filter(do(version) version.installed_version).map do(version) {id: version.engine, name: engines[version.engine].name}
 
 	get editing? do !!store.selected
 	get edge? do draft and managedEdge(draft)
-	get path? do draft and methodFields(draft.protocol).path
-	get fingerprint? do draft and methodFields(draft.protocol).fingerprint
+	get fields do draft ? methodFields(draft.protocol, draft.engine) : {}
+	get path? do !!fields.path
+	get fingerprint? do !!fields.fingerprint
+	get obfs? do !!fields.obfs
+	get masquerade? do !!fields.masquerade and (!draft.settings.obfs or draft.settings.obfs == 'none')
+	get hop? do !!fields.hopPorts
+	get awg? do !!fields.awgProfile
+	get fragment? do !!fields.fragment
+	get quic? do !!fields.quic
+	get wrapper? do !!fields.tlsWrapper
+	get sudoku? do !!fields.sudoku
+	get mieru? do !!fields.mieru
 
 	get choices
 		return [] unless draft
@@ -157,13 +192,50 @@ tag outpost-method-editor
 		return unless draft.protocol
 		draft.settings = window.structuredClone(store.data.methods.defaults[draft.engine][draft.protocol])
 		draft.name = "{protocols[draft.protocol].name} · {engines[draft.engine].name}"
+		normalize!
 
 	def save
 		return if busy or !draft.protocol
 		busy = true
 		error = null
 		try
-			const payload = {engine: draft.engine, protocol: draft.protocol, name: draft.name, enabled: draft.enabled, settings: {...draft.settings, port: Number(draft.settings.port)}}
+			const settings = {...draft.settings, port: Number(draft.settings.port)}
+			if !settings.obfs or settings.obfs == 'none'
+				delete settings.obfs unless obfs?
+			if settings.masqueradeUrl == '' or !fields.masquerade or (settings.obfs and settings.obfs != 'none')
+				delete settings.masqueradeUrl
+			if settings.hopPorts == '' or !hop?
+				delete settings.hopPorts
+				delete settings.minHopInterval
+				delete settings.maxHopInterval
+			else
+				if settings.minHopInterval === '' or settings.minHopInterval == null
+					delete settings.minHopInterval
+				else
+					settings.minHopInterval = Number(settings.minHopInterval)
+				if settings.maxHopInterval === '' or settings.maxHopInterval == null
+					delete settings.maxHopInterval
+				else
+					settings.maxHopInterval = Number(settings.maxHopInterval)
+			delete settings.awgProfile unless awg?
+			delete settings.fragment unless fragment?
+			if !quic?
+				delete settings.quic
+				delete settings.congestionController
+			else if !settings.quic
+				delete settings.congestionController
+			if !wrapper?
+				delete settings.tlsWrapper
+				delete settings.wrapperDest
+			else if !settings.tlsWrapper or settings.tlsWrapper == 'none'
+				delete settings.wrapperDest
+			else if settings.wrapperDest
+				settings.wrapperDest = settings.wrapperDest.trim!
+			if !sudoku?
+				delete settings.sudokuTable
+				delete settings.sudokuHttpMode
+			delete settings.mieruTransport unless mieru?
+			const payload = {engine: draft.engine, protocol: draft.protocol, name: draft.name, enabled: draft.enabled, settings: settings}
 			const path = editing? ? "/api/v1/methods/{draft.id}" : '/api/v1/methods'
 			await store.api(editing? ? 'PATCH' : 'POST', path, payload)
 			await store.load!
@@ -229,6 +301,93 @@ tag outpost-method-editor
 									<select bind=draft.settings.fingerprint>
 										for value in ['chrome', 'firefox', 'safari', 'none']
 											<option value=value> value
+							if obfs?
+								<label>
+									<span> t('methods.obfs')
+									<select bind=draft.settings.obfs>
+										<option value="none"> t('methods.obfs_none')
+										<option value="salamander"> "Salamander"
+										<option value="gecko"> "Gecko (QUIC fragments)"
+								<p> t('methods.obfs_hint')
+							if masquerade?
+								<label>
+									<span> t('methods.masquerade_url')
+									<input bind=draft.settings.masqueradeUrl placeholder="local | https://example.com/">
+								<p> t('methods.masquerade_hint')
+							if hop?
+								<label>
+									<span> t('methods.hop_ports')
+									<input bind=draft.settings.hopPorts placeholder="20000-29999">
+								if draft.settings.hopPorts
+									<div.pair>
+										<label>
+											<span> t('methods.hop_interval_min')
+											<input type="number" bind=draft.settings.minHopInterval min="5" max="300" placeholder="30">
+										<label>
+											<span> t('methods.hop_interval_max')
+											<input type="number" bind=draft.settings.maxHopInterval min="5" max="600" placeholder="60">
+								<p> t('methods.hop_hint')
+							if awg?
+								<label>
+									<span> t('methods.awg_profile')
+									<select bind=draft.settings.awgProfile>
+										<option value="legacy"> t('methods.awg_legacy')
+										<option value="unique"> t('methods.awg_unique')
+								<p> t('methods.awg_profile_hint')
+							if fragment?
+								<label.checkbox>
+									<input type="checkbox" bind=draft.settings.fragment>
+									<span> t('methods.fragment')
+								<p> t('methods.fragment_hint')
+							if quic?
+								<label.checkbox>
+									<input type="checkbox" bind=draft.settings.quic>
+									<span> t('methods.quic')
+								if draft.settings.quic
+									<label>
+										<span> t('methods.congestion')
+										<select bind=draft.settings.congestionController>
+											<option value="bbr"> "BBR"
+											<option value="cubic"> "CUBIC"
+								<p> t('methods.quic_hint')
+							if wrapper?
+								<label>
+									<span> t('methods.tls_wrapper')
+									<select bind=draft.settings.tlsWrapper>
+										<option value="none"> t('methods.tls_wrapper_none')
+										<option value="shadowtls"> "ShadowTLS v3"
+										<option value="restls"> "ResTLS"
+										<option value="jls"> "JLS"
+								if draft.settings.tlsWrapper and draft.settings.tlsWrapper != 'none'
+									<label>
+										<span> t('methods.wrapper_dest')
+										<input bind=draft.settings.wrapperDest placeholder="www.cloudflare.com">
+								<p> t('methods.tls_wrapper_hint')
+							if sudoku?
+								<div.pair>
+									<label>
+										<span> t('methods.sudoku_table')
+										<select bind=draft.settings.sudokuTable>
+											<option value="prefer_ascii"> "prefer_ascii"
+											<option value="prefer_entropy"> "prefer_entropy"
+											<option value="up_ascii_down_entropy"> "up_ascii_down_entropy"
+											<option value="up_entropy_down_ascii"> "up_entropy_down_ascii"
+									<label>
+										<span> t('methods.sudoku_http_mode')
+										<select bind=draft.settings.sudokuHttpMode>
+											<option value="legacy"> "legacy"
+											<option value="stream"> "stream"
+											<option value="poll"> "poll"
+											<option value="auto"> "auto"
+											<option value="ws"> "ws"
+								<p> t('methods.sudoku_hint')
+							if mieru?
+								<label>
+									<span> t('methods.mieru_transport')
+									<select bind=draft.settings.mieruTransport>
+										<option value="TCP"> "TCP"
+										<option value="UDP"> "UDP"
+								<p> t('methods.mieru_hint')
 							<label.checkbox>
 								<input type="checkbox" bind=draft.enabled>
 								<span> t('methods.enabled_label')
@@ -245,6 +404,7 @@ tag outpost-method-editor
 	css self
 		.method-modal w:min(520px,100%)
 		.fields d:grid g:16px
+		.fields .pair d:grid gtc:1fr 1fr g:12px
 		.fields label d:grid g:7px fs:13px c:var(--outpost-text)
 		.fields input, .fields select p:10px 12px bd:1px solid var(--outpost-line) rd:8px bgc:white c:var(--outpost-text) w:100%
 		.fields input@disabled o:.65 cursor:default

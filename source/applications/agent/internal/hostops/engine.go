@@ -14,6 +14,7 @@ import (
 var (
 	ssPIDRegex     = regexp.MustCompile(`pid=([0-9]+)`)
 	portNumberRe   = regexp.MustCompile(`^[0-9]+$`)
+	natRedirectRe  = regexp.MustCompile(`^([0-9]{1,5})-([0-9]{1,5})/udp->([0-9]{1,5})$`)
 )
 
 func CheckEngineHealth(ctx context.Context, engine string) error {
@@ -112,6 +113,10 @@ func firewallChain(engine string) string {
 	return "OUTPOST_IN_" + strings.ReplaceAll(strings.ToUpper(engine), "-", "_")
 }
 
+func natChain(engine string) string {
+	return "OUTPOST_NAT_" + strings.ReplaceAll(strings.ToUpper(engine), "-", "_")
+}
+
 func clearEngineFirewall(ctx context.Context, engine string) error {
 	if _, err := GetEngineInfo(ctx, OutpostctlBin, engine); err != nil {
 		return err
@@ -120,6 +125,10 @@ func clearEngineFirewall(ctx context.Context, engine string) error {
 	_, _ = RunCmd(ctx, "iptables", "-D", "ufw-user-input", "-j", chain)
 	_, _ = RunCmd(ctx, "iptables", "-F", chain)
 	_, _ = RunCmd(ctx, "iptables", "-X", chain)
+	nat := natChain(engine)
+	_, _ = RunCmd(ctx, "iptables", "-t", "nat", "-D", "PREROUTING", "-j", nat)
+	_, _ = RunCmd(ctx, "iptables", "-t", "nat", "-F", nat)
+	_, _ = RunCmd(ctx, "iptables", "-t", "nat", "-X", nat)
 	return nil
 }
 
@@ -131,6 +140,16 @@ func setEngineFirewall(ctx context.Context, engine string) error {
 	portsOut, err := Outpostctl(ctx, OutpostctlBin, nil, "engine-public-ports", engine)
 	if err != nil {
 		return err
+	}
+	redirectsOut, _ := Outpostctl(ctx, OutpostctlBin, nil, "engine-nat-redirects", engine)
+	redirects := splitNonEmptyLines(redirectsOut)
+	filterEndpoints := append([]string{}, splitNonEmptyLines(portsOut)...)
+	for _, redirect := range redirects {
+		start, end, _, err := parseNatRedirect(redirect)
+		if err != nil {
+			return err
+		}
+		filterEndpoints = append(filterEndpoints, fmt.Sprintf("%d:%d/udp", start, end))
 	}
 	if _, err := RunCmd(ctx, "iptables", "-S", "ufw-user-input"); err != nil {
 		return err
@@ -145,13 +164,62 @@ func setEngineFirewall(ctx context.Context, engine string) error {
 			return insertErr
 		}
 	}
-	rules, err := buildFirewallRules(chain, splitNonEmptyLines(portsOut))
+	rules, err := buildFirewallRules(chain, filterEndpoints)
 	if err != nil {
 		return err
 	}
 	// Replace only our chain atomically; preserve all UFW and other service rules.
+	if _, err := RunCmdEnv(ctx, nil, rules, "iptables-restore", "--noflush"); err != nil {
+		return err
+	}
+	return setEngineNatRules(ctx, engine, redirects)
+}
+
+func setEngineNatRules(ctx context.Context, engine string, redirects []string) error {
+	nat := natChain(engine)
+	if len(redirects) == 0 {
+		_, _ = RunCmd(ctx, "iptables", "-t", "nat", "-D", "PREROUTING", "-j", nat)
+		_, _ = RunCmd(ctx, "iptables", "-t", "nat", "-F", nat)
+		_, _ = RunCmd(ctx, "iptables", "-t", "nat", "-X", nat)
+		return nil
+	}
+	if _, err := RunCmd(ctx, "iptables", "-t", "nat", "-N", nat); err != nil {
+		if _, checkErr := RunCmd(ctx, "iptables", "-t", "nat", "-S", nat); checkErr != nil {
+			return checkErr
+		}
+	}
+	if _, err := RunCmd(ctx, "iptables", "-t", "nat", "-C", "PREROUTING", "-j", nat); err != nil {
+		if _, insertErr := RunCmd(ctx, "iptables", "-t", "nat", "-I", "PREROUTING", "1", "-j", nat); insertErr != nil {
+			return insertErr
+		}
+	}
+	rules, err := buildNatRules(nat, redirects)
+	if err != nil {
+		return err
+	}
 	_, err = RunCmdEnv(ctx, nil, rules, "iptables-restore", "--noflush")
 	return err
+}
+
+func parseNatRedirect(value string) (int, int, int, error) {
+	match := natRedirectRe.FindStringSubmatch(strings.TrimSpace(value))
+	if match == nil {
+		return 0, 0, 0, fmt.Errorf("invalid nat redirect: %s", value)
+	}
+	var start, end, target int
+	if _, err := fmt.Sscanf(match[1], "%d", &start); err != nil {
+		return 0, 0, 0, fmt.Errorf("invalid nat redirect start: %s", value)
+	}
+	if _, err := fmt.Sscanf(match[2], "%d", &end); err != nil {
+		return 0, 0, 0, fmt.Errorf("invalid nat redirect end: %s", value)
+	}
+	if _, err := fmt.Sscanf(match[3], "%d", &target); err != nil {
+		return 0, 0, 0, fmt.Errorf("invalid nat redirect target: %s", value)
+	}
+	if start < 1024 || end > 65535 || start >= end || end-start > 10000 || (target != 443 && (target < 1024 || target > 65535)) {
+		return 0, 0, 0, fmt.Errorf("nat redirect out of bounds: %s", value)
+	}
+	return start, end, target, nil
 }
 
 func buildFirewallRules(chain string, endpoints []string) (string, error) {
@@ -159,10 +227,35 @@ func buildFirewallRules(chain string, endpoints []string) (string, error) {
 	fmt.Fprintf(&b, "*filter\n-F %s\n", chain)
 	for _, endpoint := range endpoints {
 		port, protocol, ok := strings.Cut(endpoint, "/")
-		if !ok || !portNumberRe.MatchString(port) || (protocol != "tcp" && protocol != "udp") {
+		if !ok || (protocol != "tcp" && protocol != "udp") {
+			return "", fmt.Errorf("invalid firewall endpoint: %s", endpoint)
+		}
+		if strings.Contains(port, ":") {
+			start, end, ok := strings.Cut(port, ":")
+			if !ok || !portNumberRe.MatchString(start) || !portNumberRe.MatchString(end) || protocol != "udp" {
+				return "", fmt.Errorf("invalid firewall port range: %s", endpoint)
+			}
+			fmt.Fprintf(&b, "-A %s -p udp --dport %s:%s -j ACCEPT\n", chain, start, end)
+			continue
+		}
+		if !portNumberRe.MatchString(port) {
 			return "", fmt.Errorf("invalid firewall endpoint: %s", endpoint)
 		}
 		fmt.Fprintf(&b, "-A %s -p %s --dport %s -j ACCEPT\n", chain, protocol, port)
+	}
+	b.WriteString("COMMIT\n")
+	return b.String(), nil
+}
+
+func buildNatRules(chain string, redirects []string) (string, error) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "*nat\n-F %s\n", chain)
+	for _, redirect := range redirects {
+		start, end, target, err := parseNatRedirect(redirect)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&b, "-A %s -p udp --dport %d:%d -j REDIRECT --to-ports %d\n", chain, start, end, target)
 	}
 	b.WriteString("COMMIT\n")
 	return b.String(), nil
@@ -249,6 +342,11 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 		return "", nil
 	}
 	if FilesEqual(sourcePath, targetPath) {
+		if DirExists(filepath.Join(EnginesRoot, engine, "current")) {
+			if err := ApplyEngineFirewall(ctx, engine); err != nil {
+				return "", err
+			}
+		}
 		return "", nil
 	}
 

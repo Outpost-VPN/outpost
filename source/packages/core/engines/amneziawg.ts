@@ -1,5 +1,6 @@
+import { awgProfiles, type AwgProfile } from "@outpost/shared/connection-methods";
 import { protocols } from "@outpost/shared/protocols";
-import { createHmac, createPrivateKey, createPublicKey } from "node:crypto";
+import { createHash, createHmac, createPrivateKey, createPublicKey } from "node:crypto";
 import { z } from "zod";
 import { deriveToken } from "../security";
 import type { ConnectionCredential } from "../models";
@@ -7,6 +8,7 @@ import type { ConnectionCredential } from "../models";
 const key = z.string().regex(/^[A-Za-z0-9+/]{43}=$/);
 const snapshotSchema = z.object({
   listenPort: z.number().int().min(0).max(65535).optional(),
+  profile: z.enum(awgProfiles).optional(),
   server: z.object({ privateKey: key, headerProtectionKey: key }).strict(),
   peers: z.array(z.object({ publicKey: key, presharedKey: key,
     address: z.string().regex(/^10\.78\.(?:\d{1,3})\.(?:\d{1,3})\/32$/),
@@ -51,25 +53,55 @@ export function amneziaSnapshot(credentials: ConnectionCredential[], server = am
   }) };
 }
 
-export function amneziaOptions(headerKey: string) {
-  return { jc: 4, jmin: 64, jmax: 1024, s1: 32, s2: 48, s3: 24, s4: 16,
-    h1: "100000-199999", h2: "200000-299999", h3: "300000-399999", h4: "400000-499999",
-    "header-protection-key": headerKey, "content-padding-addition": "0-256", "random-trailers": true, "disable-cookies": true };
+export function amneziaOptions(headerKey: string, profile: AwgProfile = "legacy") {
+  if (profile !== "unique") {
+    return { jc: 4, jmin: 64, jmax: 1024, s1: 32, s2: 48, s3: 24, s4: 16,
+      h1: "100000-199999", h2: "200000-299999", h3: "300000-399999", h4: "400000-499999",
+      "header-protection-key": headerKey, "content-padding-addition": "0-256", "random-trailers": true, "disable-cookies": true };
+  }
+  const digest = (index: number) => createHash("sha256").update(`outpost:awg:obfs:v1\0${index}\0`).update(headerKey).digest();
+  const nextInt = (index: number, offset: number) => digest(index).readUInt32BE((offset % 7) * 4);
+  const jc = 3 + (nextInt(0, 0) % 5);
+  const jmin = 40 + (nextInt(0, 1) % 65);
+  const jmax = jmin + 200 + (nextInt(0, 2) % 900);
+  const s1 = 20 + (nextInt(1, 0) % 100);
+  let s2 = 20 + (nextInt(1, 1) % 100);
+  if (s1 + 56 === s2) s2 += 1;
+  const s3 = 12 + (nextInt(1, 2) % 56);
+  const s4 = 8 + (nextInt(1, 3) % 32);
+  let cursor = 100_000 + (nextInt(2, 0) % 50_000_000);
+  const bands: string[] = [];
+  for (let i = 0; i < 4; i += 1) {
+    const start = cursor;
+    const width = 65_536 + (nextInt(2, i + 1) % 196_608);
+    const end = start + width;
+    bands.push(`${start}-${end}`);
+    cursor = end + 1_000 + (nextInt(3, i) % 10_000_000);
+  }
+  // Fisher-Yates shuffle so H1..H4 order is not fixed across servers.
+  for (let i = bands.length - 1; i > 0; i -= 1) {
+    const swap = nextInt(4, i) % (i + 1);
+    [bands[i], bands[swap]] = [bands[swap]!, bands[i]!];
+  }
+  const padMax = 128 + (nextInt(5, 0) % 193);
+  return { jc, jmin, jmax, s1, s2, s3, s4,
+    h1: bands[0]!, h2: bands[1]!, h3: bands[2]!, h4: bands[3]!,
+    "header-protection-key": headerKey, "content-padding-addition": `0-${padMax}`, "random-trailers": true, "disable-cookies": true };
 }
 
-function obfuscation(headerKey: string) {
-  return Object.entries(amneziaOptions(headerKey)).map(([key, value]) => {
+function obfuscation(headerKey: string, profile: AwgProfile = "legacy") {
+  return Object.entries(amneziaOptions(headerKey, profile)).map(([key, value]) => {
     const name = key.split("-").map((part) => part[0]!.toUpperCase() + part.slice(1)).join("");
     return `${name} = ${typeof value === "boolean" ? value ? "on" : "off" : value}`;
   });
 }
 
-export function amneziaProxy(credential: ConnectionCredential, serial: number, host: string, server = amneziaIdentity()) {
+export function amneziaProxy(credential: ConnectionCredential, serial: number, host: string, server = amneziaIdentity(), profile: AwgProfile = "legacy") {
   const peer = amneziaPeer(credential, serial);
   return { name: "AmneziaWG 3.1", type: "wireguard", server: host, port: protocols.amneziawg.port,
     ip: peer.address.split("/")[0], "private-key": peer.privateKey, "public-key": publicKey(server.privateKey),
     "pre-shared-key": peer.presharedKey, udp: true, mtu: 1280, "persistent-keepalive": 25,
-    "amnezia-wg-option": { version: 3, ...amneziaOptions(server.headerProtectionKey) } };
+    "amnezia-wg-option": { version: 3, ...amneziaOptions(server.headerProtectionKey, profile) } };
 }
 
 export function amneziaNative(value: unknown) {
@@ -81,13 +113,13 @@ export function amneziaNative(value: unknown) {
     if (parts.some((part) => part > 255) || (parts[2] === 0 && parts[3]! < 2) || addresses.has(peer.address) || keys.has(peer.publicKey)) throw new Error("Invalid or duplicate AmneziaWG peer");
     addresses.add(peer.address); keys.add(peer.publicKey);
   }
-  return ["[Interface]", `PrivateKey = ${snapshot.server.privateKey}`, `ListenPort = ${snapshot.listenPort ?? protocols.amneziawg.port}`, ...obfuscation(snapshot.server.headerProtectionKey),
+  return ["[Interface]", `PrivateKey = ${snapshot.server.privateKey}`, `ListenPort = ${snapshot.listenPort ?? protocols.amneziawg.port}`, ...obfuscation(snapshot.server.headerProtectionKey, snapshot.profile ?? "legacy"),
     ...snapshot.peers.flatMap((peer) => ["", "[Peer]", `PublicKey = ${peer.publicKey}`, `PresharedKey = ${peer.presharedKey}`, `AllowedIPs = ${peer.address}`]), ""].join("\n");
 }
 
-export function amneziaClient(credential: ConnectionCredential, serial: number, host: string, server = amneziaIdentity(), port = protocols.amneziawg.port) {
+export function amneziaClient(credential: ConnectionCredential, serial: number, host: string, server = amneziaIdentity(), port = protocols.amneziawg.port, profile: AwgProfile = "legacy") {
   const peer = amneziaPeer(credential, serial);
   return ["[Interface]", `PrivateKey = ${peer.privateKey}`, `Address = ${peer.address}`, "DNS = 1.1.1.1, 9.9.9.9", "MTU = 1280",
-    ...obfuscation(server.headerProtectionKey), "", "[Peer]", `PublicKey = ${publicKey(server.privateKey)}`,
+    ...obfuscation(server.headerProtectionKey, profile), "", "[Peer]", `PublicKey = ${publicKey(server.privateKey)}`,
     `PresharedKey = ${peer.presharedKey}`, `Endpoint = ${host}:${port}`, "AllowedIPs = 0.0.0.0/0, ::/0", "PersistentKeepalive = 25", ""].join("\n");
 }

@@ -460,6 +460,13 @@ export const migrations = [
       DELETE FROM settings WHERE key = 'connection_methods';
     `,
   },
+  {
+    version: 8,
+    name: "connection-method-options",
+    sql: `
+      ALTER TABLE connection_methods ADD COLUMN options_json TEXT;
+    `,
+  },
 ] as const;
 
 export const defaultRoutes = [

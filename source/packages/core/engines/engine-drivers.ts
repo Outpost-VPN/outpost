@@ -4,6 +4,7 @@ import type { ConnectionCredential } from "../models";
 import { defaultMethods, type ConnectionMethod } from "@outpost/shared/connection-methods";
 import type { EngineId } from "@outpost/shared/engines";
 import { amneziaNative, amneziaSnapshot } from "./amneziawg";
+import { hy2ObfsPassword } from "../connections/protocol-credentials";
 import { engineApi, engineApiSecret } from "./engine-api";
 import { parseEngineTemplate } from "./engine-presets";
 import { mihomoListeners, singBoxInbounds } from "./method-listeners";
@@ -64,7 +65,27 @@ export const hysteriaDriver: EngineDriver = {
   render(template, _credentials, methods) {
     const selected = methods.filter((method) => method.engine === "hysteria" && method.enabled);
     const profile = YAML.parse(renderHysteriaTemplate(template));
-    profile.listen = selected.length ? `:${selected[0]!.settings.port}` : "127.0.0.1:0";
+    const method = selected[0];
+    profile.listen = method ? `:${method.settings.port}` : "127.0.0.1:0";
+    if (method) {
+      const obfs = method.settings.obfs;
+      if (obfs === "salamander" || obfs === "gecko") {
+        // Hysteria 2 obfuscation and HTTP/3 masquerade are mutually exclusive on the same port.
+        delete profile.masquerade;
+        const password = hy2ObfsPassword(method.id);
+        profile.obfs = obfs === "gecko"
+          ? { type: "gecko", gecko: { password, minPacketSize: 512, maxPacketSize: 1200 } }
+          : { type: "salamander", salamander: { password } };
+      } else {
+        delete profile.obfs;
+        const masqueradeUrl = method.settings.masqueradeUrl;
+        if (masqueradeUrl === "local") {
+          profile.masquerade = { type: "string", string: { content: "Not Found", statusCode: 404 } };
+        } else if (masqueradeUrl) {
+          profile.masquerade = { type: "proxy", proxy: { url: masqueradeUrl, rewriteHost: true } };
+        }
+      }
+    }
     return YAML.stringify(profile);
   },
 };
@@ -125,6 +146,7 @@ export const amneziaWgDriver: EngineDriver = {
     const selected = methods.filter((method) => method.engine === "amneziawg" && method.enabled);
     const snapshot = amneziaSnapshot(selected.length ? credentials : []);
     snapshot.listenPort = selected[0]?.settings.port ?? 0;
+    if (selected[0]?.settings.awgProfile === "unique") snapshot.profile = "unique";
     amneziaNative(snapshot);
     return JSON.stringify(snapshot, null, 2);
   },
