@@ -5,7 +5,8 @@ import { AuthService } from "@outpost/core/auth/webauthn";
 import { ConnectionService } from "@outpost/core/connections/connections";
 import { OutpostDatabase } from "@outpost/core/db/database";
 import { amneziaNative } from "@outpost/core/engines/amneziawg";
-import { runtimePorts } from "@outpost/core/engines/engine-ports";
+import { ConnectionMethodStore } from "@outpost/core/engines/connection-methods";
+import { engineNatRedirects, runtimePorts } from "@outpost/core/engines/engine-ports";
 import { EngineReleases } from "@outpost/core/engines/engine-releases";
 import { EngineRuntimeService } from "@outpost/core/engines/engine-runtime";
 import { EngineConfigService } from "@outpost/core/engines/engines";
@@ -35,6 +36,18 @@ export async function runCli(argv: string[]) {
         if (!isEngine(id)) throw new Error("Unknown engine");
         const ports = runtimePorts(id, await Bun.file(`/etc/outpost/engines/${engines[id].file}`).text(), command === "engine-health-ports");
         if (ports.length) console.log(ports.join("\n"));
+        break;
+      }
+      case "engine-nat-redirects": {
+        const id = args[0];
+        if (!isEngine(id)) throw new Error("Unknown engine");
+        const db = new OutpostDatabase();
+        try {
+          const redirects = engineNatRedirects(id, new ConnectionMethodStore(db).list());
+          if (redirects.length) console.log(redirects.join("\n"));
+        } finally {
+          db.close();
+        }
         break;
       }
       case "awg-native": {

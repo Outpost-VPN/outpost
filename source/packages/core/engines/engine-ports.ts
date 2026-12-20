@@ -1,5 +1,6 @@
 import YAML from "yaml";
 import type { EngineId } from "@outpost/shared/engines";
+import { parsePortRange, type ConnectionMethod } from "@outpost/shared/connection-methods";
 
 // Inspect the rendered runtime contract, so health and ingress follow actual
 // listeners instead of the engine's default protocol inventory.
@@ -23,7 +24,18 @@ export function runtimePorts(engine: EngineId, text: string, health = false): st
   } else {
     const listeners = engine === "mihomo" ? profile.listeners : profile.inbounds;
     if (!Array.isArray(listeners)) throw new Error("Managed listener array is missing");
-    for (const listener of listeners) add(listener.port ?? listener.listen_port, listener.type === "hysteria2" ? "udp" : "tcp", listener.listen);
+    for (const listener of listeners) {
+      const networks = listener.type === "hysteria2"
+        ? ["udp"]
+        : listener.type === "mieru"
+          ? [String(listener.transport ?? "TCP").toUpperCase() === "UDP" ? "udp" : "tcp"]
+          : Array.isArray(listener.network)
+            ? listener.network.filter((value: unknown): value is string => value === "tcp" || value === "udp")
+            : [listener.network === "udp" ? "udp" : "tcp"];
+      for (const network of networks.length ? networks : ["tcp"]) {
+        add(listener.port ?? listener.listen_port, network, listener.listen);
+      }
+    }
     if (health && engine === "mihomo") address(profile["external-controller"], "tcp");
     if (health && engine === "xray") address(profile.api.listen, "tcp");
     if (health && engine === "sing-box") for (const service of profile.services ?? []) add(service.listen_port, "tcp", service.listen);
@@ -31,4 +43,15 @@ export function runtimePorts(engine: EngineId, text: string, health = false): st
     if (!health && engine === "xray" && listeners.length) ports.push("443/tcp");
   }
   return [...new Set(ports)];
+}
+
+export function engineNatRedirects(engine: EngineId, methods: readonly ConnectionMethod[]): string[] {
+  const redirects: string[] = [];
+  for (const method of methods) {
+    if (method.engine !== engine || !method.enabled || method.protocol !== "hysteria2" || !method.settings.hopPorts) continue;
+    const range = parsePortRange(method.settings.hopPorts);
+    if (!range) continue;
+    redirects.push(`${range.start}-${range.end}/udp->${method.settings.port}`);
+  }
+  return [...new Set(redirects)];
 }

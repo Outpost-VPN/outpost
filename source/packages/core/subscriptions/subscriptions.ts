@@ -232,7 +232,7 @@ export const renderers: Record<SubscriptionWireFormat, SubscriptionRenderer> = {
   naive: naiveRenderer,
   amneziawg: { id: "amneziawg", render(context) {
     const method = subscriptionMethods(context, "amneziawg")[0]!;
-    return output(amneziaClient(context.credentials, context.connection.serial, config.publicIp || config.domain, undefined, method.settings.port), "text/plain; charset=utf-8", { "content-disposition": "attachment; filename=outpost-amneziawg.conf" });
+    return output(amneziaClient(context.credentials, context.connection.serial, config.publicIp || config.domain, undefined, method.settings.port, method.settings.awgProfile ?? "legacy"), "text/plain; charset=utf-8", { "content-disposition": "attachment; filename=outpost-amneziawg.conf" });
   } },
   links: linksRenderer,
 };
