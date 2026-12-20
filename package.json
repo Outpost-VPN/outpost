@@ -1,11 +1,12 @@
 {
   "name": "outpost-monorepo",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "packageManager": "bun@1.4.2",
   "private": true,
   "type": "module",
   "workspaces": [
     "source/applications/server",
+    "source/applications/rules-server",
     "source/applications/panel",
     "source/applications/website",
     "source/packages/core",

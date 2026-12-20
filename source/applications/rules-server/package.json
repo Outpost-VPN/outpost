@@ -1,0 +1,19 @@
+{
+  "name": "@outpost/rules-server",
+  "version": "2.1.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun src/index.ts",
+    "build": "bun build src/index.ts --compile --target=bun-linux-x64-baseline --outfile dist/outpost-rules",
+    "check": "bunx tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.17.4",
+    "@outpost/shared": "workspace:*",
+    "@simplewebauthn/server": "^13.2.2",
+    "zod": "^4.1.5"
+  }
+}

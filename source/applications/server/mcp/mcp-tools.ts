@@ -5,6 +5,7 @@ import { z } from "zod";
 import { version } from "@outpost/core/version";
 import type { OutpostApi } from "@outpost/shared/api";
 import { settingsPatchSchema } from "@outpost/shared/settings";
+import { routeSubscriptionConfigSchema } from "@outpost/shared/route-subscription";
 import {diagnosticSchema, eventQuerySchema, trafficQuerySchema, queryString} from "@outpost/shared/diagnostics";
 
 type Result = { content: Array<{ type: "text"; text: string }> };
@@ -123,6 +124,25 @@ export function createMcpServer(api: OutpostApi) {
     description: "Создаёт immutable revision и обновляет подписки без переимпорта.",
     inputSchema: { note: z.string().max(500).default("") },
   }, async ({ note }) => result(await api.post("/api/v1/routes/publish", { note })));
+
+  server.registerTool("routes_subscription_get", {
+    title: "Подписка на правила",
+    description: "Показывает настройки и статус подписки на центральный сервер правил, включая список подтянутых правил и отметки переопределения локальными правилами. Требует routes:read.",
+    annotations: { readOnlyHint: true },
+  }, async () => result(await api.get("/api/v1/routes/subscription")));
+
+  server.registerTool("routes_subscription_update", {
+    title: "Настроить подписку на правила",
+    description: "Включает/выключает и настраивает подписку на центральный сервер правил (URL, Bearer-токен чтения, интервал опроса в минутах). Если token не передан, прежний сохраняется. Требует routes:write.",
+    inputSchema: routeSubscriptionConfigSchema.shape,
+    annotations: { destructiveHint: false, idempotentHint: true },
+  }, async (input) => result(await api.put("/api/v1/routes/subscription", input)));
+
+  server.registerTool("routes_subscription_refresh", {
+    title: "Обновить правила из подписки",
+    description: "Принудительно запрашивает актуальную ревизию правил с сервера правил и применяет её после валидации. Требует routes:write.",
+    annotations: { destructiveHint: false, idempotentHint: true },
+  }, async () => result(await api.post("/api/v1/routes/subscription/refresh")));
 
   server.registerTool("operation_preview", {
     title: "Предпросмотр опасной операции",

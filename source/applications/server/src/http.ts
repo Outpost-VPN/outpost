@@ -29,6 +29,7 @@ import { MonitoringService, prepareSetupMonitoring } from "@outpost/core/observa
 import { configuredCollectors, TrafficService } from "@outpost/core/observability/traffic";
 import { registerRoutingRoutes } from "./routes/routing";
 import { RouteService } from "@outpost/core/routing/routes";
+import { RouteSubscriptionService } from "@outpost/core/routing/route-subscription";
 import { RuleSetService } from "@outpost/core/routing/rulesets";
 import { SetupService } from "@outpost/core/setup/setup";
 import { registerSubscriptionRoutes } from "./routes/subscriptions";
@@ -37,6 +38,7 @@ export class HttpApplication {
   readonly auth: AuthService;
   readonly connections: ConnectionService;
   readonly routes: RouteService;
+  readonly routeSubscription: RouteSubscriptionService;
   readonly traffic: TrafficService;
   readonly operations: OperationService;
   readonly system: SystemService;
@@ -66,7 +68,11 @@ export class HttpApplication {
     this.setup = new SetupService(this.auth);
     this.connections = new ConnectionService(db, this.journal);
     this.rulesets = new RuleSetService(db, this.journal, { activeRoutes: () => this.routes.published() });
-    this.routes = new RouteService(db, this.journal, this.rulesets);
+    this.routeSubscription = new RouteSubscriptionService(db, this.journal, this.rulesets, {
+      validate: (rules) => this.routes.normalizeExternal(rules),
+      localRules: () => this.routes.publishedLocal(),
+    });
+    this.routes = new RouteService(db, this.journal, this.rulesets, this.routeSubscription);
     this.traffic = new TrafficService(db, configuredCollectors(this.connections), this.journal, !config.setup);
     this.engines = new EngineRuntimeService(db, undefined, this.connections);
     this.connectionSync = new ConnectionSyncService(db, this.connections, connectionEngine ?? this.engines);
@@ -140,6 +146,13 @@ export class HttpApplication {
     return after;
   }
 
+  async refreshRouteSubscription() {
+    const before = JSON.stringify(this.routeSubscription.summary());
+    const after = await this.routeSubscription.refresh();
+    if (JSON.stringify(this.routeSubscription.summary()) !== before) this.dashboardEvents.publish("routes");
+    return after;
+  }
+
   async checkUpdates() {
     const before = JSON.stringify(this.system.updates.state());
     const after = await this.system.updates.refresh();
@@ -198,7 +211,7 @@ export class HttpApplication {
       connectionDiagnostics: this.connectionDiagnostics,
       methodAvailability,
     });
-    registerRoutingRoutes(this.router, { routes: this.routes, rulesets: this.rulesets });
+    registerRoutingRoutes(this.router, { routes: this.routes, routeSubscription: this.routeSubscription, rulesets: this.rulesets });
     registerEngineRoutes(this.router, {
       db: this.db,
       methods: this.methods,

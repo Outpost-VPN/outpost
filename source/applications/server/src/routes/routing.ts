@@ -1,12 +1,13 @@
 import { actor, json, type HttpRouter } from "../http-router";
 import type { RouteService } from "@outpost/core/routing/routes";
+import type { RouteSubscriptionService } from "@outpost/core/routing/route-subscription";
 import type { RuleSetService } from "@outpost/core/routing/rulesets";
 
 export function registerRoutingRoutes(
   router: HttpRouter,
-  deps: { routes: RouteService; rulesets: RuleSetService },
+  deps: { routes: RouteService; routeSubscription: RouteSubscriptionService; rulesets: RuleSetService },
 ) {
-  const { routes, rulesets } = deps;
+  const { routes, routeSubscription, rulesets } = deps;
 
   router.get("/api/v1/routes", { scope: "routes:read" }, () => json(routes.state()));
   router.get("/api/v1/routes/revisions", { scope: "routes:read" }, () => json({ revisions: routes.revisions() }));
@@ -31,6 +32,13 @@ export function registerRoutingRoutes(
   router.post("/api/v1/routes/discard", { scope: "routes:write" }, (ctx) => json(routes.discard(actor(ctx))));
   router.post("/api/v1/routes/rollback/:version", { scope: "routes:write" }, (ctx) =>
     json(routes.rollback(Number(ctx.params.version), actor(ctx))),
+  );
+  router.get("/api/v1/routes/subscription", { scope: "routes:read" }, () => json(routeSubscription.state()));
+  router.put("/api/v1/routes/subscription", { scope: "routes:write" }, async (ctx) =>
+    json(await routeSubscription.configure(await ctx.json(), actor(ctx))),
+  );
+  router.post("/api/v1/routes/subscription/refresh", { scope: "routes:write" }, async (ctx) =>
+    json(await routeSubscription.refresh(true, actor(ctx))),
   );
 
   router.get("/api/v1/rulesets", "owner", () => json(rulesets.state()));

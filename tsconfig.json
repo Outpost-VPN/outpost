@@ -23,6 +23,7 @@
     "source/packages/diagnostics/**/*.ts",
     "source/applications/server/src/**/*.ts",
     "source/applications/server/mcp/**/*.ts",
+    "source/applications/rules-server/src/**/*.ts",
     "source/applications/panel/src/**/*.ts",
     "workspace/actions/*.ts",
     "workspace/actions/verification/*.ts",
