@@ -1,0 +1,27 @@
+title = "Outpost secret scan"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Generated release output is ignored and scanned from its source files instead"
+paths = ['''^workspace/releases/builds/''']
+
+[[allowlists]]
+description = "Pinned public SHA-256 values of official Xray release archives"
+regexTarget = "secret"
+regexes = [
+  '''^23cd9af937744d97776ee35ecad4972cf4b2109d1e0fe6be9930467608f7c8ae$''',
+  '''^8195d909f1109b8f3d99eefe401a3c451d7bf4af71f24d3815420f77e5dd2a40$''',
+]
+
+[[allowlists]]
+description = "Golden SHA-256 fingerprints of deterministic subscription fixtures"
+regexTarget = "secret"
+regexes = [
+  '''^3d72c8f7bd3679c46451ee119f7de235c9b66f439cea0a1777c8a50e178efae6$''',
+  '''^4acd88ef98861fed276fc4716ab1f1cbd3cba56134e6a4acf4c4a59619a69b16$''',
+  '''^ffc86874cf27c00cb9c47f4aee7fd52b6debcce8a457000cd49f787d024928a8$''',
+  '''^79630fccb1118445095751b1a53b11ac738681dcdac53e4ec86ab3890efb06f8$''',
+  '''^9310bd75855d5beff6bc47b33a9b2ff8424b539beae23b88991a6dbb41e7d2b9$''',
+]

@@ -1,0 +1,247 @@
+import YAML from "yaml";
+import { config } from "../config";
+import type { ConnectionCredential } from "../models";
+import { defaultMethods, type ConnectionMethod } from "@outpost/shared/connection-methods";
+import type { EngineId } from "@outpost/shared/engines";
+import { amneziaNative, amneziaSnapshot } from "./amneziawg";
+import { engineApi, engineApiSecret } from "./engine-api";
+import { parseEngineTemplate } from "./engine-presets";
+import { mihomoListeners, singBoxInbounds } from "./method-listeners";
+
+export interface EngineDriver {
+  readonly id: EngineId;
+  readonly protectedBlocks: readonly string[];
+  validateParsed(parsed: unknown): string[];
+  render(template: string, credentials: ConnectionCredential[], methods: readonly ConnectionMethod[]): string;
+  supportsHotUserSync?(methods: readonly ConnectionMethod[]): boolean;
+}
+
+export function renderHysteriaTemplate(template: string): string {
+  assertValidTemplate("hysteria", template);
+  const rendered = template
+    .replace("{{OUTPOST_TLS_CERT}}", `/etc/letsencrypt/live/${config.domain}/fullchain.pem`)
+    .replace("{{OUTPOST_TLS_KEY}}", `/etc/letsencrypt/live/${config.domain}/privkey.pem`)
+    .replace("{{OUTPOST_AUTH_URL}}", "http://127.0.0.1:8181/internal/hysteria/auth")
+    .replace("{{OUTPOST_STATS_LISTEN}}", engineApi.hysteria)
+    .replace("{{OUTPOST_STATS_SECRET}}", config.hysteriaStatsSecret);
+  YAML.parse(rendered);
+  return rendered;
+}
+
+export function renderXrayTemplate(template: string, credentials: ConnectionCredential[]): string {
+  assertValidTemplate("xray", template);
+  const users = JSON.stringify(credentials.map((item) => ({
+    id: item.xray.id,
+    email: item.xray.email,
+    flow: "",
+  })));
+  const rendered = template
+    .replace('"{{OUTPOST_STATS}}"', JSON.stringify({}))
+    .replace('"{{OUTPOST_API}}"', JSON.stringify({ tag: "api", listen: engineApi.xray, services: ["HandlerService", "StatsService", "LoggerService"] }))
+    .replace('"{{OUTPOST_XHTTP_USERS}}"', users)
+    .replace('"{{OUTPOST_GRPC_USERS}}"', users)
+    .replace("{{OUTPOST_XHTTP_PATH}}", config.xhttpPath)
+    .replace("{{OUTPOST_GRPC_SERVICE}}", config.grpcService);
+  JSON.parse(rendered);
+  return rendered;
+}
+
+export const hysteriaDriver: EngineDriver = {
+  id: "hysteria",
+  protectedBlocks: [
+    "{{OUTPOST_AUTH_URL}}",
+    "{{OUTPOST_STATS_LISTEN}}",
+    "{{OUTPOST_STATS_SECRET}}",
+    "{{OUTPOST_TLS_CERT}}",
+    "{{OUTPOST_TLS_KEY}}",
+  ],
+  validateParsed(parsed) {
+    const rules = nestedArray(parsed, "acl", "inline");
+    return rules.includes("reject(all, udp/443)")
+      ? []
+      : ["Системное правило reject(all, udp/443) нельзя удалить"];
+  },
+  render(template, _credentials, methods) {
+    const selected = methods.filter((method) => method.engine === "hysteria" && method.enabled);
+    const profile = YAML.parse(renderHysteriaTemplate(template));
+    profile.listen = selected.length ? `:${selected[0]!.settings.port}` : "127.0.0.1:0";
+    return YAML.stringify(profile);
+  },
+};
+
+export const xrayDriver: EngineDriver = {
+  id: "xray",
+  protectedBlocks: [
+    "{{OUTPOST_XHTTP_USERS}}",
+    "{{OUTPOST_GRPC_USERS}}",
+    "{{OUTPOST_API}}",
+    "{{OUTPOST_STATS}}",
+    "{{OUTPOST_XHTTP_PATH}}",
+    "{{OUTPOST_GRPC_SERVICE}}",
+  ],
+  validateParsed(parsed) {
+    const errors: string[] = [];
+    const outbounds = nestedArray(parsed, "outbounds");
+    const rules = nestedArray(parsed, "routing", "rules");
+    if (!outbounds.some((item) => matches(item, { protocol: "blackhole", tag: "block" }))) {
+      errors.push("Системный outbound block нельзя удалить или изменить");
+    }
+    if (!rules.some((item) => matches(item, { type: "field", network: "udp", port: 443, outboundTag: "block" }))) {
+      errors.push("Системное правило блокировки UDP/443 нельзя удалить или изменить");
+    }
+    return errors;
+  },
+  render(template, credentials, methods) {
+    const selected = methods.filter((method) => method.engine === "xray" && method.enabled);
+    const profile = JSON.parse(renderXrayTemplate(template, credentials));
+    profile.inbounds = profile.inbounds.filter(
+      (inbound: { tag: string }) =>
+        !["vless-xhttp", "vless-grpc"].includes(inbound.tag) ||
+        selected.some((method) => `vless-${method.protocol}` === inbound.tag),
+    );
+    return JSON.stringify(profile, null, 2);
+  },
+  supportsHotUserSync(methods) {
+    const enabled = methods.filter((method) => method.engine === "xray" && method.enabled);
+    return (
+      enabled.length === 2 &&
+      enabled.some((method) => method.protocol === "xhttp" && method.settings.path === config.xhttpPath) &&
+      enabled.some((method) => method.protocol === "grpc" && method.settings.path === config.grpcService)
+    );
+  },
+};
+
+export const amneziaWgDriver: EngineDriver = {
+  id: "amneziawg",
+  protectedBlocks: ["{{OUTPOST_AWG_SERVER}}", "{{OUTPOST_AWG_PEERS}}"],
+  validateParsed(parsed) {
+    if (!matches(parsed, { server: "{{OUTPOST_AWG_SERVER}}", peers: "{{OUTPOST_AWG_PEERS}}" }) || Object.keys(parsed as object).length !== 2) {
+      return ["Сетевые параметры AmneziaWG управляются Outpost"];
+    }
+    return [];
+  },
+  render(template, credentials, methods) {
+    assertValidTemplate("amneziawg", template);
+    const selected = methods.filter((method) => method.engine === "amneziawg" && method.enabled);
+    const snapshot = amneziaSnapshot(selected.length ? credentials : []);
+    snapshot.listenPort = selected[0]?.settings.port ?? 0;
+    amneziaNative(snapshot);
+    return JSON.stringify(snapshot, null, 2);
+  },
+};
+
+export const mihomoDriver: EngineDriver = {
+  id: "mihomo",
+  protectedBlocks: ["{{OUTPOST_LISTENERS}}", "{{OUTPOST_CONTROLLER_SECRET}}"],
+  validateParsed(parsed) {
+    const errors: string[] = [];
+    const rules = nestedArray(parsed, "rules");
+    if (!rules.includes("AND,((NETWORK,UDP),(DST-PORT,443)),REJECT")) {
+      errors.push("Системное правило блокировки UDP/443 нельзя удалить");
+    }
+    const value = parsed as Record<string, unknown>;
+    if (value.listeners !== "__OUTPOST_LISTENERS__" || value["external-controller"] !== engineApi.mihomo) {
+      errors.push("Системные listeners и локальный API нельзя изменить");
+    }
+    if (value.mode !== "rule" || value["mixed-port"] || value.port || value["socks-port"] || value.tun) {
+      errors.push("Дополнительные входящие интерфейсы запрещены");
+    }
+    return errors;
+  },
+  render(template, credentials, methods) {
+    assertValidTemplate("mihomo", template);
+    const profile = parseEngineTemplate("mihomo", template) as Record<string, unknown>;
+    profile.secret = engineApiSecret("mihomo");
+    profile.listeners = mihomoListeners(methods, credentials);
+    return YAML.stringify(profile);
+  },
+};
+
+export const singBoxDriver: EngineDriver = {
+  id: "sing-box",
+  protectedBlocks: ["{{OUTPOST_INBOUNDS}}", "{{OUTPOST_API}}"],
+  validateParsed(parsed) {
+    const errors: string[] = [];
+    const value = parsed as Record<string, unknown>;
+    if (value.inbounds !== "{{OUTPOST_INBOUNDS}}") {
+      errors.push("Системный блок inbounds нельзя изменить");
+    }
+    if (value.services !== "{{OUTPOST_API}}") {
+      errors.push("Системный блок локального API нельзя изменить");
+    }
+    if (!nestedArray(parsed, "route", "rules").some((item) => matches(item, { network: "udp", port: 443, action: "reject" }))) {
+      errors.push("Системное правило блокировки UDP/443 нельзя удалить");
+    }
+    return errors;
+  },
+  render(template, credentials, methods) {
+    assertValidTemplate("sing-box", template);
+    const profile = parseEngineTemplate("sing-box", template) as Record<string, unknown>;
+    profile.inbounds = singBoxInbounds(methods, credentials);
+    profile.services = [{
+      type: "api",
+      tag: "outpost-telemetry",
+      listen: "127.0.0.1",
+      listen_port: Number(engineApi["sing-box"].split(":")[1]),
+      secret: engineApiSecret("sing-box"),
+    }];
+    return JSON.stringify(profile, null, 2);
+  },
+};
+
+export const engineDrivers: Record<EngineId, EngineDriver> = {
+  hysteria: hysteriaDriver,
+  xray: xrayDriver,
+  amneziawg: amneziaWgDriver,
+  mihomo: mihomoDriver,
+  "sing-box": singBoxDriver,
+};
+
+export function validateEngineTemplate(engine: EngineId, template: string) {
+  const driver = engineDrivers[engine];
+  const errors = driver.protectedBlocks
+    .filter((block) => countOccurrences(template, block) !== 1)
+    .map((block) => `Защищённый блок ${block} должен встречаться ровно один раз`);
+  try {
+    const parsed = parseEngineTemplate(engine, template);
+    errors.push(...driver.validateParsed(parsed));
+  } catch (error) {
+    errors.push(`Не удалось разобрать шаблон: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return {
+    valid: errors.length === 0,
+    errors,
+  };
+}
+
+export function renderEngineConfig(
+  engine: EngineId,
+  template: string,
+  credentials: ConnectionCredential[] = [],
+  methods: readonly ConnectionMethod[] = defaultMethods([engine], { xhttp: config.xhttpPath, grpc: config.grpcService }),
+): string {
+  return engineDrivers[engine].render(template, credentials, methods);
+}
+
+function assertValidTemplate(engine: EngineId, template: string) {
+  const result = validateEngineTemplate(engine, template);
+  if (!result.valid) throw new Error(result.errors.join("; "));
+}
+
+function countOccurrences(text: string, needle: string) {
+  return text.split(needle).length - 1;
+}
+
+function nestedArray(value: unknown, ...path: string[]): unknown[] {
+  let current = value;
+  for (const key of path) {
+    if (!current || typeof current !== "object" || Array.isArray(current)) return [];
+    current = (current as Record<string, unknown>)[key];
+  }
+  return Array.isArray(current) ? current : [];
+}
+
+function matches(value: unknown, expected: Record<string, unknown>) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+    && Object.entries(expected).every(([key, entry]) => (value as Record<string, unknown>)[key] === entry);
+}

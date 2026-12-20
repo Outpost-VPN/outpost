@@ -5,8 +5,16 @@ on:
     paths:
       - .github/workflows/release.yml
       - .github/workflows/release-smoke.yml
-      - applications/server/scripts/integration-release.sh
-      - applications/server/scripts/release-smoke-fixture.ts
+      - source/packages/core/**
+      - source/packages/host/**
+      - source/applications/server/**
+      - source/applications/agent/**
+      - source/applications/panel/**
+      - workspace/releases/linux.ts
+      - workspace/releases/build-amneziawg.ts
+      - workspace/releases/lib/**
+      - workspace/releases/integration-release.sh
+      - workspace/releases/release-smoke-fixture.ts
 
 permissions:
   contents: read
@@ -14,9 +22,6 @@ permissions:
 jobs:
   release-smoke:
     runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: applications/server
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,13 +32,13 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: "1.25.x"
-          cache-dependency-path: applications/server/agent/go.sum
+          cache-dependency-path: source/applications/agent/go.sum
       - name: Build the candidate and test real update/restore services
         run: |
           bun install --frozen-lockfile
-          bun run release:linux
+          bun workspace/releases/linux.ts
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends age curl iptables jq minisign nginx sqlite3 ufw unzip
-          archive="$(find release -maxdepth 1 -name '*.tar.gz' -type f -print -quit)"
+          archive="$(find workspace/releases/builds/release -maxdepth 1 -name '*.tar.gz' -type f -print -quit)"
           test -n "$archive"
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT env "PATH=$PATH" bash scripts/integration-release.sh "$archive"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT env "PATH=$PATH" bash workspace/releases/integration-release.sh "$archive"

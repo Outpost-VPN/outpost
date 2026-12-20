@@ -1,0 +1,23 @@
+{
+  "name": "@outpost/server",
+  "version": "2.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "dev": "OUTPOST_DEMO=1 OUTPOST_DATA_DIR=.data bun --watch src/index.ts",
+    "start": "bun src/index.ts",
+    "build": "bun build src/index.ts --compile --target=bun-linux-x64-baseline --outfile dist/outpost",
+    "check": "bunx tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.17.4",
+    "@outpost/core": "workspace:*",
+    "@outpost/diagnostics": "workspace:*",
+    "@outpost/shared": "workspace:*",
+    "zod": "^4.1.5"
+  }
+}

@@ -2,7 +2,7 @@
   "schema": 1,
   "command": [
     "bun",
-    "manifest/releases/release.ts"
+    "workspace/releases/release.ts"
   ],
   "workingDirectory": "."
 }

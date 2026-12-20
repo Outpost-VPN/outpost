@@ -1,0 +1,33 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "resolveJsonModule": true,
+    "allowImportingTsExtensions": true,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "skipLibCheck": true,
+    "types": ["bun"],
+    "baseUrl": ".",
+    "paths": {
+      "@outpost/core/*": ["source/packages/core/*"],
+      "@outpost/shared/*": ["source/packages/shared/*"],
+      "@outpost/diagnostics/*": ["source/packages/diagnostics/*"],
+      "@outpost/server/*": ["source/applications/server/src/*"]
+    }
+  },
+  "include": [
+    "source/packages/core/**/*.ts",
+    "source/packages/shared/**/*.ts",
+    "source/packages/diagnostics/**/*.ts",
+    "source/applications/server/src/**/*.ts",
+    "source/applications/server/mcp/**/*.ts",
+    "source/applications/panel/src/**/*.ts",
+    "source/tools/cli/**/*.ts",
+    "workspace/actions/*.ts",
+    "workspace/actions/verification/*.ts",
+    "workspace/preview/*.ts",
+    "workspace/releases/**/*.ts"
+  ]
+}

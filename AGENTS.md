@@ -1,13 +1,20 @@
 # Outpost — правила работы с проектом и сервером
 
-Корневой интеграционный репозиторий Outpost:
-- `applications/server/` — Outpost Server (Bun API/MCP, Imba-панель, CLI, Go-агент, Linux-релиз).
-- `applications/website/` — публичный статический сайт.
-- `manifest/infrastructure/` — инфраструктура сборки, проверок и диагностических инструментов.
-- `manifest/releases/` — предрелизные проверки и конфигурация релизов.
-- `manifest/scenes/` — общий локальный стенд Preview для панели и сайта.
+Корневой монорепозиторий Outpost:
+- `source/applications/server/` — тонкий HTTP-сервер Outpost на Bun (API, раздача панели и встроенный MCP).
+- `source/applications/panel/` — веб-панель управления на Imba (`src/`, страницы в `src/pages/`, графические ресурсы в `assets/`).
+- `source/applications/agent/` — привилегированный root-агент на Go (`outpost-agent`, операции на хосте и правила разрешений).
+- `source/applications/website/` — исходники публичного многоязычного статического сайта.
+- `source/tools/cli/` — консольная утилита `outpostctl` (миграции, восстановление, сетевая диагностика).
+- `source/packages/core/` — пакет `@outpost/core` (доменное ядро: SQLite, авторизация, подключения, движки, маршруты, подписки, телеметрия).
+- `source/packages/shared/` — пакет `@outpost/shared` (общие схемы, протоколы, области доступа API, совместимость клиентов).
+- `source/packages/diagnostics/` — пакет `@outpost/diagnostics` (сетевые пробы и клиентский runner диагностики).
+- `source/packages/host/` — окружение Linux-хоста (установка, шаблоны Nginx и движков, юниты systemd, хук сертификатов, ключ Minisign).
+- `workspace/actions/` — единые проверки, сборка интерфейсов, синхронизация графики панели, нативные проверки и диагностика.
+- `workspace/releases/` — предрелизная проверка и упаковка Linux-релиза, архивов ядер и наборов правил.
+- `workspace/preview/` — общий локальный стенд Preview для демо-панели и сайта.
 
-Общий каталог Manifest открывается из корня проекта; внутри сабмодулей отдельный каталог не создаётся.
+Общий каталог Manifest открывается из корня проекта; внутри приложений и пакетов отдельный каталог не создаётся.
 
 ## Работа с действующим сервером (сначала MCP)
 
@@ -22,4 +29,4 @@
 - Секреты (API-ключи, `Authorization`-заголовки, приватные ссылки, `servers.rtf`) никогда не попадают в Git, инструкции или вывод инструментов.
 - После изменения клиентских настроек устройства должны обновить и применить подписку (при отсутствии автообновления — сообщить об обновлении общими словами, без привязки к конкретному клиенту).
 - Не останавливай и не перезапускай Everywhere или его Network Extension: активная сессия использует этот туннель.
-- Единая проверка проекта: `bun manifest/infrastructure/check.ts` (или по отдельности `bun run check` в `applications/server`, `go test ./...` в `applications/server/agent`, `bun run check` в `applications/website`).
+- Единая проверка проекта: `bun workspace/actions/check.ts` (или по отдельности `bunx tsc --noEmit` в корне, `bun run build` в `source/applications/panel`, `go test ./...` в `source/applications/agent`, `bun run check` в `source/applications/website`).

@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "files": [
+    "workspace/preview/stand.ts"
+  ],
+  "run": "@n7gc2fmfs",
+  "standUrl": "http://127.0.0.1:4329/admin/"
+}

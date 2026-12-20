@@ -1,0 +1,17 @@
+{
+  "name": "@outpost/diagnostics",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*": "./*.ts"
+  },
+  "scripts": {
+    "check": "bunx tsc --noEmit"
+  },
+  "dependencies": {
+    "@outpost/shared": "workspace:*",
+    "yaml": "^2.8.1",
+    "zod": "^4.1.5"
+  }
+}

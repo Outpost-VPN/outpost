@@ -10,19 +10,30 @@ artifacts/private/
 # Local environment
 .env
 .env.*
+!.env.example
 .DS_Store
 
 # Local tooling, Manifest IDE store and private artifacts
 .codex/
 .cache/
+coverage/
+.data/
+.data-*/
+.artifacts/
+.release-verify/
+.release-final/
+dist/
 Manifest Store/
 node_modules/
 __pycache__/
 *.py[cod]
 *.log
 /artifacts/
-/manifest/releases/builds/
+/workspace/releases/builds/
 /.manifest/state/
 /.cache/manifest/
 /.manifest/transaction.json
 /.manifest/*.tmp
+
+/.manifest/local/
+/.manifest/store/

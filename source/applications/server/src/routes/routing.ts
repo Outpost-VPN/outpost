@@ -1,0 +1,56 @@
+import { actor, json, type HttpRouter } from "../http-router";
+import type { RouteService } from "@outpost/core/routing/routes";
+import type { RuleSetService } from "@outpost/core/routing/rulesets";
+
+export function registerRoutingRoutes(
+  router: HttpRouter,
+  deps: { routes: RouteService; rulesets: RuleSetService },
+) {
+  const { routes, rulesets } = deps;
+
+  router.get("/api/v1/routes", { scope: "routes:read" }, () => json(routes.state()));
+  router.get("/api/v1/routes/revisions", { scope: "routes:read" }, () => json({ revisions: routes.revisions() }));
+  router.get("/api/v1/routes/preview", { scope: "routes:read" }, () => json(routes.preview()));
+  router.post("/api/v1/routes", { scope: "routes:write" }, async (ctx) =>
+    json(routes.add(await ctx.json(), actor(ctx)), 201),
+  );
+  router.patch("/api/v1/routes/:id", { scope: "routes:write" }, async (ctx) =>
+    json(routes.update(ctx.params.id!, await ctx.json(), actor(ctx))),
+  );
+  router.delete("/api/v1/routes/:id", { scope: "routes:write" }, (ctx) =>
+    json(routes.remove(ctx.params.id!, actor(ctx))),
+  );
+  router.post("/api/v1/routes/reorder", { scope: "routes:write" }, async (ctx) => {
+    const body = await ctx.json<{ ids: string[] }>();
+    return json(routes.reorder(body.ids, actor(ctx)));
+  });
+  router.post("/api/v1/routes/publish", { scope: "routes:write" }, async (ctx) => {
+    const body = await ctx.json<{ note?: string }>();
+    return json(routes.publish(body.note ?? "", actor(ctx)));
+  });
+  router.post("/api/v1/routes/discard", { scope: "routes:write" }, (ctx) => json(routes.discard(actor(ctx))));
+  router.post("/api/v1/routes/rollback/:version", { scope: "routes:write" }, (ctx) =>
+    json(routes.rollback(Number(ctx.params.version), actor(ctx))),
+  );
+
+  router.get("/api/v1/rulesets", "owner", () => json(rulesets.state()));
+  router.post("/api/v1/rulesets/refresh", "owner", async () => json(await rulesets.refresh(true)));
+
+  router.get("/rulesets/:family/:code", "public", (ctx) => {
+    const result = rulesets.file(ctx.params.family!, ctx.params.code!);
+    if (ctx.request.headers.get("if-none-match") === result.etag) {
+      return new Response(null, {
+        status: 304,
+        headers: { etag: result.etag, "cache-control": "public, max-age=86400, stale-if-error=604800" },
+      });
+    }
+    return new Response(result.file, {
+      headers: {
+        "content-type": "application/octet-stream",
+        "cache-control": "public, max-age=86400, stale-if-error=604800",
+        etag: result.etag,
+        "x-ruleset-version": result.version,
+      },
+    });
+  });
+}

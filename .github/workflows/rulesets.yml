@@ -16,9 +16,6 @@ jobs:
   publish:
     runs-on: ubuntu-24.04
     environment: release
-    defaults:
-      run:
-        working-directory: applications/server
     env:
       GH_TOKEN: ${{ github.token }}
       GITHUB_TOKEN: ${{ github.token }}
@@ -28,6 +25,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.4.2"
+      - run: bun install --frozen-lockfile
       - name: Install signing tool
         run: |
           sudo apt-get update
@@ -37,14 +35,18 @@ jobs:
           test -n "$MINISIGN_SECRET_KEY"
           umask 077
           key="$RUNNER_TEMP/minisign.key"
+          trap 'rm -f "$key"' EXIT
           printf '%s\n' "$MINISIGN_SECRET_KEY" >"$key"
-          OUTPOST_MINISIGN_SECRET_KEY="$key" OUTPOST_REQUIRE_SIGNATURE=1 bun run release:rulesets
+          OUTPOST_MINISIGN_SECRET_KEY="$key" OUTPOST_REQUIRE_SIGNATURE=1 bun workspace/releases/rulesets.ts
           rm -f "$key"
       - name: Publish separately from application releases
         run: |
           if ! gh release view rulesets >/dev/null 2>&1; then
             gh release create rulesets --title "Outpost rule sets" --notes "Signed daily SagerNet rule-set bundle for Outpost servers."
           fi
-          bundle="$(find release -maxdepth 1 -name 'rulesets-*.tar.gz' -type f -print -quit)"
+          bundle="$(find workspace/releases/builds/release -maxdepth 1 -name 'rulesets-*.tar.gz' -type f -print -quit)"
           test -n "$bundle"
-          gh release upload rulesets --clobber release/rulesets.json release/rulesets.json.minisig "$bundle"
+          gh release upload rulesets --clobber \
+            workspace/releases/builds/release/rulesets.json \
+            workspace/releases/builds/release/rulesets.json.minisig \
+            "$bundle"
