@@ -1,6 +1,6 @@
-#!/usr/bin/env bun
 import { accessSync, constants } from "node:fs";
 import { resolve } from "node:path";
+import { z } from "zod";
 import { AuthService } from "@outpost/core/auth/webauthn";
 import { ConnectionService } from "@outpost/core/connections/connections";
 import { OutpostDatabase } from "@outpost/core/db/database";
@@ -9,95 +9,128 @@ import { runtimePorts } from "@outpost/core/engines/engine-ports";
 import { EngineReleases } from "@outpost/core/engines/engine-releases";
 import { EngineRuntimeService } from "@outpost/core/engines/engine-runtime";
 import { EngineConfigService } from "@outpost/core/engines/engines";
+import { remoteDiagnostic } from "@outpost/diagnostics/client";
 import { OutpostApi } from "@outpost/shared/api";
 import { engineIds, engines, isEngine } from "@outpost/shared/engines";
 import { engineHealth, enginePorts } from "@outpost/shared/protocols";
-import { diagnose } from "./diagnose";
 
-const [command = "help", ...args] = Bun.argv.slice(2);
-
-try {
-  switch (command) {
-    case "diagnose":
-      await diagnose(args);
-      break;
-    case "engine-release-info": {
-      const [engine, version, checksum] = args;
-      if (!isEngine(engine) || !version) throw new Error("Unknown engine/version");
-      const artifact = await new EngineReleases().resolve(engine, version);
-      if (checksum !== undefined && artifact.checksum !== checksum) throw new Error("Official release checksum changed; check versions again");
-      console.log([artifact.checksum, artifact.url, artifact.archive, artifact.signatureUrl ?? "-"].join("\n"));
-      break;
+export async function runCli(argv: string[]) {
+  const [command = "help", ...args] = argv;
+  try {
+    switch (command) {
+      case "diagnose":
+        await diagnose(args);
+        break;
+      case "engine-release-info": {
+        const [engine, version, checksum] = args;
+        if (!isEngine(engine) || !version) throw new Error("Unknown engine/version");
+        const artifact = await new EngineReleases().resolve(engine, version);
+        if (checksum !== undefined && artifact.checksum !== checksum) throw new Error("Official release checksum changed; check versions again");
+        console.log([artifact.checksum, artifact.url, artifact.archive, artifact.signatureUrl ?? "-"].join("\n"));
+        break;
+      }
+      case "engine-public-ports":
+      case "engine-health-ports": {
+        const id = args[0];
+        if (!isEngine(id)) throw new Error("Unknown engine");
+        const ports = runtimePorts(id, await Bun.file(`/etc/outpost/engines/${engines[id].file}`).text(), command === "engine-health-ports");
+        if (ports.length) console.log(ports.join("\n"));
+        break;
+      }
+      case "awg-native": {
+        const path = args[0];
+        if (!path) throw new Error("Snapshot path is required");
+        process.stdout.write(amneziaNative(await Bun.file(path).json()));
+        break;
+      }
+      case "engine-info": {
+        const id = args[0];
+        if (!isEngine(id)) throw new Error("Unknown engine");
+        const pin = engines[id];
+        const url = `https://github.com/${pin.repository}/releases/download/${encodeURIComponent(pin.tag)}/${pin.asset}`;
+        console.log([pin.service, pin.file, pin.archive, pin.binary, pin.version, pin.sha256, url, enginePorts(id).join(","), engineHealth(id).join(",")].join("\n"));
+        break;
+      }
+      case "engine-list":
+        console.log(engineIds.filter((id) => args.includes("--all") || engines[id].optional === args.includes("--optional")).join("\n"));
+        break;
+      case "doctor":
+        await doctor(args);
+        break;
+      case "deploy":
+        await deploy(args);
+        break;
+      case "update":
+        await update(args);
+        break;
+      case "backup":
+        await backup(args);
+        break;
+      case "restore":
+        await restore(args);
+        break;
+      case "bootstrap-reset":
+        resetBootstrap(args);
+        break;
+      case "migrate":
+        migrate(args);
+        break;
+      case "reconcile-runtime": {
+        const db = new OutpostDatabase();
+        try {
+          db.engines.recoverInstallations();
+          await new EngineConfigService(db).reconcilePresets(new ConnectionService(db).activeCredentials(), "system:restore", Object.fromEntries(engineIds.map((id) => [id, false])));
+          await new EngineRuntimeService(db).prepareRecovery();
+        } finally {
+          db.close();
+        }
+        break;
+      }
+      case "reconcile-engine-presets":
+        await reconcileEnginePresets(args);
+        break;
+      case "help":
+      case "--help":
+      case "-h":
+        help();
+        break;
+      default:
+        throw new Error(`Неизвестная команда: ${command}`);
     }
-    case "engine-public-ports":
-    case "engine-health-ports": {
-      const id = args[0];
-      if (!isEngine(id)) throw new Error("Unknown engine");
-      const ports = runtimePorts(id, await Bun.file(`/etc/outpost/engines/${engines[id].file}`).text(), command === "engine-health-ports");
-      if (ports.length) console.log(ports.join("\n"));
-      break;
-    }
-    case "awg-native": {
-      const path = args[0];
-      if (!path) throw new Error("Snapshot path is required");
-      process.stdout.write(amneziaNative(await Bun.file(path).json()));
-      break;
-    }
-    case "engine-info": {
-      const id = args[0];
-      if (!isEngine(id)) throw new Error("Unknown engine");
-      const pin = engines[id];
-      const url = `https://github.com/${pin.repository}/releases/download/${encodeURIComponent(pin.tag)}/${pin.asset}`;
-      console.log([pin.service, pin.file, pin.archive, pin.binary, pin.version, pin.sha256, url, enginePorts(id).join(","), engineHealth(id).join(",")].join("\n"));
-      break;
-    }
-    case "engine-list":
-      console.log(engineIds.filter((id) => args.includes("--all") || engines[id].optional === args.includes("--optional")).join("\n"));
-      break;
-    case "doctor":
-      await doctor(args);
-      break;
-    case "deploy":
-      await deploy(args);
-      break;
-    case "update":
-      await update(args);
-      break;
-    case "backup":
-      await backup(args);
-      break;
-    case "restore":
-      await restore(args);
-      break;
-    case "bootstrap-reset":
-      resetBootstrap(args);
-      break;
-    case "migrate":
-      migrate(args);
-      break;
-    case "reconcile-runtime": {
-      const db = new OutpostDatabase();
-      try {
-        db.engines.recoverInstallations();
-        await new EngineConfigService(db).reconcilePresets(new ConnectionService(db).activeCredentials(), "system:restore", Object.fromEntries(engineIds.map((id) => [id, false])));
-        await new EngineRuntimeService(db).prepareRecovery();
-      } finally { db.close(); }
-      break;
-    }
-    case "reconcile-engine-presets":
-      await reconcileEnginePresets(args);
-      break;
-    case "help":
-    case "--help":
-    case "-h":
-      help();
-      break;
-    default:
-      throw new Error(`Неизвестная команда: ${command}`);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
   }
-} catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+}
+
+async function diagnose(args: string[]) {
+  const id = z.string().uuid().parse(option(args, "--operation"));
+  const networkInterface = z.string().min(1).max(80).parse(option(args, "--interface"));
+  const url = process.env.OUTPOST_URL;
+  if (!url || !process.env.OUTPOST_TOKEN) throw new Error("Set OUTPOST_URL and OUTPOST_TOKEN in the environment");
+  const origin = new URL(url);
+  if (origin.username || origin.password || origin.search || origin.hash || origin.protocol !== "https:" && !["127.0.0.1", "localhost"].includes(origin.hostname)) {
+    throw new Error("Use an HTTPS Outpost origin without credentials");
+  }
+  const api = new OutpostApi({ url, token: process.env.OUTPOST_TOKEN, timeoutMs: 5000 });
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  try {
+    console.log(JSON.stringify(await remoteDiagnostic(api, id, {
+      interface: networkInterface,
+      mihomo: option(args, "--mihomo"),
+      singBox: option(args, "--sing-box"),
+      hysteria: option(args, "--hysteria"),
+      python: option(args, "--python"),
+      curl: option(args, "--curl"),
+      dnsServer: option(args, "--dns-server"),
+    }, controller.signal), null, 2));
+  } finally {
+    process.removeListener("SIGINT", stop);
+    process.removeListener("SIGTERM", stop);
+  }
 }
 
 async function doctor(args: string[]) {
@@ -122,16 +155,14 @@ function resolveDeployScript() {
   const candidates = [
     process.env.OUTPOST_SOURCE_DIR,
     process.cwd(),
-    resolve(import.meta.dir, "../../.."),
+    resolve(import.meta.dir, "../../../.."),
   ].filter((value): value is string => Boolean(value));
   for (const candidate of candidates) {
-    for (const rel of ["workspace/releases/deploy-remote"]) {
-      const script = resolve(candidate, rel);
-      try {
-        accessSync(script, constants.X_OK);
-        return script;
-      } catch {}
-    }
+    const script = resolve(candidate, "workspace/releases/deploy-remote");
+    try {
+      accessSync(script, constants.X_OK);
+      return script;
+    } catch {}
   }
   throw new Error("Не найден исходный монорепозиторий Outpost. Запустите deploy из корня репозитория или задайте OUTPOST_SOURCE_DIR.");
 }
@@ -173,13 +204,21 @@ async function restore(args: string[]) {
 function resetBootstrap(args: string[]) {
   const path = option(args, "--database") ?? process.env.OUTPOST_DATABASE ?? "/var/lib/outpost/outpost.sqlite";
   const db = new OutpostDatabase(path);
-  try { console.log(new AuthService(db).resetBootstrap()); } finally { db.close(); }
+  try {
+    console.log(new AuthService(db).resetBootstrap());
+  } finally {
+    db.close();
+  }
 }
 
 function migrate(args: string[]) {
   const path = option(args, "--database") ?? process.env.OUTPOST_DATABASE ?? "/var/lib/outpost/outpost.sqlite";
   const db = new OutpostDatabase(path);
-  try { console.log(`Миграции применены: ${path}`); } finally { db.close(); }
+  try {
+    console.log(`Миграции применены: ${path}`);
+  } finally {
+    db.close();
+  }
 }
 
 async function reconcileEnginePresets(args: string[]) {
@@ -198,8 +237,8 @@ async function reconcileEnginePresets(args: string[]) {
 }
 
 async function run(argv: string[]) {
-  const process = Bun.spawn(argv, { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
-  const code = await process.exited;
+  const child = Bun.spawn(argv, { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+  const code = await child.exited;
   if (code !== 0) throw new Error(`Команда завершилась с кодом ${code}: ${argv[0]}`);
 }
 

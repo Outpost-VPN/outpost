@@ -54,7 +54,6 @@ jobs:
           bun workspace/actions/verification/integration-transports.ts
           bun workspace/actions/verification/integration-additional-transports.ts
       - run: (cd source/applications/server && bun run build)
-      - run: (cd source/tools/cli && bun run build)
 
   agent:
     runs-on: ubuntu-24.04

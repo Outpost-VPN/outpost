@@ -1,11 +1,10 @@
 # Outpost — правила работы с проектом и сервером
 
 Корневой монорепозиторий Outpost:
-- `source/applications/server/` — тонкий HTTP-сервер Outpost на Bun (API, раздача панели и встроенный MCP).
+- `source/applications/server/` — тонкий HTTP-сервер Outpost на Bun (API, раздача панели, встроенный MCP и CLI-команды `outpostctl`).
 - `source/applications/panel/` — веб-панель управления на Imba (`src/`, страницы в `src/pages/`, графические ресурсы в `assets/`).
 - `source/applications/agent/` — привилегированный root-агент на Go (`outpost-agent`, операции на хосте и правила разрешений).
 - `source/applications/website/` — исходники публичного многоязычного статического сайта.
-- `source/tools/cli/` — консольная утилита `outpostctl` (миграции, восстановление, сетевая диагностика).
 - `source/packages/core/` — пакет `@outpost/core` (доменное ядро: SQLite, авторизация, подключения, движки, маршруты, подписки, телеметрия).
 - `source/packages/shared/` — пакет `@outpost/shared` (общие схемы, протоколы, области доступа API, совместимость клиентов).
 - `source/packages/diagnostics/` — пакет `@outpost/diagnostics` (сетевые пробы и клиентский runner диагностики).

@@ -162,10 +162,10 @@ systemctl daemon-reload
 # their binaries nor their prior service state. Exercise actual provisioning.
 optional_ids=()
 while IFS= read -r engine; do
-  mapfile -t info < <(/opt/outpost/current/bin/outpostctl engine-info "$engine")
+  mapfile -t info < <(/opt/outpost/current/bin/outpost engine-info "$engine")
   optional_ids+=("$engine"); optional_services+=("${info[0]}")
   /opt/outpost/current/bin/outpost-agent update-engine "$engine" "${info[4]}" "${info[5]}" install-only
-done < <(/opt/outpost/current/bin/outpostctl engine-list --optional)
+done < <(/opt/outpost/current/bin/outpost engine-list --optional)
 fixture expanded
 systemctl start "${optional_services[@]}"
 for engine in "${optional_ids[@]}"; do /opt/outpost/current/bin/outpost-agent engine-health "$engine"; done
@@ -174,7 +174,7 @@ cp /var/lib/outpost/backups/release-smoke.tar "$lab/backup.tar"
 systemctl stop outpost hysteria-server xray nginx "${optional_services[@]}"
 systemctl disable "${optional_services[@]}"
 for engine in "${optional_ids[@]}"; do
-  mapfile -t info < <(/opt/outpost/current/bin/outpostctl engine-info "$engine")
+  mapfile -t info < <(/opt/outpost/current/bin/outpost engine-info "$engine")
   rm -rf "/opt/outpost/engines/$engine"
   rm -f "/etc/outpost/engines/${info[1]}"
 done
@@ -221,6 +221,6 @@ for index in "${!optional_ids[@]}"; do
   while IFS= read -r endpoint; do
     test -n "$endpoint" || continue
     iptables -C "$chain" -p "${endpoint#*/}" --dport "${endpoint%/*}" -j ACCEPT
-  done < <(/opt/outpost/current/bin/outpostctl engine-public-ports "$engine")
+  done < <(/opt/outpost/current/bin/outpost engine-public-ports "$engine")
 done
 echo "Full backup restore passed and kept the destination server IP"

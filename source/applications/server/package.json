@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "OUTPOST_DEMO=1 OUTPOST_DATA_DIR=.data bun --watch src/index.ts",
     "start": "bun src/index.ts",
+    "cli": "bun src/index.ts",
     "build": "bun build src/index.ts --compile --target=bun-linux-x64-baseline --outfile dist/outpost",
     "check": "bunx tsc --noEmit"
   },

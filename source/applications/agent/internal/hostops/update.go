@@ -129,8 +129,8 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 		return "", err
 	}
 
-	// Snapshot only managed optional files after verifying the extracted CLI.
-	nextCLI := filepath.Join(sourceDir, "bin", "outpostctl")
+	// Snapshot only managed optional files after verifying the extracted binary.
+	nextCLI := filepath.Join(sourceDir, "bin", "outpost")
 	optionalIDs, err := ListEngines(ctx, nextCLI, "--optional")
 	if err != nil {
 		return "", err
@@ -277,7 +277,7 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 		_, _ = Systemctl(ctx, "restart", "outpost")
 	}()
 
-	if _, err := Outpostctl(ctx, filepath.Join(next, "bin", "outpostctl"), []string{"OUTPOST_DATABASE=" + DatabasePath}, "migrate"); err != nil {
+	if _, err := Outpostctl(ctx, filepath.Join(next, "bin", "outpost"), []string{"OUTPOST_DATABASE=" + DatabasePath}, "migrate"); err != nil {
 		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
 	}
 	if err := ReplaceSymlink(next, CurrentLink); err != nil {

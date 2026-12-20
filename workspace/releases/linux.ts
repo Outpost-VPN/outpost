@@ -6,7 +6,6 @@ const monorepoRoot = resolve(import.meta.dir, "../..");
 const serverRoot = join(monorepoRoot, "source/applications/server");
 const panelRoot = join(monorepoRoot, "source/applications/panel");
 const agentRoot = join(monorepoRoot, "source/applications/agent");
-const cliRoot = join(monorepoRoot, "source/tools/cli");
 const hostRoot = join(monorepoRoot, "source/packages/host");
 
 const version = process.env.OUTPOST_VERSION ?? JSON.parse(await Bun.file(join(serverRoot, "package.json")).text()).version;
@@ -28,7 +27,6 @@ await command(["bun", join(import.meta.dir, "build-amneziawg.ts")], monorepoRoot
 });
 await command(["bun", "run", "build"], panelRoot);
 await command(["bun", "build", join(serverRoot, "src/index.ts"), "--compile", "--target=bun-linux-x64-baseline", `--outfile=${join(dist, "outpost")}`]);
-await command(["bun", "build", join(cliRoot, "index.ts"), "--compile", "--target=bun-linux-x64-baseline", `--outfile=${join(dist, "outpostctl")}`]);
 
 const suppliedAgent = process.env.OUTPOST_AGENT_BINARY;
 if (suppliedAgent) {
@@ -46,10 +44,15 @@ if (suppliedAgent) {
   throw new Error("Go не найден. Установите Go или задайте OUTPOST_AGENT_BINARY для linux/amd64.");
 }
 
-for (const name of ["outpost", "outpostctl", "outpost-agent"]) {
+for (const name of ["outpost", "outpost-agent"]) {
   cpSync(join(dist, name), join(stage, "bin", name));
   chmodSync(join(stage, "bin", name), 0o755);
 }
+// Transitional wrapper so upgrades from older releases and scripts calling
+// bin/outpostctl reuse the single compiled outpost binary.
+const cliShim = join(stage, "bin", "outpostctl");
+writeFileSync(cliShim, "#!/bin/sh\nset -eu\nexec \"$(dirname \"$0\")/outpost\" \"$@\"\n");
+chmodSync(cliShim, 0o755);
 copyDistribution(join(monorepoRoot, "workspace/releases/builds/panel"), join(stage, "public"));
 copyDistribution(hostRoot, join(stage, "infra"));
 cpSync(join(dist, "engines/amneziawg"), join(stage, "infra/engines/amneziawg"), { recursive: true });

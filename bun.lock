@@ -21,7 +21,7 @@
     },
     "source/applications/panel": {
       "name": "@outpost/panel",
-      "version": "2.0.0",
+      "version": "2.0.0-rc.1",
       "dependencies": {
         "@codemirror/commands": "^6.11.0",
         "@codemirror/lang-json": "^6.0.2",
@@ -44,7 +44,7 @@
     },
     "source/applications/server": {
       "name": "@outpost/server",
-      "version": "2.0.0",
+      "version": "2.0.0-rc.1",
       "dependencies": {
         "@modelcontextprotocol/sdk": "^1.17.4",
         "@outpost/core": "workspace:*",
@@ -55,7 +55,7 @@
     },
     "source/applications/website": {
       "name": "outpost-vpn-website",
-      "version": "0.1.0",
+      "version": "2.0.0-rc.1",
       "devDependencies": {
         "@types/bun": "1.3.14",
         "typescript": "5.9.3",
@@ -63,7 +63,7 @@
     },
     "source/packages/core": {
       "name": "@outpost/core",
-      "version": "2.0.0",
+      "version": "2.0.0-rc.1",
       "dependencies": {
         "@outpost/diagnostics": "workspace:*",
         "@outpost/shared": "workspace:*",
@@ -79,7 +79,7 @@
     },
     "source/packages/diagnostics": {
       "name": "@outpost/diagnostics",
-      "version": "2.0.0",
+      "version": "2.0.0-rc.1",
       "dependencies": {
         "@outpost/shared": "workspace:*",
         "yaml": "^2.8.1",
@@ -88,19 +88,8 @@
     },
     "source/packages/shared": {
       "name": "@outpost/shared",
-      "version": "2.0.0",
+      "version": "2.0.0-rc.1",
       "dependencies": {
-        "zod": "^4.1.5",
-      },
-    },
-    "source/tools/cli": {
-      "name": "@outpost/cli",
-      "version": "2.0.0",
-      "dependencies": {
-        "@outpost/core": "workspace:*",
-        "@outpost/diagnostics": "workspace:*",
-        "@outpost/shared": "workspace:*",
-        "yaml": "^2.8.1",
         "zod": "^4.1.5",
       },
     },
@@ -198,8 +187,6 @@
     "@marijn/find-cluster-break": ["@marijn/find-cluster-break@1.0.3", "", {}, "sha512-FY+MKLBoTsLNJF/eLWaOsXGdz6uh3Iu1axjPf6TUq92IYumcTcXWHoS747JARLkcdlJ/Waiaxc5wQfFO8jC6NA=="],
 
     "@modelcontextprotocol/sdk": ["@modelcontextprotocol/sdk@1.30.0", "", { "dependencies": { "@hono/node-server": "^1.19.9 || ^2.0.5", "ajv": "^8.17.1", "ajv-formats": "^3.0.1", "content-type": "^1.0.5", "cors": "^2.8.5", "cross-spawn": "^7.0.5", "eventsource": "^3.0.2", "eventsource-parser": "^3.0.0", "express": "^5.2.1", "express-rate-limit": "^8.2.1", "hono": "^4.11.4", "jose": "^6.1.3", "json-schema-typed": "^8.0.2", "pkce-challenge": "^5.0.0", "raw-body": "^3.0.0", "zod": "^3.25 || ^4.0", "zod-to-json-schema": "^3.25.1" }, "peerDependencies": { "@cfworker/json-schema": "^4.1.1" }, "optionalPeers": ["@cfworker/json-schema"] }, "sha512-xKd8OIzlqNzcqcNumGAa6g+PW2kjD5vrpcKOnfldAUPP3j7lnqMPwlTXQm8gF+UwH72z0lqaRbjr9hqGz0eITA=="],
-
-    "@outpost/cli": ["@outpost/cli@workspace:source/tools/cli"],
 
     "@outpost/core": ["@outpost/core@workspace:source/packages/core"],
 
