@@ -265,7 +265,7 @@ export class RulesStore {
 
   listFeedTokens(): FeedTokenInfo[] {
     return this.db.raw.query<FeedTokenInfo, []>(
-      "SELECT id, name, last_version, last_fetched_at, last_ip, created_at, revoked_at FROM feed_tokens ORDER BY created_at DESC",
+      "SELECT id, name, last_version, last_fetched_at, last_ip, created_at, revoked_at FROM feed_tokens WHERE revoked_at IS NULL ORDER BY created_at DESC",
     ).all();
   }
 

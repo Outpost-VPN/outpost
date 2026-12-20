@@ -265,7 +265,7 @@ export class RulesAuth {
 
   listApiTokens() {
     return this.db.raw.query<{ id: string; name: string; scopes_json: string; created_at: string; last_used_at: string | null; revoked_at: string | null }, []>(
-      "SELECT id, name, scopes_json, created_at, last_used_at, revoked_at FROM api_tokens ORDER BY created_at DESC",
+      "SELECT id, name, scopes_json, created_at, last_used_at, revoked_at FROM api_tokens WHERE revoked_at IS NULL ORDER BY created_at DESC",
     ).all().map(({ scopes_json, ...row }) => ({ ...row, scopes: JSON.parse(scopes_json) as ApiScope[] }));
   }
 
