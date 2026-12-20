@@ -75,7 +75,7 @@ async function handle(request: Request): Promise<Response> {
   const method = request.method;
 
   try {
-    if (path === "/healthz" && method === "GET") return json({ ok: true, version: "2.1.0" });
+    if (path === "/healthz" && method === "GET") return json({ ok: true, version: "2.1.1" });
     if (path === "/mcp") return await handleRulesMcp(request, auth, rules, origin);
 
     if (path === "/feed/v1/routes" && method === "GET") {
