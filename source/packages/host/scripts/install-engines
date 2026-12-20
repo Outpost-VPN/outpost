@@ -3,6 +3,6 @@ set -euo pipefail
 test "$(id -u)" -eq 0 || { echo "Run as root" >&2; exit 1; }
 # Versions, download URLs and SHA-256 pins share the agent/application catalog.
 while IFS= read -r engine; do
-  mapfile -t info < <(/opt/outpost/current/bin/outpostctl engine-info "$engine")
+  mapfile -t info < <(/opt/outpost/current/bin/outpost engine-info "$engine")
   /opt/outpost/current/bin/outpost-agent update-engine "$engine" "${info[4]}" "${info[5]}" install-only
-done < <(/opt/outpost/current/bin/outpostctl engine-list)
+done < <(/opt/outpost/current/bin/outpost engine-list)

@@ -8,7 +8,6 @@
     "source/applications/server",
     "source/applications/panel",
     "source/applications/website",
-    "source/tools/cli",
     "source/packages/core",
     "source/packages/shared",
     "source/packages/diagnostics"
@@ -16,7 +15,7 @@
   "scripts": {
     "check": "bun workspace/actions/check.ts",
     "build": "bun workspace/actions/build.ts",
-    "diagnose": "bun source/tools/cli/index.ts diagnose",
+    "diagnose": "bun source/applications/server/src/index.ts diagnose",
     "release:preflight": "bun workspace/releases/release.ts",
     "release:linux": "bun workspace/releases/linux.ts",
     "release:engine": "bun workspace/releases/engine.ts",

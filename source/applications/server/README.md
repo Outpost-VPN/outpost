@@ -132,13 +132,12 @@ pre-launch preview is available at
 
 ## Application layout
 
-- `src/` — Bun/TypeScript HTTP API, SQLite storage, authentication, and domain services.
+- `src/` — Bun/TypeScript HTTP API, embedded `outpostctl` CLI commands (`cli.ts`), routing, and static panel serving.
 - `mcp/` — built-in Model Context Protocol server (`handleMcp`, `createMcpServer`).
 - Companion modules in the Outpost monorepo:
   - `source/applications/panel/` — Imba web panel, public catalog shell, and visual assets.
   - `source/applications/agent/` — minimal privileged Go agent (`outpost-agent`).
-  - `source/tools/cli/` — maintenance and diagnostics CLI (`outpostctl`).
-  - `source/packages/{shared,diagnostics,host}/` — shared contracts, network probes, and Linux host templates/scripts.
+  - `source/packages/{core,shared,diagnostics,host}/` — domain core, shared contracts, network probes, and Linux host templates/scripts.
   - `workspace/{actions,releases,preview}/` — verification checks, release packaging, and local Preview stand.
 
 ## License

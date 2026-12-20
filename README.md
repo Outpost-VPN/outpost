@@ -1,15 +1,14 @@
 # Outpost
 
 Корневой монорепозиторий Outpost: сервер управления, веб-панель, привилегированный агент,
-публичный сайт, консольная утилита, общие пакеты и рабочая среда Manifest.
+публичный сайт, общие пакеты и рабочая среда Manifest.
 
 | Каталог | Содержимое |
 | --- | --- |
-| `source/applications/server/` | Тонкий HTTP-сервер Outpost на Bun: API, раздача панели и встроенный сервер MCP |
+| `source/applications/server/` | Сервер Outpost на Bun: API, раздача панели, встроенный сервер MCP и CLI-команды `outpostctl` |
 | `source/applications/panel/` | Веб-панель на Imba (`src/`, страницы и каталог в `src/pages/`) и графические ресурсы (`assets/`) |
 | `source/applications/agent/` | Привилегированный root-агент на Go (`outpost-agent`), правила разрешений и операции на хосте |
 | `source/applications/website/` | Исходники публичного многоязычного статического сайта и документации Outpost |
-| `source/tools/cli/` | Консоль управления `outpostctl` (миграции, восстановление, сетевая диагностика) |
 | `source/packages/core/` | Доменное ядро `@outpost/core`: SQLite, авторизация, подключения, движки, маршруты, подписки и телеметрия |
 | `source/packages/shared/` | Общий протокольный контракт `@outpost/shared`: схемы, локали, права API, совместимость клиентов |
 | `source/packages/diagnostics/` | Пакет сетевой диагностики `@outpost/diagnostics`: пробы DNS/TCP/TLS/HTTP, замеры скорости и UDP relay |

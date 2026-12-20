@@ -40,7 +40,7 @@ const (
 	NginxSitePath    = "/etc/nginx/sites-available/outpost"
 	AcmeWebroot      = "/var/www/outpost-acme"
 	ReleasePublicKey = "/opt/outpost/current/infra/release/minisign.pub"
-	OutpostctlBin    = "/opt/outpost/current/bin/outpostctl"
+	OutpostctlBin    = "/opt/outpost/current/bin/outpost"
 	RunCertbotScript = "/opt/outpost/current/infra/scripts/run-certbot"
 	ReadyzURL        = "http://127.0.0.1:8181/readyz"
 	DefaultPathEnv   = "PATH=/usr/sbin:/usr/bin:/sbin:/bin"

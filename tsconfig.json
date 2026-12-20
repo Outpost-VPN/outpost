@@ -24,7 +24,6 @@
     "source/applications/server/src/**/*.ts",
     "source/applications/server/mcp/**/*.ts",
     "source/applications/panel/src/**/*.ts",
-    "source/tools/cli/**/*.ts",
     "workspace/actions/*.ts",
     "workspace/actions/verification/*.ts",
     "workspace/preview/*.ts",
