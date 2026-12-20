@@ -1,0 +1,20 @@
+{
+  "name": "outpost-vpn-website",
+  "version": "2.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "packageManager": "bun@1.4.2",
+  "scripts": {
+    "dev": "bun --watch ../../../workspace/actions/website-dev.ts",
+    "build": "bun ../../../workspace/actions/website-build.ts",
+    "typecheck": "bunx tsc --noEmit",
+    "check": "bun run typecheck && bun run build",
+    "deploy": "bun ../../../workspace/releases/deploy-website.ts"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/bun": "1.3.14",
+    "typescript": "5.9.3"
+  }
+}

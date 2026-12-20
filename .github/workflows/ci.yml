@@ -10,9 +10,6 @@ permissions:
 jobs:
   app:
     runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: applications/server
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -20,48 +17,65 @@ jobs:
           bun-version: "1.4.2"
       - run: bun install --frozen-lockfile
       - run: |
-          shellcheck infra/scripts/bootstrap infra/scripts/install infra/scripts/finalize-domain \
-            infra/scripts/outpostctl infra/scripts/run-certbot infra/scripts/deploy-remote infra/scripts/apply-update \
-            infra/scripts/export-backup infra/scripts/export-backup-plain infra/scripts/restore-backup \
-            infra/renewal-hooks/deploy/outpost infra/scripts/update-engine infra/scripts/install-engines \
-            infra/scripts/apply-config infra/scripts/engine-health infra/scripts/engine-firewall infra/scripts/amneziawg-service \
-            scripts/integration-engine-update.sh scripts/integration-release.sh scripts/integration-certbot.sh \
-            scripts/integration-method-firewall.sh
-      - run: bun run check
+          shellcheck \
+            source/packages/host/scripts/bootstrap \
+            source/packages/host/scripts/install \
+            source/packages/host/scripts/finalize-domain \
+            source/packages/host/scripts/outpostctl \
+            source/packages/host/scripts/run-certbot \
+            workspace/releases/deploy-remote \
+            source/packages/host/scripts/apply-update \
+            source/packages/host/scripts/export-backup \
+            source/packages/host/scripts/export-backup-plain \
+            source/packages/host/scripts/restore-backup \
+            source/packages/host/renewal-hooks/deploy/outpost \
+            source/packages/host/scripts/update-engine \
+            source/packages/host/scripts/install-engines \
+            source/packages/host/scripts/apply-config \
+            source/packages/host/scripts/engine-health \
+            source/packages/host/scripts/engine-firewall \
+            source/packages/host/scripts/amneziawg-service \
+            workspace/actions/verification/integration-engine-update.sh \
+            workspace/actions/verification/integration-certbot.sh \
+            workspace/actions/verification/integration-method-firewall.sh \
+            workspace/releases/integration-release.sh
+      - run: |
+          bunx tsc --noEmit
+          (cd source/applications/panel && bun run build)
       - name: Validate generated subscriptions with native engines
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          bun scripts/install-native-tools.ts
-          bun run check:subscriptions-native
+          bun workspace/actions/verification/install-native-tools.ts
+          bun workspace/actions/verification/validate-subscriptions.ts
       - name: Verify XHTTP, gRPC and UDP fallback through one TLS edge
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends nginx
-          bun run check:transports-integration
-          bun run check:additional-transports
-      - run: bun run build:server
-      - run: bun run build:cli:linux
+          bun workspace/actions/verification/integration-transports.ts
+          bun workspace/actions/verification/integration-additional-transports.ts
+      - run: (cd source/applications/server && bun run build)
+      - run: (cd source/tools/cli && bun run build)
 
   agent:
     runs-on: ubuntu-24.04
     defaults:
       run:
-        working-directory: applications/server/agent
+        working-directory: source/applications/agent
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: "1.25.x"
-          cache-dependency-path: applications/server/agent/go.sum
+          cache-dependency-path: source/applications/agent/go.sum
       - run: go test ./...
-      - run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o ../dist/outpost-agent ./cmd/outpost-agent
+      - run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o ../../../workspace/releases/builds/dist/outpost-agent ./cmd/outpost-agent
 
   website:
     runs-on: ubuntu-24.04
     defaults:
       run:
-        working-directory: applications/website
+        working-directory: source/applications/website
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2

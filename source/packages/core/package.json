@@ -1,0 +1,25 @@
+{
+  "name": "@outpost/core",
+  "version": "2.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    "./*": "./*.ts"
+  },
+  "scripts": {
+    "check": "bunx tsc --noEmit"
+  },
+  "dependencies": {
+    "@outpost/diagnostics": "workspace:*",
+    "@outpost/shared": "workspace:*",
+    "@simplewebauthn/server": "^13.2.2",
+    "protobufjs": "^7.5.4",
+    "qrcode": "^1.5.4",
+    "yaml": "^2.8.1",
+    "zod": "^4.1.5"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.5"
+  }
+}

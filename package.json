@@ -1,0 +1,42 @@
+{
+  "name": "outpost-monorepo",
+  "version": "2.0.0",
+  "packageManager": "bun@1.4.2",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "source/applications/server",
+    "source/applications/panel",
+    "source/applications/website",
+    "source/tools/cli",
+    "source/packages/core",
+    "source/packages/shared",
+    "source/packages/diagnostics"
+  ],
+  "scripts": {
+    "check": "bun workspace/actions/check.ts",
+    "build": "bun workspace/actions/build.ts",
+    "diagnose": "bun source/tools/cli/index.ts diagnose",
+    "release:preflight": "bun workspace/releases/release.ts",
+    "release:linux": "bun workspace/releases/linux.ts",
+    "release:engine": "bun workspace/releases/engine.ts",
+    "release:rulesets": "bun workspace/releases/rulesets.ts"
+  },
+  "dependencies": {
+    "@outpost/core": "workspace:*",
+    "@outpost/diagnostics": "workspace:*",
+    "@outpost/server": "workspace:*",
+    "@outpost/shared": "workspace:*",
+    "@phosphor-icons/web": "^2.1.2",
+    "yaml": "^2.8.1",
+    "zod": "^4.1.5"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/qrcode": "^1.5.5",
+    "typescript": "^5.9.2"
+  },
+  "overrides": {
+    "esbuild": "0.25.0"
+  }
+}

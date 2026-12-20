@@ -1,0 +1,309 @@
+package hostops
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+var (
+	ssPIDRegex     = regexp.MustCompile(`pid=([0-9]+)`)
+	portNumberRe   = regexp.MustCompile(`^[0-9]+$`)
+)
+
+func CheckEngineHealth(ctx context.Context, engine string) error {
+	info, err := GetEngineInfo(ctx, OutpostctlBin, engine)
+	if err != nil {
+		return err
+	}
+	portsOut, err := Outpostctl(ctx, OutpostctlBin, nil, "engine-health-ports", engine)
+	if err != nil {
+		return err
+	}
+	ports := splitNonEmptyLines(portsOut)
+	for attempt := 0; attempt < 50; attempt++ {
+		ready := IsServiceActive(ctx, info.Service)
+		if ready {
+			for _, endpoint := range ports {
+				port, protocol, ok := strings.Cut(endpoint, "/")
+				if !ok {
+					ready = false
+					break
+				}
+				flags := "-Hlnpu"
+				if protocol == "tcp" {
+					flags = "-Hlnpt"
+				}
+				sockets, err := RunCmdStdout(ctx, "ss", flags, "sport = :"+port)
+				if err != nil || !socketOwnedByService(sockets, info.Service) {
+					ready = false
+					break
+				}
+			}
+		}
+		if ready {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return errors.New("Engine listener health check failed")
+}
+
+func socketOwnedByService(sockets, service string) bool {
+	needle := "/" + service + ".service"
+	for _, match := range ssPIDRegex.FindAllStringSubmatch(sockets, -1) {
+		cgroup, err := os.ReadFile("/proc/" + match[1] + "/cgroup")
+		if err == nil && strings.Contains(string(cgroup), needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func ApplyEngineFirewall(ctx context.Context, args ...string) error {
+	if len(args) == 0 || args[0] == "" {
+		return errors.New("engine is required")
+	}
+	engine := args[0]
+	if engine == "--all" || engine == "--clear" {
+		ids, err := ListEngines(ctx, OutpostctlBin, "--all")
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if engine == "--clear" {
+				if err := clearEngineFirewall(ctx, id); err != nil {
+					return err
+				}
+				continue
+			}
+			info, err := GetEngineInfo(ctx, OutpostctlBin, id)
+			if err != nil {
+				return err
+			}
+			if FileExists(filepath.Join(EnginesEtcDir, info.ConfigFile)) {
+				if err := setEngineFirewall(ctx, id); err != nil {
+					return err
+				}
+			} else {
+				if err := clearEngineFirewall(ctx, id); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if len(args) >= 2 && args[1] == "--clear" {
+		return clearEngineFirewall(ctx, engine)
+	}
+	return setEngineFirewall(ctx, engine)
+}
+
+func firewallChain(engine string) string {
+	return "OUTPOST_IN_" + strings.ReplaceAll(strings.ToUpper(engine), "-", "_")
+}
+
+func clearEngineFirewall(ctx context.Context, engine string) error {
+	if _, err := GetEngineInfo(ctx, OutpostctlBin, engine); err != nil {
+		return err
+	}
+	chain := firewallChain(engine)
+	_, _ = RunCmd(ctx, "iptables", "-D", "ufw-user-input", "-j", chain)
+	_, _ = RunCmd(ctx, "iptables", "-F", chain)
+	_, _ = RunCmd(ctx, "iptables", "-X", chain)
+	return nil
+}
+
+func setEngineFirewall(ctx context.Context, engine string) error {
+	if _, err := GetEngineInfo(ctx, OutpostctlBin, engine); err != nil {
+		return err
+	}
+	chain := firewallChain(engine)
+	portsOut, err := Outpostctl(ctx, OutpostctlBin, nil, "engine-public-ports", engine)
+	if err != nil {
+		return err
+	}
+	if _, err := RunCmd(ctx, "iptables", "-S", "ufw-user-input"); err != nil {
+		return err
+	}
+	if _, err := RunCmd(ctx, "iptables", "-N", chain); err != nil {
+		if _, checkErr := RunCmd(ctx, "iptables", "-S", chain); checkErr != nil {
+			return checkErr
+		}
+	}
+	if _, err := RunCmd(ctx, "iptables", "-C", "ufw-user-input", "-j", chain); err != nil {
+		if _, insertErr := RunCmd(ctx, "iptables", "-I", "ufw-user-input", "1", "-j", chain); insertErr != nil {
+			return insertErr
+		}
+	}
+	rules, err := buildFirewallRules(chain, splitNonEmptyLines(portsOut))
+	if err != nil {
+		return err
+	}
+	// Replace only our chain atomically; preserve all UFW and other service rules.
+	_, err = RunCmdEnv(ctx, nil, rules, "iptables-restore", "--noflush")
+	return err
+}
+
+func buildFirewallRules(chain string, endpoints []string) (string, error) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "*filter\n-F %s\n", chain)
+	for _, endpoint := range endpoints {
+		port, protocol, ok := strings.Cut(endpoint, "/")
+		if !ok || !portNumberRe.MatchString(port) || (protocol != "tcp" && protocol != "udp") {
+			return "", fmt.Errorf("invalid firewall endpoint: %s", endpoint)
+		}
+		fmt.Fprintf(&b, "-A %s -p %s --dport %s -j ACCEPT\n", chain, protocol, port)
+	}
+	b.WriteString("COMMIT\n")
+	return b.String(), nil
+}
+
+func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart string) (string, error) {
+	switch restart {
+	case "0", "1", "validate-only", "sync":
+	default:
+		return "", errors.New("Restart flag is not allowed")
+	}
+	if restart == "validate-only" {
+		if sourcePath != targetPath {
+			return "", errors.New("Config path is not allowed")
+		}
+	} else {
+		if !IsInsideDir(RuntimeDir, sourcePath) || !IsInsideDir(EnginesEtcDir, targetPath) {
+			return "", errors.New("Config path is not allowed")
+		}
+		if err := RequireRegularFile(sourcePath); err != nil {
+			return "", err
+		}
+	}
+
+	var service string
+	var awgNativePath string
+	defer func() {
+		if awgNativePath != "" {
+			_ = os.Remove(awgNativePath)
+		}
+	}()
+
+	switch engine + ":" + targetPath {
+	case "xray:/etc/outpost/engines/xray.json":
+		service = "xray"
+		if out, err := RunCmd(ctx, "/opt/outpost/engines/xray/current/xray", "run", "-test", "-config", sourcePath); err != nil {
+			return out, err
+		}
+	case "hysteria:/etc/outpost/engines/hysteria.yaml":
+		service = "hysteria-server"
+		// Hysteria has no validate-only command. The application performs a strict
+		// YAML/protected-block check; systemd health decides whether to rollback.
+	case "amneziawg:/etc/outpost/engines/amneziawg.json":
+		service = "outpost-amneziawg"
+		native, err := Outpostctl(ctx, OutpostctlBin, nil, "awg-native", sourcePath)
+		if err != nil {
+			return native, err
+		}
+		tmp, err := os.CreateTemp("", "outpost-awg-*")
+		if err != nil {
+			return "", err
+		}
+		awgNativePath = tmp.Name()
+		if _, err := tmp.WriteString(native); err != nil {
+			_ = tmp.Close()
+			return "", err
+		}
+		if err := tmp.Close(); err != nil {
+			return "", err
+		}
+	case "mihomo:/etc/outpost/engines/mihomo.yaml":
+		service = "outpost-mihomo"
+		if IsExecutable("/opt/outpost/engines/mihomo/current/mihomo") {
+			if out, err := RunCmd(ctx, "/opt/outpost/engines/mihomo/current/mihomo", "-t", "-f", sourcePath, "-d", "/var/lib/outpost/mihomo"); err != nil {
+				return out, err
+			}
+		} else if restart != "0" {
+			return "", errors.New("mihomo binary is not installed")
+		}
+	case "sing-box:/etc/outpost/engines/sing-box.json":
+		service = "outpost-sing-box"
+		if IsExecutable("/opt/outpost/engines/sing-box/current/sing-box") {
+			if out, err := RunCmd(ctx, "/opt/outpost/engines/sing-box/current/sing-box", "check", "-c", sourcePath); err != nil {
+				return out, err
+			}
+		} else if restart != "0" {
+			return "", errors.New("sing-box binary is not installed")
+		}
+	default:
+		return "", errors.New("Engine target is not allowed")
+	}
+
+	if restart == "validate-only" {
+		return "", nil
+	}
+	if FilesEqual(sourcePath, targetPath) {
+		return "", nil
+	}
+
+	backupPath := targetPath + ".previous"
+	hadTarget := false
+	if FileExists(targetPath) {
+		hadTarget = true
+		if err := copyFileRaw(targetPath, backupPath, 0640); err != nil {
+			return "", err
+		}
+		if gid, err := LookupGroupGID("outpost"); err == nil {
+			_ = os.Chown(backupPath, 0, gid)
+		}
+	}
+	wasActive := IsServiceActive(ctx, service)
+
+	restore := func() {
+		if hadTarget {
+			_ = AtomicCopyFile(backupPath, targetPath, 0640, "root", "outpost")
+			if wasActive {
+				_, _ = Systemctl(ctx, "restart", service)
+			}
+			_ = ApplyEngineFirewall(ctx, engine)
+		} else {
+			_ = os.Remove(targetPath)
+			_ = ApplyEngineFirewall(ctx, engine, "--clear")
+		}
+	}
+
+	if err := AtomicCopyFile(sourcePath, targetPath, 0640, "root", "outpost"); err != nil {
+		return "", err
+	}
+	if DirExists(filepath.Join(EnginesRoot, engine, "current")) {
+		if err := ApplyEngineFirewall(ctx, engine); err != nil {
+			restore()
+			return "", err
+		}
+	}
+	if restart == "0" {
+		return "Configuration validated and installed; inactive engine was not started", nil
+	}
+	if engine == "amneziawg" && restart == "sync" {
+		if out, err := RunCmd(ctx, "/opt/outpost/engines/amneziawg/current/awg", "syncconf", "outpost-awg", awgNativePath); err != nil {
+			restore()
+			return out, errors.New("AmneziaWG peer synchronization failed")
+		}
+		return "", nil
+	}
+	if out, err := Systemctl(ctx, "restart", service); err != nil {
+		restore()
+		return out, errors.New("Engine rejected the configuration; previous revision restored")
+	}
+	if err := CheckEngineHealth(ctx, engine); err != nil {
+		restore()
+		return "", errors.New("Engine did not become active; previous revision restored")
+	}
+	return "", nil
+}

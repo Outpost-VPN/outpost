@@ -1,45 +1,36 @@
 # Outpost
 
-Корневой интеграционный Git-репозиторий Outpost: серверная панель, публичный сайт,
-операционные инструменты и единая архитектура Manifest.
+Корневой монорепозиторий Outpost: сервер управления, веб-панель, привилегированный агент,
+публичный сайт, консольная утилита, общие пакеты и рабочая среда Manifest.
 
 | Каталог | Содержимое |
 | --- | --- |
-| `applications/server/` | Сабмодуль [Outpost Server](https://github.com/Outpost-VPN/outpost-vpn-server): Bun API/MCP, Imba-панель, CLI, Go agent и Linux release |
-| `applications/website/` | Сабмодуль [публичного сайта](https://github.com/Outpost-VPN/outpost-vpn-website) |
-| `manifest/infrastructure/` | Инфраструктура проверок и сборки, полевые измерения FAMLES/KinoPub ([инструкция](docs/diagnostics/FAMLES.md)) и запуск Manifest CLI |
-| `manifest/releases/` | Предрелизные проверки и конфигурация релизов |
-| `manifest/scenes/` | Общий локальный стенд Preview для демо-панели и публичного сайта |
+| `source/applications/server/` | Тонкий HTTP-сервер Outpost на Bun: API, раздача панели и встроенный сервер MCP |
+| `source/applications/panel/` | Веб-панель на Imba (`src/`, страницы и каталог в `src/pages/`) и графические ресурсы (`assets/`) |
+| `source/applications/agent/` | Привилегированный root-агент на Go (`outpost-agent`), правила разрешений и операции на хосте |
+| `source/applications/website/` | Исходники публичного многоязычного статического сайта и документации Outpost |
+| `source/tools/cli/` | Консоль управления `outpostctl` (миграции, восстановление, сетевая диагностика) |
+| `source/packages/core/` | Доменное ядро `@outpost/core`: SQLite, авторизация, подключения, движки, маршруты, подписки и телеметрия |
+| `source/packages/shared/` | Общий протокольный контракт `@outpost/shared`: схемы, локали, права API, совместимость клиентов |
+| `source/packages/diagnostics/` | Пакет сетевой диагностики `@outpost/diagnostics`: пробы DNS/TCP/TLS/HTTP, замеры скорости и UDP relay |
+| `source/packages/host/` | Окружение Linux-хоста: установка, шаблоны Nginx и движков, юниты systemd, хук сертификатов, доверенный ключ Minisign |
+| `workspace/actions/` | Единые проверки и сборка, синхронизация графики панели, нативные проверки и измерения FAMLES/KinoPub |
+| `workspace/releases/` | Предрелизная проверка и упаковка Linux-дистрибутива, архивов ядер и наборов правил |
+| `workspace/preview/` | Общий локальный стенд Preview для демо-панели и публичного сайта |
 
 Эксплуатационные ограничения и MCP-процедура описаны в [AGENTS.md](AGENTS.md).
-Секреты, персональные профили и runtime data в Git не входят.
+Секреты, персональные профили и рабочие данные экземпляров в Git не входят.
 
-Самостоятельных общих пакетов сейчас нет; общие browser/API/CLI-контракты входят
-в автономный server release. Каталог `packages/` появится при выделении такого
-пакета. Документация хранится в `docs/` соответствующего репозитория и исключена
-из архитектурного покрытия исходников Manifest.
+## Локальная разработка
 
-## Работа с составным проектом
-
-Открывай Manifest из этого корня. `.manifest.md` рядом с реализацией хранит
-описание, стабильную идентичность и спецификацию; сабмодуль не создаёт второй
-project catalog. После получения новой корневой ревизии:
+Открывайте монорепозиторий в Manifest из корня проекта:
 
 ```bash
-git submodule update --init --recursive
-bun manifest/infrastructure/check.ts
+bun install --frozen-lockfile
+bun workspace/actions/check.ts
+bun workspace/preview/stand.ts
 ```
 
-Локальные команды приложений запускаются из соответствующего сабмодуля:
-
-```bash
-cd applications/server
-bun run dev
-bun run dev:web
-bun run check
-```
-
-Сервер продолжает собираться и выпускаться самостоятельно. Изменения сначала
-фиксируются в нужном сабмодуле, затем обновляется его gitlink в корне. Сервер
-обновляется штатным подписанным релизом через панель; публикация сайта выполняется
-из `applications/website`.
+Стенд Preview открывает демо-панель на http://127.0.0.1:4329/admin/ и сайт на http://127.0.0.1:4329/ru/.
+Пересборка интерфейсов выполняется командой `bun workspace/actions/build.ts`.
+Действующий сервер обновляется штатным подписанным релизом через панель управления.

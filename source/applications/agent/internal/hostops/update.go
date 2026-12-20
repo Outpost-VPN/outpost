@@ -1,0 +1,510 @@
+package hostops
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+type releaseManifest struct {
+	Version string `json:"version"`
+}
+
+func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, operationID string) (string, error) {
+	if err := RequireRoot(); err != nil {
+		return "", err
+	}
+	if archive == "" {
+		return "", errors.New("Release archive not found")
+	}
+	if signature == "" {
+		signature = archive + ".minisig"
+	}
+	if operationID != "" && !ValidOperationID(operationID) {
+		return "", errors.New("Invalid operation ID")
+	}
+	if !FileExists(archive) {
+		return "", errors.New("Release archive not found")
+	}
+	if !FileExists(signature) {
+		return "", errors.New("Release signature not found")
+	}
+	if !FileExists(ReleasePublicKey) {
+		return "", errors.New("Trusted release public key not found")
+	}
+
+	// The detached signature is verified against the key from the already trusted
+	// installed release before any archive entry is parsed or extracted.
+	if out, err := RunCmd(ctx, "minisign", "-Vm", archive, "-x", signature, "-p", ReleasePublicKey); err != nil {
+		return out, errors.New("release archive signature verification failed")
+	}
+
+	markProgress := func(progress int, message string) {
+		if operationID == "" {
+			return
+		}
+		_, _ = SQLiteExec(ctx, DatabasePath, fmt.Sprintf(
+			"UPDATE operations SET status='running', progress=%d, message=%s, error=NULL, updated_at=strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') WHERE id=%s AND kind='update.apply';",
+			progress, SQLiteQuote(message), SQLiteQuote(operationID),
+		))
+	}
+	markOperation := func(status, resolvedVersion string) {
+		if operationID == "" {
+			return
+		}
+		if status == "completed" {
+			resultJSON := fmt.Sprintf(`{"ok":true,"version":"%s"}`, resolvedVersion)
+			_, _ = SQLiteExec(ctx, DatabasePath, fmt.Sprintf(
+				"UPDATE operations SET status='completed', progress=100, message='operation.completed', result_json=%s, error=NULL, updated_at=strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') WHERE id=%s AND kind='update.apply';",
+				SQLiteQuote(resultJSON), SQLiteQuote(operationID),
+			))
+		} else {
+			_, _ = SQLiteExec(ctx, DatabasePath, fmt.Sprintf(
+				"UPDATE operations SET status='failed', error='Update failed and was rolled back', updated_at=strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') WHERE id=%s AND kind='update.apply';",
+				SQLiteQuote(operationID),
+			))
+		}
+	}
+
+	if !FileExists(EnvFile) {
+		return "", errors.New("Outpost environment not found")
+	}
+	markProgress(15, "operation.update_verifying")
+
+	updateTmp, err := os.MkdirTemp(DataDir, "update.")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(updateTmp)
+
+	previous, err := filepath.EvalSymlinks(CurrentLink)
+	if err != nil {
+		return "", err
+	}
+	envPrevious := filepath.Join(updateTmp, "outpost.env.previous")
+	hysteriaPrevious := filepath.Join(updateTmp, "hysteria.yaml.previous")
+	xrayPrevious := filepath.Join(updateTmp, "xray.json.previous")
+	if err := copyFileRaw(EnvFile, envPrevious, 0640); err != nil {
+		return "", err
+	}
+	if err := copyFileRaw(hysteriaConfigPath, hysteriaPrevious, 0640); err != nil {
+		return "", err
+	}
+	if err := copyFileRaw(xrayConfigPath, xrayPrevious, 0640); err != nil {
+		return "", err
+	}
+	hysteriaWasActive := IsServiceActive(ctx, "hysteria-server")
+	xrayWasActive := IsServiceActive(ctx, "xray")
+
+	if err := extractReleaseTarGz(archive, updateTmp); err != nil {
+		return "", err
+	}
+	sourceDir, err := findSingleSubdir(updateTmp)
+	if err != nil {
+		return "", err
+	}
+	manifestBytes, err := os.ReadFile(filepath.Join(sourceDir, "manifest.json"))
+	if err != nil {
+		return "", err
+	}
+	var manifest releaseManifest
+	if err := json.Unmarshal(manifestBytes, &manifest); err != nil || !ValidVersion(manifest.Version) {
+		return "", errors.New("Invalid release manifest")
+	}
+	version := manifest.Version
+	if expectedVersion != "" && version != expectedVersion {
+		return "", errors.New("Release manifest version does not match requested update")
+	}
+	if err := VerifySHA256Sums(sourceDir, filepath.Join(sourceDir, "SHA256SUMS")); err != nil {
+		return "", err
+	}
+
+	// Snapshot only managed optional files after verifying the extracted CLI.
+	nextCLI := filepath.Join(sourceDir, "bin", "outpostctl")
+	optionalIDs, err := ListEngines(ctx, nextCLI, "--optional")
+	if err != nil {
+		return "", err
+	}
+	type optionalSnap struct {
+		configFile string
+		service    string
+		wasActive  bool
+		hadFile    bool
+	}
+	optionalDir := filepath.Join(updateTmp, "optional-engines")
+	if err := os.Mkdir(optionalDir, 0700); err != nil {
+		return "", err
+	}
+	optionals := make([]optionalSnap, 0, len(optionalIDs))
+	for _, id := range optionalIDs {
+		info, err := GetEngineInfo(ctx, nextCLI, id)
+		if err != nil {
+			return "", err
+		}
+		snap := optionalSnap{
+			configFile: info.ConfigFile,
+			service:    info.Service,
+			wasActive:  IsServiceActive(ctx, info.Service),
+		}
+		src := filepath.Join(EnginesEtcDir, info.ConfigFile)
+		if FileExists(src) {
+			snap.hadFile = true
+			if err := copyFileRaw(src, filepath.Join(optionalDir, info.ConfigFile), 0640); err != nil {
+				return "", err
+			}
+		}
+		optionals = append(optionals, snap)
+	}
+
+	unitsDir := filepath.Join(updateTmp, "units")
+	if err := os.Mkdir(unitsDir, 0700); err != nil {
+		return "", err
+	}
+	unitPaths, err := filepath.Glob(filepath.Join(sourceDir, "infra", "systemd", "*.service"))
+	if err != nil {
+		return "", err
+	}
+	type unitSnap struct {
+		name    string
+		hadFile bool
+	}
+	managedUnits := make([]unitSnap, 0, len(unitPaths))
+	for _, unitPath := range unitPaths {
+		name := filepath.Base(unitPath)
+		snap := unitSnap{name: name}
+		installed := filepath.Join(SystemdDir, name)
+		if FileExists(installed) {
+			snap.hadFile = true
+			if err := copyFileRaw(installed, filepath.Join(unitsDir, name), 0644); err != nil {
+				return "", err
+			}
+		}
+		managedUnits = append(managedUnits, snap)
+	}
+
+	markProgress(30, "operation.update_snapshotting")
+	nextEnvBytes, err := rewriteUpdateEnv(EnvFile, version)
+	if err != nil {
+		return "", err
+	}
+
+	next := filepath.Join(ReleasesDir, version)
+	if _, err := os.Lstat(next); err == nil {
+		return "", fmt.Errorf("Release %s is already installed", version)
+	}
+	if err := os.MkdirAll(ReleasesDir, 0755); err != nil {
+		return "", err
+	}
+	if err := CopyDir(sourceDir, next); err != nil {
+		_ = os.RemoveAll(next)
+		return "", err
+	}
+	if err := chownRootRecursive(ReleasesDir); err != nil {
+		return "", err
+	}
+	if err := EnsureDir(SnapshotsDir, 0700, "outpost", "outpost"); err != nil {
+		return "", err
+	}
+
+	snapshot := filepath.Join(SnapshotsDir, time.Now().UTC().Format("20060102T150405Z")+".sqlite")
+	if out, err := Systemctl(ctx, "stop", "outpost"); err != nil {
+		return out, err
+	}
+	if _, err := SQLiteExec(ctx, DatabasePath, "PRAGMA wal_checkpoint(TRUNCATE);"); err != nil {
+		_, _ = Systemctl(ctx, "start", "outpost")
+		return "", err
+	}
+	if err := SQLiteBackup(ctx, DatabasePath, snapshot); err != nil {
+		_, _ = Systemctl(ctx, "start", "outpost")
+		return "", err
+	}
+	markProgress(50, "operation.update_installing")
+
+	armed := true
+	defer func() {
+		if !armed {
+			return
+		}
+		_, _ = Systemctl(ctx, "stop", "outpost")
+		_ = os.Remove(DatabasePath + "-wal")
+		_ = os.Remove(DatabasePath + "-shm")
+		_ = ReplaceSymlink(previous, CurrentLink)
+		_ = AtomicCopyFile(snapshot, DatabasePath, 0600, "outpost", "outpost")
+		_ = AtomicCopyFile(envPrevious, EnvFile, 0640, "root", "outpost")
+		_ = AtomicCopyFile(hysteriaPrevious, hysteriaConfigPath, 0640, "root", "outpost")
+		_ = AtomicCopyFile(xrayPrevious, xrayConfigPath, 0640, "root", "outpost")
+		for _, snap := range optionals {
+			dst := filepath.Join(EnginesEtcDir, snap.configFile)
+			if snap.hadFile {
+				_ = AtomicCopyFile(filepath.Join(optionalDir, snap.configFile), dst, 0640, "root", "outpost")
+			} else {
+				_ = os.Remove(dst)
+			}
+		}
+		for _, unit := range managedUnits {
+			dst := filepath.Join(SystemdDir, unit.name)
+			if unit.hadFile {
+				_ = AtomicCopyFile(filepath.Join(unitsDir, unit.name), dst, 0644, "root", "root")
+			} else {
+				_ = os.Remove(dst)
+			}
+		}
+		_, _ = Systemctl(ctx, "daemon-reload")
+		_ = ApplyEngineFirewall(ctx, "--all")
+		for _, snap := range optionals {
+			if snap.wasActive {
+				_, _ = Systemctl(ctx, "restart", snap.service)
+			}
+		}
+		_, _ = Systemctl(ctx, "restart", "outpost-agent")
+		if hysteriaWasActive {
+			_, _ = Systemctl(ctx, "restart", "hysteria-server")
+		}
+		if xrayWasActive {
+			_, _ = Systemctl(ctx, "restart", "xray")
+		}
+		markOperation("failed", "")
+		_, _ = Systemctl(ctx, "restart", "outpost")
+	}()
+
+	if _, err := Outpostctl(ctx, filepath.Join(next, "bin", "outpostctl"), []string{"OUTPOST_DATABASE=" + DatabasePath}, "migrate"); err != nil {
+		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
+	}
+	if err := ReplaceSymlink(next, CurrentLink); err != nil {
+		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
+	}
+	if err := AtomicWriteBytes(EnvFile, nextEnvBytes, 0640, "root", "outpost"); err != nil {
+		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
+	}
+	nextUnitPaths, err := filepath.Glob(filepath.Join(next, "infra", "systemd", "*.service"))
+	if err != nil {
+		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
+	}
+	for _, unitPath := range nextUnitPaths {
+		if err := AtomicCopyFile(unitPath, filepath.Join(SystemdDir, filepath.Base(unitPath)), 0644, "root", "root"); err != nil {
+			return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
+		}
+	}
+	if _, err := Systemctl(ctx, "daemon-reload"); err != nil {
+		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
+	}
+
+	markProgress(75, "operation.update_restarting")
+	if _, err := Systemctl(ctx, "restart", "outpost-agent"); err != nil {
+		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
+	}
+	if !IsServiceActive(ctx, "outpost-agent") {
+		return "", fmt.Errorf("Update failed and was rolled back to %s: outpost-agent inactive", previous)
+	}
+	restartEnv := []string{
+		"OUTPOST_RESTART_HYSTERIA=" + boolDigit(hysteriaWasActive),
+		"OUTPOST_RESTART_XRAY=" + boolDigit(xrayWasActive),
+	}
+	if _, err := Outpostctl(ctx, "/opt/outpost/current/infra/scripts/outpostctl", restartEnv, "reconcile-engine-presets"); err != nil {
+		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
+	}
+	for _, snap := range optionals {
+		if snap.wasActive && snap.hadFile && !FilesEqual(filepath.Join(optionalDir, snap.configFile), filepath.Join(EnginesEtcDir, snap.configFile)) {
+			if _, err := Systemctl(ctx, "restart", snap.service); err != nil {
+				return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
+			}
+		}
+	}
+	if _, err := Systemctl(ctx, "start", "outpost"); err != nil {
+		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
+	}
+
+	markProgress(90, "operation.update_readiness")
+	if err := WaitReadyz(ctx, 30*time.Second); err != nil {
+		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
+	}
+	markOperation("completed", version)
+	armed = false
+
+	// Keep current plus two previous immutable releases and five latest DB snapshots.
+	pruneOldestDirs(ReleasesDir, 3)
+	pruneOldestFiles(SnapshotsDir, ".sqlite", 5)
+	_ = os.Remove(archive)
+	_ = os.Remove(signature)
+	return "Updated to " + version, nil
+}
+
+func boolDigit(v bool) string {
+	if v {
+		return "1"
+	}
+	return "0"
+}
+
+func rewriteUpdateEnv(path, version string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	lines := strings.Split(string(data), "\n")
+	out := make([]string, 0, len(lines)+1)
+	foundVersion := false
+	for _, line := range lines {
+		trimmed := strings.TrimSuffix(line, "\r")
+		if strings.HasPrefix(trimmed, "OUTPOST_ENV=") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "OUTPOST_VERSION=") {
+			out = append(out, "OUTPOST_VERSION="+version)
+			foundVersion = true
+			continue
+		}
+		if trimmed == "" {
+			continue
+		}
+		out = append(out, trimmed)
+	}
+	if !foundVersion {
+		return nil, errors.New("OUTPOST_VERSION is missing from environment")
+	}
+	out = append(out, "OUTPOST_ENV=production")
+	return []byte(strings.Join(out, "\n") + "\n"), nil
+}
+
+func extractReleaseTarGz(archivePath, dest string) error {
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	var totalBytes int64
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		clean := filepath.Clean(hdr.Name)
+		if clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("unsafe release archive entry: %s", hdr.Name)
+		}
+		target := filepath.Join(dest, clean)
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(target, fs.FileMode(hdr.Mode).Perm()|0700); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+				return err
+			}
+			out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, fs.FileMode(hdr.Mode).Perm())
+			if err != nil {
+				return err
+			}
+			n, err := io.Copy(out, io.LimitReader(tr, maxBackupEntryBytes+1))
+			if err != nil {
+				_ = out.Close()
+				return err
+			}
+			totalBytes += n
+			if n > maxBackupEntryBytes || totalBytes > maxBackupTotalBytes {
+				_ = out.Close()
+				return errors.New("release archive exceeds size limit")
+			}
+			if err := out.Close(); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unsupported release archive entry type: %s", hdr.Name)
+		}
+	}
+	return nil
+}
+
+func findSingleSubdir(root string) (string, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			return filepath.Join(root, entry.Name()), nil
+		}
+	}
+	return "", errors.New("release archive contains no directory")
+}
+
+func chownRootRecursive(root string) error {
+	return filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		return os.Lchown(path, 0, 0)
+	})
+}
+
+func pruneOldestDirs(root string, keep int) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	type item struct {
+		path    string
+		modTime time.Time
+	}
+	var dirs []item
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		dirs = append(dirs, item{path: filepath.Join(root, e.Name()), modTime: info.ModTime()})
+	}
+	sort.Slice(dirs, func(i, j int) bool { return dirs[i].modTime.After(dirs[j].modTime) })
+	for i := keep; i < len(dirs); i++ {
+		_ = os.RemoveAll(dirs[i].path)
+	}
+}
+
+func pruneOldestFiles(root, suffix string, keep int) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	type item struct {
+		path    string
+		modTime time.Time
+	}
+	var files []item
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), suffix) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		files = append(files, item{path: filepath.Join(root, e.Name()), modTime: info.ModTime()})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].modTime.After(files[j].modTime) })
+	for i := keep; i < len(files); i++ {
+		_ = os.Remove(files[i].path)
+	}
+}

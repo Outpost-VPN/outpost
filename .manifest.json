@@ -5,17 +5,35 @@
     "at": 1793198604150
   },
   "toolBindings": {
-    "infrastructure": "87b2e415-6c64-49b9-9945-450098d6ff1b",
+    "infrastructure": "@znz254y8j",
     "showcase": {
-      "owner": "23f376f2-12da-4466-abd4-46d0419c8966"
+      "owner": "@n7gc2fmfs"
+    },
+    "actions": "@znz254y8j",
+    "preview": {
+      "owner": "@n7gc2fmfs"
     }
   },
   "projectTools": {
     "build": {
       "command": [
         "bun",
-        "manifest/infrastructure/build.ts"
+        "workspace/actions/build.ts"
       ]
     }
-  }
+  },
+  "shortSectionIds": true,
+  "storage": {
+    "outpost-deployments": "Локальный эксплуатационный реестр экземпляров Outpost: адреса и последние проверки доступности. Данные не входят в Git."
+  },
+  "commands": [
+    {
+      "id": "outpost-check",
+      "name": "Проверка Outpost",
+      "command": [
+        "bun",
+        "workspace/actions/check.ts"
+      ]
+    }
+  ]
 }

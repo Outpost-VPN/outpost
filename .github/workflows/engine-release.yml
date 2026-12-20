@@ -14,9 +14,6 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: applications/server
     env:
       ENGINE_VERSION: ${{ inputs.version }}
     steps:
@@ -30,22 +27,19 @@ jobs:
           cache: false
       - run: |
           bun install --frozen-lockfile
-          bun scripts/release-engine.ts "$ENGINE_VERSION"
+          bun workspace/releases/engine.ts "$ENGINE_VERSION"
           .cache/engine-release/runtime/amneziawg-go --version
           .cache/engine-release/runtime/awg --version
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: unsigned-engine
-          path: applications/server/release/outpost-engine-*.tar.gz
+          path: workspace/releases/builds/release/outpost-engine-*.tar.gz
           if-no-files-found: error
           retention-days: 1
   sign-and-publish:
     needs: build
     runs-on: ubuntu-24.04
     environment: release
-    defaults:
-      run:
-        working-directory: applications/server
     permissions:
       contents: write
     env:
@@ -56,7 +50,7 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: unsigned-engine
-          path: applications/server/release
+          path: workspace/releases/builds/release
       - name: Sign and publish engine only
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
@@ -69,9 +63,9 @@ jobs:
           key="$RUNNER_TEMP/engine-signing.key"
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$MINISIGN_SECRET_KEY" >"$key"
-          archive="release/outpost-engine-amneziawg-${ENGINE_VERSION}-linux-amd64.tar.gz"
+          archive="workspace/releases/builds/release/outpost-engine-amneziawg-${ENGINE_VERSION}-linux-amd64.tar.gz"
           minisign -S -W -s "$key" -m "$archive" -t "AmneziaWG $ENGINE_VERSION linux-amd64"
-          minisign -Vm "$archive" -p infra/release/minisign.pub
+          minisign -Vm "$archive" -p source/packages/host/release/minisign.pub
           gh release create "engine-amneziawg-v${ENGINE_VERSION}" "$archive" "${archive}.minisig" \
             --target "$GITHUB_SHA" --title "AmneziaWG $ENGINE_VERSION" \
             --notes "Standalone signed engine runtime. No Outpost panel update required. Source archives and provenance are included."
