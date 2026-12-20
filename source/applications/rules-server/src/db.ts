@@ -87,6 +87,7 @@ export class RulesDatabase {
         action TEXT NOT NULL CHECK(action IN ('DIRECT', 'PROXY', 'BLOCK')),
         matcher TEXT NOT NULL CHECK(matcher IN ('DOMAIN', 'SUFFIX', 'IP_CIDR', 'GEOSITE', 'GEOIP')),
         value TEXT NOT NULL,
+        group_name TEXT NOT NULL DEFAULT '',
         enabled INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -117,6 +118,11 @@ export class RulesDatabase {
         updated_at TEXT NOT NULL
       );
     `);
+
+    const cols = this.raw.query<{ name: string }, []>("PRAGMA table_info(draft_rules)").all();
+    if (!cols.some((col) => col.name === "group_name")) {
+      this.raw.exec("ALTER TABLE draft_rules ADD COLUMN group_name TEXT NOT NULL DEFAULT ''");
+    }
   }
 
   setting<T>(key: string, fallback: T): T {

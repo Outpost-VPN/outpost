@@ -40,7 +40,7 @@ export async function handleRulesMcp(request: Request, auth: RulesAuth, rules: R
     return fail(400, "Expected JSON-RPC body.");
   }
 
-  const server = new McpServer({ name: "outpost-rules", version: "2.1.1" });
+  const server = new McpServer({ name: "outpost-rules", version: "2.1.2" });
   const actor = principal.actor;
 
   server.registerTool("rules_get", {
@@ -72,8 +72,11 @@ export async function handleRulesMcp(request: Request, auth: RulesAuth, rules: R
 
   server.registerTool("rule_add", {
     title: "Добавить правило",
-    description: "Добавляет правило в черновик. Для доставки на серверы Outpost выполните rules_publish. Требует rules:write.",
-    inputSchema: feedRouteRuleSchema.shape,
+    description: "Добавляет правило в черновик (можно указать визуальную группу group). Для доставки на серверы Outpost выполните rules_publish. Требует rules:write.",
+    inputSchema: {
+      ...feedRouteRuleSchema.shape,
+      group: z.string().trim().max(80).optional(),
+    },
   }, async (input) => {
     requireScope(principal, "rules:write");
     return ok(rules.add(input, actor));
@@ -81,12 +84,13 @@ export async function handleRulesMcp(request: Request, auth: RulesAuth, rules: R
 
   server.registerTool("rule_update", {
     title: "Изменить правило",
-    description: "Частично обновляет правило в черновике по его id. Требует rules:write.",
+    description: "Частично обновляет правило в черновике по его id (включая визуальную группу group). Требует rules:write.",
     inputSchema: {
       id: z.string().uuid(),
       action: z.enum(["DIRECT", "PROXY", "BLOCK"]).optional(),
       matcher: z.enum(["DOMAIN", "SUFFIX", "IP_CIDR", "GEOSITE", "GEOIP"]).optional(),
       value: z.string().min(1).max(255).optional(),
+      group: z.string().trim().max(80).optional(),
       enabled: z.boolean().optional(),
     },
   }, async ({ id, ...patch }) => {
@@ -117,7 +121,7 @@ export async function handleRulesMcp(request: Request, auth: RulesAuth, rules: R
     description: "Добавляет или заменяет черновик списком правил. Системные локальные сети и catch-all пропускаются. Требует rules:write.",
     inputSchema: {
       mode: z.enum(["replace", "append"]).default("append"),
-      rules: z.array(feedRouteRuleSchema).max(10_000),
+      rules: z.array(feedRouteRuleSchema.extend({ group: z.string().trim().max(80).optional() })).max(10_000),
     },
   }, async (input) => {
     requireScope(principal, "rules:write");

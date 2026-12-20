@@ -29,12 +29,32 @@ process.env.OUTPOST_ORIGIN = `http://127.0.0.1:${port}`;
 const { OutpostDatabase } = await import("@outpost/core/db/database");
 const { HttpApplication } = await import("@outpost/server/http");
 const { seedDemo } = await import("@outpost/core/demo");
+const { RulesDatabase } = await import("../../source/applications/rules-server/src/db");
+const { RulesAuth } = await import("../../source/applications/rules-server/src/auth");
+const { RulesStore } = await import("../../source/applications/rules-server/src/rules");
+const { seedRulesDemo } = await import("../../source/applications/rules-server/src/demo");
+const { createRulesHandler } = await import("../../source/applications/rules-server/src/server");
 
 const db = new OutpostDatabase();
 const app = new HttpApplication(db);
 await seedDemo(app);
 app.monitoring.resources.sample();
 void app.collectMonitoring();
+
+const rulesDb = new RulesDatabase(join(demoDataDir, "rules.sqlite"));
+const rulesAuth = new RulesAuth(rulesDb, {
+  rpName: "Outpost Rules",
+  rpID: "127.0.0.1",
+  origin: `http://127.0.0.1:${port}`,
+});
+const rulesStore = new RulesStore(rulesDb);
+seedRulesDemo(rulesDb, rulesAuth, rulesStore);
+const handleRules = createRulesHandler(rulesAuth, rulesStore, {
+  origin: `http://127.0.0.1:${port}`,
+  basePath: "/rules",
+  demo: true,
+  version: "2.1.2",
+});
 
 const mime: Record<string, string> = {
   ".css": "text/css; charset=utf-8",
@@ -76,6 +96,9 @@ const server = Bun.serve({
   port,
   async fetch(request) {
     const url = new URL(request.url);
+    if (url.pathname === "/rules" || url.pathname.startsWith("/rules/")) {
+      return handleRules(request);
+    }
     if (isPanelPath(url.pathname)) {
       return app.fetch(request);
     }
@@ -112,6 +135,7 @@ console.log(`Outpost Preview Stand ready at ${server.url}`);
 
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.on(signal, () => {
+    rulesDb.close();
     db.close();
     server.stop(true);
     process.exit(0);
