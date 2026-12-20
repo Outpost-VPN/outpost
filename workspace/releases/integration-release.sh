@@ -83,6 +83,10 @@ ln -s "$source_root/node_modules" "$lab/legacy-source/node_modules"
 OUTPOST_DEMO=1 OUTPOST_ENV=development "$bun_binary" "$source_root/workspace/releases/release-smoke-fixture.ts" seed "$lab/legacy-source"
 /opt/outpost/current/infra/scripts/install-engines
 systemctl stop nginx
+for _ in {1..10}; do
+  if ! pgrep -x nginx >/dev/null 2>&1; then break; fi
+  sleep 0.5
+done
 sed -e 's|__DOMAIN__|release-smoke.example|g' -e 's|__PUBLIC_IP__|203.0.113.42|g' \
   -e 's|__XHTTP_PATH__|/release-smoke-xhttp|g' -e 's|__GRPC_SERVICE__|release-smoke-grpc|g' \
   /opt/outpost/current/infra/nginx/outpost.conf.template >/etc/nginx/sites-available/outpost
@@ -93,7 +97,15 @@ chown -R outpost:outpost /var/lib/outpost
 chown -R root:outpost /etc/outpost
 ufw --force enable
 systemctl daemon-reload
-systemctl start outpost-agent outpost hysteria-server xray nginx
+nginx -t
+systemctl start outpost-agent outpost hysteria-server xray
+if ! systemctl start nginx; then
+  systemctl --no-pager status nginx.service || true
+  journalctl -u nginx.service -n 30 --no-pager || true
+  ss -tlnp || true
+  sleep 2
+  systemctl start nginx
+fi
 
 ready() {
   for _ in {1..40}; do
