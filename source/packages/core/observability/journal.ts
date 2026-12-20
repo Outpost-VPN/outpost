@@ -78,6 +78,7 @@ const definitions: Record<string, EventDefinition> = {
   "routes.published": change("routes", (d) => `Опубликована ревизия маршрутов №${number(d.version)}`, routesDescription),
   "routes.rolled_back": change("routes", (d) => `Маршруты возвращены к ревизии №${number(d.targetVersion ?? d.version)}`, routesRollbackDescription, true),
   "routes.neutralized": change("routes", "Региональные системные маршруты удалены", routesDescription),
+  "routes.subscription_synced": change("routes", (d) => `Обновлена подписка на правила (ревизия №${number(d.version)})`, (d) => `Получено правил: ${number(d.rulesCount)}.`),
 
   "rulesets.updated": change("system", (d) => `GeoIP/Geosite обновлены до ${named(d, "version")}`),
   "rulesets.update_failed": incident("system", "Не удалось обновить GeoIP/Geosite", (d) => named(d, "error"), "warning", true),

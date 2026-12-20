@@ -184,6 +184,188 @@ tag outpost-ruleset-banner
 			.geo-status ta:left
 			.outpost-button w:auto justify-self:start
 
+tag outpost-route-subscription
+	store = null
+	state = null
+	loading = false
+	editing = false
+	expanded = false
+	saving = false
+	refreshing = false
+	error = null
+	enabled = false
+	url = ''
+	token = ''
+	interval = 30
+
+	def mount
+		await fetch!
+
+	def fetch
+		return if loading
+		loading = true
+		try
+			const data = await store.api('GET', '/api/v1/routes/subscription')
+			apply(data)
+		catch issue
+			error = issue.message
+		finally
+			loading = false
+			imba.commit!
+
+	def apply data
+		state = data
+		enabled = Boolean(data.enabled)
+		url = data.url or ''
+		interval = data.intervalMinutes or 30
+		token = ''
+
+	def toggle
+		editing = !editing
+		error = null
+		apply(state) if editing and state
+		imba.commit!
+
+	def save
+		return if saving
+		saving = true
+		error = null
+		try
+			const payload = {enabled: enabled, url: url.trim!, intervalMinutes: Number(interval) or 30}
+			payload.token = token.trim! if token.trim!.length > 0
+			const data = await store.api('PUT', '/api/v1/routes/subscription', payload)
+			apply(data)
+			editing = false
+		catch issue
+			error = issue.message
+		finally
+			saving = false
+			imba.commit!
+
+	def sync
+		return if refreshing
+		refreshing = true
+		error = null
+		try
+			const data = await store.api('POST', '/api/v1/routes/subscription/refresh')
+			apply(data)
+		catch issue
+			error = issue.message
+		finally
+			refreshing = false
+			imba.commit!
+
+	get failed? do !!error or !!state..lastError
+	get ready? do state and state.enabled and state.remoteVersion
+	get summary
+		return t('routes.subscription.disabled') unless state and state.enabled
+		return t('routes.subscription.version_overridden', {version: state.remoteVersion, applied: state.appliedCount, overridden: state.overriddenCount}) if ready? and state.overriddenCount > 0
+		return t('routes.subscription.version', {version: state.remoteVersion, applied: state.appliedCount}) if ready?
+		t('routes.rulesets.never')
+	get detail
+		return error or state..lastError if failed?
+		return '' unless state and state.checkedAt
+		t('routes.rulesets.checked', {date: new Intl.DateTimeFormat(intl!, {dateStyle: 'medium', timeStyle: 'short'}).format(new Date(state.checkedAt))})
+
+	get remoteRules
+		state..rules or []
+
+	<self .failed=failed?>
+		<div.sub-top>
+			<span.sub-mark><outpost-icon name="cloud-arrow-down">
+			<div.sub-copy>
+				<strong> t('routes.subscription.title')
+				<p> t('routes.subscription.hint')
+			<div.sub-control>
+				<div.sub-status>
+					<strong> summary
+					if detail
+						<small .error=failed?> detail
+				<div.sub-actions>
+					if state and state.enabled and state.url
+						<button.outpost-button.secondary.small type="button" disabled=refreshing @click=sync>
+							<outpost-icon name="arrows-clockwise" .checking=refreshing>
+							<span> refreshing ? t('routes.subscription.updating') : t('routes.subscription.refresh')
+					<button.outpost-button.quiet.small type="button" @click=toggle>
+						<span> editing ? t('routes.subscription.close') : t('routes.subscription.configure')
+		if editing
+			<form.sub-form @submit.prevent=save>
+				<label.sub-check>
+					<input type="checkbox" bind=enabled>
+					<span> t('routes.subscription.enable')
+				<div.sub-grid>
+					<label>
+						<span> t('routes.subscription.url')
+						<input type="url" bind=url placeholder="https://rules.semenova.icu/feed/v1/routes">
+					<label>
+						<span> t('routes.subscription.token')
+						<input type="password" bind=token placeholder=(state..hasToken ? t('routes.subscription.token_keep') : '')>
+					<label>
+						<span> t('routes.subscription.interval')
+						<input type="number" min="5" max="1440" bind=interval>
+				<div.sub-form-actions>
+					<button.outpost-button.small type="submit" disabled=saving>
+						<span> saving ? t('routes.subscription.saving') : t('routes.subscription.save')
+		if state and state.enabled and remoteRules.length
+			<div.sub-list-wrap>
+				<button.sub-toggle type="button" @click=(do expanded = !expanded)>
+					<outpost-icon name=(expanded ? 'caret-up' : 'caret-down')>
+					<span> expanded ? t('routes.subscription.hide_rules', {count: remoteRules.length}) : t('routes.subscription.show_rules', {count: remoteRules.length})
+				if expanded
+					<div.sub-list>
+						for rule in remoteRules
+							<div.sub-row .over=rule.overridden>
+								<span.sub-action data-action=rule.action> rule.action
+								<span.sub-matcher> rule.matcher
+								<span.sub-value> rule.value
+								if rule.overridden
+									<span.sub-badge> t('routes.subscription.overridden')
+
+	css self
+		mt:14px d:block bd:1px solid var(--outpost-line) rd:13px bgc:white of:hidden
+		.sub-top d:grid gtc:46px minmax(0,1fr) auto ai:center g:16px p:18px
+		.sub-mark s:46px d:grid ja:center rd:12px bgc:var(--outpost-soft) c:var(--outpost-brand) fs:22px
+		.sub-copy miw:0
+		.sub-copy strong d:block c:var(--outpost-navy) fs:16px fw:750
+		.sub-copy p mt:6px c:var(--outpost-muted) fs:12px lh:1.55
+		.sub-control d:flex ai:center g:14px
+		.sub-status miw:0 ta:right
+		.sub-status strong, .sub-status small d:block
+		.sub-status strong c:var(--outpost-navy) fs:12px fw:750
+		.sub-status small mt:4px c:var(--outpost-muted) fs:10px
+		.sub-status small.error c:var(--outpost-danger)
+		.sub-actions d:flex g:8px
+		.outpost-button h:38px px:13px white-space:nowrap
+		.outpost-button outpost-icon.checking animation:spin 1s linear infinite
+		.sub-form p:16px 18px border-top:1px solid var(--outpost-line) bgc:var(--outpost-soft) d:grid g:12px
+		.sub-check d:flex ai:center g:8px fs:13px fw:600 c:var(--outpost-text)
+		.sub-grid d:grid gtc:minmax(0,2fr) minmax(0,1.5fr) 120px g:10px
+		.sub-grid label d:grid g:5px fs:12px c:var(--outpost-muted) fw:600
+		.sub-grid input h:38px px:11px bd:1px solid var(--outpost-line) rd:9px bgc:white c:var(--outpost-text) fs:13px w:100%
+		.sub-grid input@focus outline:2px solid var(--outpost-auth-start) border-color:var(--outpost-brand)
+		.sub-form-actions d:flex jc:flex-end
+		.sub-list-wrap border-top:1px solid var(--outpost-line)
+		.sub-toggle w:100% d:flex ai:center g:8px p:12px 18px bd:0 bgc:transparent c:var(--outpost-brand) fs:12px fw:700 cursor:pointer ta:left
+		.sub-list max-height:360px of:auto border-top:1px solid var(--outpost-line)
+		.sub-row d:grid gtc:74px 86px minmax(0,1fr) auto ai:center g:10px p:9px 18px border-bottom:1px solid var(--outpost-line) fs:12px
+		.sub-row.over o:0.55
+		.sub-action fs:10px fw:800 c:var(--outpost-brand)
+		.sub-action[data-action="BLOCK"] c:var(--outpost-danger)
+		.sub-action[data-action="DIRECT"] c:var(--outpost-success)
+		.sub-matcher fs:10px c:var(--outpost-muted) fw:700
+		.sub-value fs:12px c:var(--outpost-text) of:hidden text-overflow:ellipsis white-space:nowrap
+		.sub-badge fs:10px fw:700 c:var(--outpost-muted) bgc:var(--outpost-soft) p:3px 7px rd:6px
+		&.failed border-color:red2
+		&.failed .sub-mark bgc:red1 c:var(--outpost-danger)
+		@media(max-width: 980px)
+			.sub-top gtc:46px minmax(0,1fr)
+			.sub-control gc:2 jc:space-between
+			.sub-status ta:left
+			.sub-grid gtc:1fr
+		@media(max-width: 600px)
+			.sub-top gtc:40px minmax(0,1fr) p:15px g:12px
+			.sub-control fld:column ai:flex-start
+
 tag outpost-routes
 	store = null
 	ordering = new Reorder(self)
@@ -363,6 +545,7 @@ tag outpost-routes
 			<span.eyebrow> t('УПРАВЛЕНИЕ ТРАФИКОМ')
 			<outpost-header title=t('routes.title') subtitle=t('Один порядок правил — сервер подберёт формат при запросе подписки')>
 		<outpost-ruleset-banner store=store>
+		<outpost-route-subscription store=store>
 		<section.rule-card.outpost-card>
 			<header.card-head>
 				<div>

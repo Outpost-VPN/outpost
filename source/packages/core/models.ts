@@ -72,7 +72,7 @@ export interface RouteRule {
   action: RouteAction;
   matcher: RouteMatcher;
   value: string;
-  source: "system" | "preset" | "user";
+  source: "system" | "preset" | "user" | "subscription";
   locked: number | boolean;
   enabled: number | boolean;
   created_at: string;

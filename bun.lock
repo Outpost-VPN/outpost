@@ -21,7 +21,7 @@
     },
     "source/applications/panel": {
       "name": "@outpost/panel",
-      "version": "2.0.1",
+      "version": "2.1.0",
       "dependencies": {
         "@codemirror/commands": "^6.11.0",
         "@codemirror/lang-json": "^6.0.2",
@@ -42,9 +42,19 @@
         "bimba-cli": "0.11.1",
       },
     },
+    "source/applications/rules-server": {
+      "name": "@outpost/rules-server",
+      "version": "2.1.0",
+      "dependencies": {
+        "@modelcontextprotocol/sdk": "^1.17.4",
+        "@outpost/shared": "workspace:*",
+        "@simplewebauthn/server": "^13.2.2",
+        "zod": "^4.1.5",
+      },
+    },
     "source/applications/server": {
       "name": "@outpost/server",
-      "version": "2.0.1",
+      "version": "2.1.0",
       "dependencies": {
         "@modelcontextprotocol/sdk": "^1.17.4",
         "@outpost/core": "workspace:*",
@@ -55,7 +65,7 @@
     },
     "source/applications/website": {
       "name": "outpost-vpn-website",
-      "version": "2.0.1",
+      "version": "2.1.0",
       "devDependencies": {
         "@types/bun": "1.3.14",
         "typescript": "5.9.3",
@@ -63,7 +73,7 @@
     },
     "source/packages/core": {
       "name": "@outpost/core",
-      "version": "2.0.1",
+      "version": "2.1.0",
       "dependencies": {
         "@outpost/diagnostics": "workspace:*",
         "@outpost/shared": "workspace:*",
@@ -79,7 +89,7 @@
     },
     "source/packages/diagnostics": {
       "name": "@outpost/diagnostics",
-      "version": "2.0.1",
+      "version": "2.1.0",
       "dependencies": {
         "@outpost/shared": "workspace:*",
         "yaml": "^2.8.1",
@@ -88,7 +98,7 @@
     },
     "source/packages/shared": {
       "name": "@outpost/shared",
-      "version": "2.0.1",
+      "version": "2.1.0",
       "dependencies": {
         "zod": "^4.1.5",
       },
@@ -193,6 +203,8 @@
     "@outpost/diagnostics": ["@outpost/diagnostics@workspace:source/packages/diagnostics"],
 
     "@outpost/panel": ["@outpost/panel@workspace:source/applications/panel"],
+
+    "@outpost/rules-server": ["@outpost/rules-server@workspace:source/applications/rules-server"],
 
     "@outpost/server": ["@outpost/server@workspace:source/applications/server"],
 

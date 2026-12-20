@@ -30,12 +30,14 @@ if (cliArgs.length > 0 && cliArgs[0] !== "serve") {
   const resourcesTimer = setInterval(() => void app.monitoring.resources.sample(), 5_000);
   const connectionSyncTimer = setInterval(() => void app.syncConnections(), 5_000);
   const rulesetTimer = setInterval(() => void app.refreshRulesets(), config.rulesetCheckHours * 60 * 60 * 1_000);
+  const routeSubscriptionTimer = setInterval(() => void app.refreshRouteSubscription(), 5 * 60 * 1_000);
   const updateTimer = setInterval(() => void app.checkUpdates(), config.updateCheckHours * 60 * 60 * 1_000);
   void app.collectTraffic();
   void app.collectMonitoring();
   void app.syncConnections();
   if (config.production && !config.setup) {
     void app.refreshRulesets();
+    void app.refreshRouteSubscription();
     void app.checkUpdates();
   }
 
@@ -46,6 +48,7 @@ if (cliArgs.length > 0 && cliArgs[0] !== "serve") {
       clearInterval(resourcesTimer);
       clearInterval(connectionSyncTimer);
       clearInterval(rulesetTimer);
+      clearInterval(routeSubscriptionTimer);
       clearInterval(updateTimer);
       db.close();
       server.stop(true);

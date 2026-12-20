@@ -54,6 +54,10 @@ export class HttpRouter {
     this.register("POST", path, access, handler);
   }
 
+  put(path: string, access: RouteAccess, handler: RouteHandler) {
+    this.register("PUT", path, access, handler);
+  }
+
   patch(path: string, access: RouteAccess, handler: RouteHandler) {
     this.register("PATCH", path, access, handler);
   }

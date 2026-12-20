@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import type { OutpostDatabase } from "../db/database";
 import { now } from "../db/database";
 import type { RouteRule } from "../models";
+import type { FeedRouteRule } from "@outpost/shared/route-subscription";
 import { ServiceError } from "../errors";
 import { JournalService } from "../observability/journal";
 
@@ -12,6 +13,11 @@ type RuleSetCatalog = {
   assert(rules: ValidatableRoute[]): void;
   prepare(rules: RouteRule[]): () => void;
   version(rules: RouteRule[]): string | null;
+};
+
+type RouteSubscriptionMerger = {
+  merge(localRules: RouteRule[]): RouteRule[];
+  summary(localRules?: RouteRule[]): unknown;
 };
 
 const routeInput = z.object({
@@ -29,7 +35,12 @@ const suffixPattern = new RegExp(`^${dnsLabel}(?:\\.${dnsLabel})*$`, "u");
 export class RouteService {
   private journal: JournalService;
 
-  constructor(private db: OutpostDatabase, journal?: JournalService, private rulesets?: RuleSetCatalog) {
+  constructor(
+    private db: OutpostDatabase,
+    journal?: JournalService,
+    private rulesets?: RuleSetCatalog,
+    private subscription?: RouteSubscriptionMerger,
+  ) {
     this.journal = journal ?? new JournalService(db);
   }
 
@@ -37,11 +48,13 @@ export class RouteService {
     const draft = this.draft();
     const version = this.db.setting("active_route_version", 0);
     const published = version > 0 ? this.revision(version) : null;
+    const base = published?.rules ?? draft;
     return {
       draft,
       published,
       activeVersion: version,
       dirty: published ? JSON.stringify(this.normalize(draft)) !== JSON.stringify(this.normalize(published.rules)) : true,
+      ...(this.subscription ? { subscription: this.subscription.summary(base) } : {}),
     };
   }
 
@@ -49,9 +62,41 @@ export class RouteService {
     return this.db.raw.query<RouteRule, []>("SELECT * FROM route_drafts ORDER BY position").all();
   }
 
-  published() {
+  publishedLocal() {
     const version = this.db.setting("active_route_version", 0);
     return version > 0 ? this.revision(version).rules : this.draft();
+  }
+
+  published() {
+    const base = this.publishedLocal();
+    return this.subscription ? this.subscription.merge(base) : base;
+  }
+
+  normalizeExternal(rules: FeedRouteRule[]): RouteRule[] {
+    const timestamp = now();
+    const seen = new Set<string>();
+    const result: RouteRule[] = [];
+    for (const input of rules) {
+      const value = this.validateValue(input.matcher, input.value);
+      if (this.terminal({ matcher: input.matcher, value })) continue;
+      if (input.matcher === "IP_CIDR" && localNetworks.includes(value)) continue;
+      const key = this.identity({ matcher: input.matcher, value });
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push({
+        id: `sub-${result.length}`,
+        position: result.length,
+        action: input.action,
+        matcher: input.matcher,
+        value,
+        source: "subscription",
+        locked: true,
+        enabled: input.enabled ? 1 : 0,
+        created_at: timestamp,
+        updated_at: timestamp,
+      });
+    }
+    return result;
   }
 
   revisions() {
