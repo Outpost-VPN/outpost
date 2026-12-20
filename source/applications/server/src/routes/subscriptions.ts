@@ -126,8 +126,10 @@ export function registerSubscriptionRoutes(
     connections.bySubscriptionToken(token);
     const rendered = renderLinkRoutes(rulesets.materialize(routes.published()), system.networkSettings());
     const version = db.setting("active_route_version", 0);
+    const sub = routes.state().subscription as { enabled?: boolean; remoteVersion?: number | null } | undefined;
+    const headerVersion = sub?.enabled && sub.remoteVersion ? `${version}+sub${sub.remoteVersion}` : String(version);
     return contentResponse(ctx.request, rendered.body, rendered.contentType, head, {
-      "x-routes-version": String(version),
+      "x-routes-version": headerVersion,
     });
   };
 

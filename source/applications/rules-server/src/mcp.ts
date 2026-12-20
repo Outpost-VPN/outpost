@@ -40,7 +40,7 @@ export async function handleRulesMcp(request: Request, auth: RulesAuth, rules: R
     return fail(400, "Expected JSON-RPC body.");
   }
 
-  const server = new McpServer({ name: "outpost-rules", version: "2.1.0" });
+  const server = new McpServer({ name: "outpost-rules", version: "2.1.1" });
   const actor = principal.actor;
 
   server.registerTool("rules_get", {

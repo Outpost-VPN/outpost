@@ -43,6 +43,10 @@ export function renderUi(): string {
   .bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
   .err { background: var(--red-soft); color: var(--red); padding: 10px 12px; border-radius: 9px; font-size: 13px; margin-bottom: 12px; }
   .ok { background: var(--green-soft); color: var(--green); padding: 10px 12px; border-radius: 9px; font-size: 13px; margin-bottom: 12px; word-break: break-all; }
+  .secret-box { background: #fff9e6; border: 1px solid #f0d070; border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
+  .secret-box strong { display: block; font-size: 13px; color: #6e4e00; margin-bottom: 8px; }
+  .secret-row { display: flex; gap: 8px; align-items: center; }
+  .secret-row input { flex: 1; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: #fff; }
   .auth-box { max-width: 440px; margin: 72px auto; }
   .list-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--line); font-size: 13px; flex-wrap: wrap; }
   .list-item:last-child { border-bottom: 0; }
@@ -62,7 +66,7 @@ export function renderUi(): string {
 const app = document.getElementById('app');
 const params = new URLSearchParams(location.search);
 let tab = 'rules';
-let state = { auth: null, rules: null, revisions: [], feeds: [], passkeys: [], tokens: [], msg: null, err: null };
+let state = { auth: null, rules: null, revisions: [], feeds: [], passkeys: [], tokens: [], msg: null, err: null, secret: null };
 
 function esc(v) { return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function b64uToBuf(s) {
@@ -112,6 +116,13 @@ async function api(method, path, body) {
 }
 function setErr(e) { state.err = e?.message || String(e); state.msg = null; render(); }
 function setMsg(m) { state.msg = m; state.err = null; render(); }
+function setSecret(title, value) {
+  state.secret = { title, value, copied: false };
+  state.err = null; state.msg = null;
+  render();
+  const box = document.getElementById('secret-box');
+  if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
 
 async function loadAll() {
   state.auth = await api('GET', '/api/auth/state');
@@ -157,7 +168,13 @@ async function doLogin() {
 function renderAuth() {
   const claim = params.get('claim');
   const invite = params.get('invite');
-  const banner = (state.err ? '<div class="err">' + esc(state.err) + '</div>' : '') + (state.msg ? '<div class="ok">' + esc(state.msg) + '</div>' : '');
+  const secretHtml = state.secret
+    ? '<div id="secret-box" class="secret-box"><strong>' + esc(state.secret.title) + ' (сохраните сейчас — больше не покажется)</strong>' +
+      '<div class="secret-row"><input id="secret-val" readonly value="' + esc(state.secret.value) + '">' +
+      '<button type="button" id="btn-copy-secret">' + (state.secret.copied ? 'Скопировано!' : 'Скопировать') + '</button>' +
+      '<button type="button" class="ghost" id="btn-close-secret">Скрыть</button></div></div>'
+    : '';
+  const banner = secretHtml + (state.err ? '<div class="err">' + esc(state.err) + '</div>' : '') + (state.msg ? '<div class="ok">' + esc(state.msg) + '</div>' : '');
   if (!state.auth.initialized || invite) {
     return '<div class="card auth-box"><h1>Outpost Rules</h1>' +
       '<p class="muted">' + (invite ? 'Добавление нового Passkey по приглашению.' : 'Создайте Passkey владельца для управления общими правилами.') + '</p>' +
@@ -249,7 +266,13 @@ function render() {
     if (login) login.onclick = doLogin;
     return;
   }
-  const banner = (state.err ? '<div class="err">' + esc(state.err) + '</div>' : '') + (state.msg ? '<div class="ok">' + esc(state.msg) + '</div>' : '');
+  const secretHtml = state.secret
+    ? '<div id="secret-box" class="secret-box"><strong>' + esc(state.secret.title) + ' (сохраните сейчас — больше не покажется)</strong>' +
+      '<div class="secret-row"><input id="secret-val" readonly value="' + esc(state.secret.value) + '">' +
+      '<button type="button" id="btn-copy-secret">' + (state.secret.copied ? 'Скопировано!' : 'Скопировать') + '</button>' +
+      '<button type="button" class="ghost" id="btn-close-secret">Скрыть</button></div></div>'
+    : '';
+  const banner = secretHtml + (state.err ? '<div class="err">' + esc(state.err) + '</div>' : '') + (state.msg ? '<div class="ok">' + esc(state.msg) + '</div>' : '');
   const body = tab === 'rules' ? renderRulesTab() : tab === 'feeds' ? renderFeedsTab() : renderAccessTab();
   app.innerHTML = '<div class="top"><div><h1>Outpost Rules</h1><p class="muted">Единый источник правил для серверов Outpost</p></div>' +
     '<button class="ghost" id="btn-logout">Выйти</button></div>' +
@@ -261,6 +284,14 @@ function render() {
 
   document.getElementById('btn-logout').onclick = async () => { await api('POST', '/api/auth/logout'); await loadAll(); };
   document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { tab = b.dataset.tab; render(); });
+  const copySecret = document.getElementById('btn-copy-secret');
+  if (copySecret) copySecret.onclick = async () => {
+    const el = document.getElementById('secret-val');
+    try { await navigator.clipboard.writeText(state.secret.value); } catch { el.select(); document.execCommand('copy'); }
+    state.secret.copied = true; render();
+  };
+  const closeSecret = document.getElementById('btn-close-secret');
+  if (closeSecret) closeSecret.onclick = () => { state.secret = null; render(); };
   const addForm = document.getElementById('add-form');
   if (addForm) addForm.onsubmit = async e => {
     e.preventDefault();
@@ -313,7 +344,7 @@ function render() {
     try {
       const res = await api('POST', '/api/feeds', { name: document.getElementById('feed-name').value });
       state.feeds = (await api('GET', '/api/feeds')).feeds;
-      setMsg('Токен чтения для ' + res.name + ' (сохраните сейчас, больше не покажется): ' + res.token);
+      setSecret('Токен чтения для ' + res.name, res.token);
     } catch (err) { setErr(err); }
   };
   document.querySelectorAll('[data-rev-feed]').forEach(b => b.onclick = async () => {
@@ -324,7 +355,7 @@ function render() {
     e.preventDefault();
     try {
       const res = await api('POST', '/api/auth/invites', { label: document.getElementById('inv-label').value });
-      setMsg('Ссылка-приглашение (действует 24 часа): ' + res.url);
+      setSecret('Ссылка-приглашение для ' + res.label + ' (24 часа)', res.url);
     } catch (err) { setErr(err); }
   };
   document.querySelectorAll('[data-del-pk]').forEach(b => b.onclick = async () => {
@@ -337,7 +368,7 @@ function render() {
     try {
       const res = await api('POST', '/api/auth/tokens', { name: document.getElementById('tok-name').value, scopes });
       state.tokens = (await api('GET', '/api/auth/tokens')).tokens;
-      setMsg('API-токен для ' + res.name + ' (сохраните сейчас): ' + res.token);
+      setSecret('API-токен для ' + res.name, res.token);
     } catch (err) { setErr(err); }
   };
   document.querySelectorAll('[data-rev-tok]').forEach(b => b.onclick = async () => {
