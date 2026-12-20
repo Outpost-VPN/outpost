@@ -35,7 +35,6 @@ jobs:
             source/packages/host/scripts/engine-health \
             source/packages/host/scripts/engine-firewall \
             source/packages/host/scripts/amneziawg-service \
-            workspace/actions/verification/integration-engine-update.sh \
             workspace/actions/verification/integration-certbot.sh \
             workspace/actions/verification/integration-method-firewall.sh \
             workspace/releases/integration-release.sh
