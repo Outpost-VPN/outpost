@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { z } from "zod";
-import { feedRouteRuleSchema, type FeedRouteRule, type RouteFeed } from "@outpost/shared/route-subscription";
+import { feedRouteRuleSchema, type RouteFeed } from "@outpost/shared/route-subscription";
 import { nowIso, type RulesDatabase } from "./db";
 import { hashToken, newToken } from "./auth";
 
@@ -17,6 +17,7 @@ export interface StoredRule {
   action: "DIRECT" | "PROXY" | "BLOCK";
   matcher: "DOMAIN" | "SUFFIX" | "IP_CIDR" | "GEOSITE" | "GEOIP";
   value: string;
+  group: string;
   enabled: boolean;
   created_at: string;
   updated_at: string;
@@ -46,7 +47,77 @@ const dnsLabel = String.raw`[\p{L}0-9](?:[\p{L}0-9-]{0,61}[\p{L}0-9])?`;
 const domainPattern = new RegExp(`^${dnsLabel}(?:\\.${dnsLabel})+$`, "u");
 const suffixPattern = new RegExp(`^${dnsLabel}(?:\\.${dnsLabel})*$`, "u");
 
-const ruleUpdateSchema = feedRouteRuleSchema.partial();
+const ruleInputSchema = feedRouteRuleSchema.extend({
+  group: z.string().trim().max(80).optional(),
+});
+const ruleUpdateSchema = ruleInputSchema.partial();
+
+type RawRuleRow = {
+  id: string;
+  position: number;
+  action: StoredRule["action"];
+  matcher: StoredRule["matcher"];
+  value: string;
+  group_name: string;
+  enabled: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export const defaultGroupOrder = [
+  "Реклама",
+  "Российские домены и IP",
+  "Банки (Сбер, Т-Банк)",
+  "Яндекс",
+  "VK и соцсети",
+  "Маркетплейсы и сервисы",
+  "Кинопаб",
+  "Китайские сервисы и AI",
+  "Служебные сети и IP",
+  "Шрифты и утилиты",
+  "Другое",
+] as const;
+
+export function suggestGroup(rule: Pick<StoredRule, "action" | "matcher" | "value">): string {
+  const v = rule.value.toLowerCase();
+  if (rule.action === "BLOCK" || v.includes("ads")) return "Реклама";
+  if (rule.matcher === "GEOSITE" && (v === "tld-ru" || v === "category-ru")) return "Российские домены и IP";
+  if (rule.matcher === "GEOIP" && v === "ru") return "Российские домены и IP";
+  if (v === "ru" || v === "xn--p1ai" || v === "mos-gorsud.co") return "Российские домены и IP";
+  if (rule.matcher === "IP_CIDR") return v === "203.107.1.1/32" ? "Китайские сервисы и AI" : "Служебные сети и IP";
+  if (v.includes("yandex") || v.includes("ya.ru") || v.includes("yastatic") || v.includes("yadi.sk") || v.includes("kinopoisk")) return "Яндекс";
+  if (v.includes("sber") || v.includes("t-bank") || v.includes("tbank") || v.includes("tinkoff")) return "Банки (Сбер, Т-Банк)";
+  if (v === "vk.com" || v === "vk.me" || v.startsWith("vk-") || v.startsWith("vkuser") || v === "userapi.com" || v === "mycdn.me") return "VK и соцсети";
+  if (v.startsWith("wb") || v.includes("ozon") || v.includes("avito") || v.includes("2gis") || v.includes("edna.io")) return "Маркетплейсы и сервисы";
+  if (
+    v.startsWith("kino.") || v.startsWith("kinopub") || v === "kpdl.link" || v === "alador.space" ||
+    v === "support-kp.com" || v.includes("cdn-service") || v.includes("cdn2cdn") || v.includes("cdn2site") ||
+    v === "pushbr.com" || v.includes("smarttvcdn") || v === "cdntogo.net" || v === "m.staticpop.net" ||
+    v === "vjs.zencdn.net" || v === "cdn.jsdelivr.net"
+  ) return "Кинопаб";
+  if (
+    v.includes("qwen") || v.includes("tongyi") || v.includes("ali") || v.includes("taobao") ||
+    v.includes("tmall") || v.includes("1688") || v.includes("antgroup") || v.includes("deepseek") ||
+    v.includes("kimi") || v.includes("moonshot") || v.includes("bigmodel") || v.includes("zhipuai") ||
+    v.includes("chatglm") || v.includes("glm.ai") || v === "z.ai"
+  ) return "Китайские сервисы и AI";
+  if (v.includes("fonts.g") || v.includes("ipify") || v.includes("ifconfig") || v.includes("checkip") || v === "ovh") return "Шрифты и утилиты";
+  return "Другое";
+}
+
+function mapRow(row: RawRuleRow): StoredRule {
+  return {
+    id: row.id,
+    position: row.position,
+    action: row.action,
+    matcher: row.matcher,
+    value: row.value,
+    group: row.group_name || "",
+    enabled: Boolean(row.enabled),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
 
 export class RulesStore {
   constructor(private db: RulesDatabase) {}
@@ -58,14 +129,15 @@ export class RulesStore {
     const dirty = published
       ? JSON.stringify(normalizeForDiff(draft)) !== JSON.stringify(normalizeForDiff(published.rules))
       : draft.length > 0;
-    return { activeVersion: version, dirty, draft, published };
+    const groups = [...new Set(draft.map((rule) => rule.group || "Другое"))];
+    return { activeVersion: version, dirty, draft, published, groups };
   }
 
   draft(): StoredRule[] {
     return this.db.raw
-      .query<Omit<StoredRule, "enabled"> & { enabled: number }, []>("SELECT * FROM draft_rules ORDER BY position")
+      .query<RawRuleRow, []>("SELECT * FROM draft_rules ORDER BY position")
       .all()
-      .map((row) => ({ ...row, enabled: Boolean(row.enabled) }));
+      .map(mapRow);
   }
 
   revisions() {
@@ -91,7 +163,7 @@ export class RulesStore {
   }
 
   add(input: unknown, actor: string) {
-    const data = feedRouteRuleSchema.parse(input);
+    const data = ruleInputSchema.parse(input);
     const value = validateRuleValue(data.matcher, data.value);
     assertAllowedSharedRule(data.matcher, value);
     const key = identity({ matcher: data.matcher, value });
@@ -101,11 +173,12 @@ export class RulesStore {
     const id = crypto.randomUUID();
     const timestamp = nowIso();
     const position = this.draft().length;
+    const group = data.group || suggestGroup({ action: data.action, matcher: data.matcher, value });
     this.db.raw.query(`
-      INSERT INTO draft_rules (id, position, action, matcher, value, enabled, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, position, data.action, data.matcher, value, data.enabled ? 1 : 0, timestamp, timestamp);
-    this.db.audit(actor, "rules.add", "rule", id, { action: data.action, matcher: data.matcher, value, enabled: data.enabled });
+      INSERT INTO draft_rules (id, position, action, matcher, value, group_name, enabled, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, position, data.action, data.matcher, value, group, data.enabled ? 1 : 0, timestamp, timestamp);
+    this.db.audit(actor, "rules.add", "rule", id, { action: data.action, matcher: data.matcher, value, group, enabled: data.enabled });
     return this.state();
   }
 
@@ -124,12 +197,13 @@ export class RulesStore {
       action: data.action ?? existing.action,
       matcher,
       value,
+      group: data.group !== undefined ? data.group : existing.group,
       enabled: data.enabled ?? existing.enabled,
       updated_at: nowIso(),
     };
     this.db.raw.query(`
-      UPDATE draft_rules SET action = ?, matcher = ?, value = ?, enabled = ?, updated_at = ? WHERE id = ?
-    `).run(next.action, next.matcher, next.value, next.enabled ? 1 : 0, next.updated_at, id);
+      UPDATE draft_rules SET action = ?, matcher = ?, value = ?, group_name = ?, enabled = ?, updated_at = ? WHERE id = ?
+    `).run(next.action, next.matcher, next.value, next.group, next.enabled ? 1 : 0, next.updated_at, id);
     this.db.audit(actor, "rules.update", "rule", id, next);
     return this.state();
   }
@@ -161,13 +235,40 @@ export class RulesStore {
     return this.state();
   }
 
+  renameGroup(from: string, to: string, actor: string) {
+    const src = z.string().trim().min(1).max(80).parse(from);
+    const dst = z.string().trim().min(1).max(80).parse(to);
+    const ts = nowIso();
+    const res = this.db.raw.query("UPDATE draft_rules SET group_name = ?, updated_at = ? WHERE group_name = ?").run(dst, ts, src);
+    this.db.audit(actor, "rules.group_rename", "group", src, { to: dst, count: res.changes });
+    return this.state();
+  }
+
+  autoGroup(actor: string) {
+    const ts = nowIso();
+    const rows = this.draft();
+    let changed = 0;
+    this.db.raw.transaction(() => {
+      const update = this.db.raw.query("UPDATE draft_rules SET group_name = ?, updated_at = ? WHERE id = ?");
+      for (const rule of rows) {
+        const next = suggestGroup(rule);
+        if (next !== rule.group) {
+          update.run(next, ts, rule.id);
+          changed++;
+        }
+      }
+    })();
+    this.db.audit(actor, "rules.auto_group", "rules", undefined, { changed });
+    return this.state();
+  }
+
   importRules(input: unknown, actor: string) {
     const parsed = z.object({
       mode: z.enum(["replace", "append"]).default("replace"),
-      rules: z.array(feedRouteRuleSchema).max(10_000),
+      rules: z.array(ruleInputSchema).max(10_000),
     }).parse(input);
 
-    const validated: FeedRouteRule[] = [];
+    const validated: Array<Required<Pick<StoredRule, "action" | "matcher" | "value" | "group" | "enabled">>> = [];
     const seen = new Set<string>(parsed.mode === "append" ? this.draft().map(identity) : []);
     for (const rule of parsed.rules) {
       const value = validateRuleValue(rule.matcher, rule.value);
@@ -175,7 +276,8 @@ export class RulesStore {
       const key = identity({ matcher: rule.matcher, value });
       if (seen.has(key)) continue;
       seen.add(key);
-      validated.push({ action: rule.action, matcher: rule.matcher, value, enabled: rule.enabled });
+      const group = rule.group || suggestGroup({ action: rule.action, matcher: rule.matcher, value });
+      validated.push({ action: rule.action, matcher: rule.matcher, value, group, enabled: Boolean(rule.enabled) });
     }
 
     const ts = nowIso();
@@ -187,11 +289,11 @@ export class RulesStore {
         start = this.draft().length;
       }
       const insert = this.db.raw.query(`
-        INSERT INTO draft_rules (id, position, action, matcher, value, enabled, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO draft_rules (id, position, action, matcher, value, group_name, enabled, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       validated.forEach((rule, index) => {
-        insert.run(crypto.randomUUID(), start + index, rule.action, rule.matcher, rule.value, rule.enabled ? 1 : 0, ts, ts);
+        insert.run(crypto.randomUUID(), start + index, rule.action, rule.matcher, rule.value, rule.group, rule.enabled ? 1 : 0, ts, ts);
       });
     })();
     this.db.audit(actor, "rules.import", "rules", undefined, { mode: parsed.mode, imported: validated.length });
@@ -290,7 +392,11 @@ export class RulesStore {
   private revision(version: number) {
     const row = this.db.raw.query<RevisionRow, number>("SELECT * FROM revisions WHERE version = ?").get(version);
     if (!row) throw new RulesError(404, `Ревизия №${version} не найдена`);
-    return { ...row, rules: JSON.parse(row.rules_json) as StoredRule[] };
+    const parsed = JSON.parse(row.rules_json) as Array<Partial<StoredRule> & Pick<StoredRule, "id" | "position" | "action" | "matcher" | "value" | "enabled" | "created_at" | "updated_at">>;
+    return {
+      ...row,
+      rules: parsed.map((rule) => ({ ...rule, group: rule.group || "" })),
+    };
   }
 
   private writeDraft(rules: StoredRule[]) {
@@ -298,11 +404,11 @@ export class RulesStore {
     this.db.raw.transaction(() => {
       this.db.raw.exec("DELETE FROM draft_rules");
       const insert = this.db.raw.query(`
-        INSERT INTO draft_rules (id, position, action, matcher, value, enabled, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO draft_rules (id, position, action, matcher, value, group_name, enabled, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       rules.forEach((rule, position) => {
-        insert.run(rule.id || crypto.randomUUID(), position, rule.action, rule.matcher, rule.value, rule.enabled ? 1 : 0, ts, ts);
+        insert.run(rule.id || crypto.randomUUID(), position, rule.action, rule.matcher, rule.value, rule.group || suggestGroup(rule), rule.enabled ? 1 : 0, ts, ts);
       });
     })();
   }
@@ -356,6 +462,7 @@ function identity(rule: Pick<StoredRule, "matcher" | "value">) {
   return `${rule.matcher}\u0000${value}`;
 }
 
+// Note: group is purely visual metadata on the Rules Server; Outpost feed order/content depends only on action/matcher/value/enabled/position.
 function normalizeForDiff(rules: StoredRule[]) {
   return rules.map(({ action, matcher, value, enabled, position }) => ({ action, matcher, value, enabled: Boolean(enabled), position }));
 }

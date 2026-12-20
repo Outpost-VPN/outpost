@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "files": [
+    "source/applications/rules-server/src/ui.ts",
+    "source/applications/rules-server/src/rules.ts",
+    "workspace/preview/stand.ts"
+  ],
+  "run": "@n7gc2fmfs",
+  "standUrl": "http://127.0.0.1:4329/rules/"
+}
