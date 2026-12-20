@@ -194,7 +194,13 @@ mkdir -p "$dropin_dir"
 printf '[Service]\nExecStart=\nExecStart=/bin/false\n' >"$dropin_dir/release-smoke-fail.conf"
 systemctl daemon-reload
 if /opt/outpost/current/bin/outpost-agent restore-backup "$lab/backup.tar"; then
-  echo "Restore ignored optional service startup failure" >&2; exit 1
+  echo "Restore ignored optional service startup failure" >&2
+  echo "failing_service=$failing_service optional_ids=${optional_ids[*]} optional_services=${optional_services[*]}" >&2
+  sqlite3 /var/lib/outpost/outpost.sqlite 'SELECT engine, installed_version, desired_version FROM engine_versions ORDER BY engine;' >&2 || true
+  ls -la /opt/outpost/engines/*/ /opt/outpost/engines/*/current/ >&2 || true
+  systemctl --no-pager status "$failing_service" >&2 || true
+  systemctl --no-pager cat "$failing_service" >&2 || true
+  exit 1
 fi
 rm -f "$dropin_dir/release-smoke-fail.conf"
 rmdir "$dropin_dir" 2>/dev/null || true
