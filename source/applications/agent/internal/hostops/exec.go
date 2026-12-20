@@ -144,7 +144,7 @@ func GetEngineInfo(ctx context.Context, outpostctlBin, engine string) (EngineInf
 	if err != nil {
 		return EngineInfo{}, errors.New("Unknown engine")
 	}
-	lines := splitNonEmptyLines(out)
+	lines := splitFixedLines(out)
 	if len(lines) != 9 {
 		return EngineInfo{}, errors.New("Unknown engine")
 	}
@@ -190,7 +190,7 @@ func GetEngineReleaseInfo(ctx context.Context, outpostctlBin, engine, version, c
 	if err != nil {
 		return EngineReleaseInfo{}, errors.New("Official engine release could not be verified")
 	}
-	lines := splitNonEmptyLines(out)
+	lines := splitFixedLines(out)
 	if len(lines) != 4 {
 		return EngineReleaseInfo{}, errors.New("Official engine release could not be verified")
 	}
@@ -630,6 +630,14 @@ func AcquireFlock(lockPath string) (func(), error) {
 		_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
 		_ = file.Close()
 	}, nil
+}
+
+func splitFixedLines(text string) []string {
+	trimmed := strings.TrimSuffix(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	if trimmed == "" {
+		return nil
+	}
+	return strings.Split(trimmed, "\n")
 }
 
 func splitNonEmptyLines(text string) []string {
