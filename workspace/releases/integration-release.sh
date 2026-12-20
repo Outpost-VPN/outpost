@@ -124,7 +124,7 @@ minisign -G -W -p "$lab/test.pub" -s "$lab/test.key" >/dev/null
 cp "$lab/test.pub" /opt/outpost/current/infra/release/minisign.pub
 cp "$archive" /var/lib/outpost/incoming/update.tar.gz
 minisign -S -W -s "$lab/test.key" -m /var/lib/outpost/incoming/update.tar.gz
-/opt/outpost/current/bin/outpost-agent apply-update /var/lib/outpost/incoming/update.tar.gz \
+/opt/outpost/current/infra/scripts/apply-update /var/lib/outpost/incoming/update.tar.gz \
   /var/lib/outpost/incoming/update.tar.gz.minisig "$version"
 ready
 test "$(basename "$(readlink -f /opt/outpost/current)")" = "$version"
