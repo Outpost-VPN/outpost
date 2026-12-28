@@ -6,7 +6,9 @@ await build();
 const args = Bun.argv.slice(2);
 const portIndex = args.indexOf("--port");
 const hostIndex = args.indexOf("--host");
-const port = Number(portIndex >= 0 ? args[portIndex + 1] : process.env.PORT ?? 4173);
+const rawPort = portIndex >= 0 && args[portIndex + 1] && !args[portIndex + 1]!.startsWith("--") ? args[portIndex + 1] : process.env.PORT ?? "4173";
+const parsedPort = Number(rawPort);
+const port = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 4173;
 const hostname = hostIndex >= 0 && args[hostIndex + 1] && !args[hostIndex + 1]!.startsWith("--") ? args[hostIndex + 1]! : "127.0.0.1";
 
 const mime: Record<string, string> = {
@@ -16,7 +18,10 @@ const mime: Record<string, string> = {
 	".js": "text/javascript; charset=utf-8",
 	".json": "application/json; charset=utf-8",
 	".png": "image/png",
+	".sh": "text/plain; charset=utf-8",
 	".svg": "image/svg+xml",
+	".txt": "text/plain; charset=utf-8",
+	".webmanifest": "application/manifest+json; charset=utf-8",
 	".webp": "image/webp",
 	".xml": "application/xml; charset=utf-8",
 };
@@ -26,7 +31,12 @@ const server = Bun.serve({
 	hostname,
 	async fetch(request) {
 		const url = new URL(request.url);
-		const decoded = decodeURIComponent(url.pathname);
+		let decoded: string;
+		try {
+			decoded = decodeURIComponent(url.pathname);
+		} catch {
+			return new Response("Bad Request", { status: 400 });
+		}
 		const requested = decoded.endsWith("/") ? `${decoded}index.html` : decoded;
 		const relative = normalize(requested).replace(/^[/\\]+/, "");
 		let path = join(dist, relative);

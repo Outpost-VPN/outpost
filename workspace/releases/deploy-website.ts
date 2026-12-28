@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 
-const root = resolve(import.meta.dir, "../../source/applications/website");
+const monorepoRoot = resolve(import.meta.dir, "../..");
+const root = resolve(monorepoRoot, "source/applications/website");
 const message = Bun.argv.slice(2).join(" ").trim();
 
 if (!message) fail('Usage: bun run deploy -- "Describe the change"');
@@ -12,9 +13,18 @@ await run("git", "fetch", "origin", "main");
 const behind = Number(await capture("git", "rev-list", "--count", "HEAD..origin/main"));
 if (behind) fail(`Local main is ${behind} commit(s) behind origin/main. Update it before deploying.`);
 
-await run("bun", "install", "--frozen-lockfile");
+const preStaged = await capture("git", "diff", "--cached", "--name-only");
+const unrelatedStaged = preStaged
+  .split("\n")
+  .filter(Boolean)
+  .filter((file) => !file.startsWith("source/applications/website/"));
+if (unrelatedStaged.length) {
+  fail(`Refusing to deploy website while unrelated staged changes exist:\n${unrelatedStaged.join("\n")}`);
+}
+
+await runIn(monorepoRoot, "bun", "install", "--frozen-lockfile");
 await run("bun", "run", "check");
-await run("git", "add", "-A");
+await run("git", "add", "-A", "--", ".");
 
 const staged = await capture("git", "diff", "--cached", "--name-only");
 if (staged) {
@@ -27,8 +37,12 @@ if (staged) {
 await run("git", "push", "origin", "main");
 
 async function run(...command: string[]): Promise<void> {
+  await runIn(root, ...command);
+}
+
+async function runIn(cwd: string, ...command: string[]): Promise<void> {
   const child = Bun.spawn(command, {
-    cwd: root,
+    cwd,
     stdin: "inherit",
     stdout: "inherit",
     stderr: "inherit",

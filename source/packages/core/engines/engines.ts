@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { engineIds, engines, engineFile, type EngineId } from "@outpost/shared/engines";
 import type { OutpostDatabase } from "../db/database";
@@ -51,17 +51,31 @@ export class EngineConfigService {
     return Object.fromEntries(names.map((name) => [name, this.engineState(name)]));
   }
 
-  preview(engine: EngineId, template: string, credentials: ConnectionCredential[] = []) {
+  preview(
+    engine: EngineId,
+    template: string,
+    credentials: ConnectionCredential[] = [],
+    options: { includeRendered?: boolean } = {},
+  ) {
     const check = validateEngineTemplate(engine, template);
-    if (!check.valid) return { ...check, rendered: null, hash: null };
+    if (!check.valid) return { ...check, rendered: null, hash: null, changed: false };
     try {
-      const rendered = renderEngineConfig(engine, template, credentials, this.db.methods.list());
       const active = this.active(engine);
       const baseline = active?.template ?? defaultEngineTemplates[engine];
+      if (options.includeRendered) {
+        const rendered = renderEngineConfig(engine, template, credentials, this.db.methods.list());
+        const previous = this.renderStored(engine, baseline, credentials);
+        const diff = lineDiff(previous, rendered);
+        return { valid: true, errors: [], rendered, hash: renderedHash(rendered), diff, changed: previous !== rendered };
+      }
+      // Public/HTTP preview validates rendering without exposing live server secrets or user credentials.
+      const rendered = renderEngineConfig(engine, template, credentials, this.db.methods.list());
       const previous = this.renderStored(engine, baseline, credentials);
-      return { valid: true, errors: [], rendered, hash: renderedHash(rendered), diff: lineDiff(previous, rendered) };
+      const changed = previous !== rendered;
+      const diff = lineDiff(baseline, template);
+      return { valid: true, errors: [], rendered: null, hash: renderedHash(rendered), diff, changed };
     } catch (error) {
-      return { valid: false, errors: [String(error)], rendered: null, hash: null };
+      return { valid: false, errors: [String(error)], rendered: null, hash: null, changed: false };
     }
   }
 
@@ -75,13 +89,11 @@ export class EngineConfigService {
     presetVersion = currentEnginePresetVersions[engine],
     restart = true,
   ) {
-    const preview = this.preview(engine, template, credentials);
+    const preview = this.preview(engine, template, credentials, { includeRendered: true });
     if (!preview.valid || !preview.rendered || !preview.hash) {
       throw new ServiceError(400, "Конфигурация не прошла проверку", preview.errors, "engine.config_validation_failed");
     }
-    const version = (this.db.raw.query<{ version: number }, string>(
-      "SELECT COALESCE(MAX(version), 0) AS version FROM engine_configs WHERE engine = ?",
-    ).get(engine)?.version ?? 0) + 1;
+    const previousActive = this.active(engine);
     const id = crypto.randomUUID();
     const timestamp = now();
     const runtimeDir = join(config.dataDir, "runtime");
@@ -97,13 +109,36 @@ export class EngineConfigService {
     } finally {
       try { rmSync(source, { force: true }); } catch {}
     }
-    this.db.raw.transaction(() => {
-      this.db.raw.query("UPDATE engine_configs SET active = 0 WHERE engine = ?").run(engine);
-      this.db.raw.query(`
-        INSERT INTO engine_configs (id, engine, version, preset_version, template, rendered_hash, active, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-      `).run(id, engine, version, presetVersion, template, preview.hash, timestamp);
-    })();
+    let version = 1;
+    try {
+      version = this.db.raw.transaction(() => {
+        const nextVersion = (this.db.raw.query<{ version: number }, string>(
+          "SELECT COALESCE(MAX(version), 0) AS version FROM engine_configs WHERE engine = ?",
+        ).get(engine)?.version ?? 0) + 1;
+        this.db.raw.query("UPDATE engine_configs SET active = 0 WHERE engine = ?").run(engine);
+        this.db.raw.query(`
+          INSERT INTO engine_configs (id, engine, version, preset_version, template, rendered_hash, active, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+        `).run(id, engine, nextVersion, presetVersion, template, preview.hash, timestamp);
+        return nextVersion;
+      })();
+    } catch (error) {
+      if (!config.demo && previousActive) {
+        const rollbackRendered = this.renderStored(engine, previousActive.template, credentials);
+        if (rollbackRendered) {
+          const rollbackSource = join(runtimeDir, `rollback-${id}-${engineFile(engine)}`);
+          try {
+            writeFileSync(rollbackSource, rollbackRendered, { mode: 0o640 });
+            await callAgent({ action: "config.apply", payload: { source: rollbackSource, target, engine, restart: restart && this.db.engines.has(engine) } });
+          } catch {
+            // Preserve the original DB failure.
+          } finally {
+            try { rmSync(rollbackSource, { force: true }); } catch {}
+          }
+        }
+      }
+      throw error;
+    }
     const auditId = this.db.audit({
       actor,
       action: eventType === "engine.config_rolled_back" ? "engines.config.rollback" : "engines.config.apply",
@@ -159,6 +194,25 @@ export class EngineConfigService {
       const active = this.active(engine);
       const currentVersion = currentEnginePresetVersions[engine];
       if (active && active.preset_version >= currentVersion) {
+        if (needsLegacyTlsPathMigration(engine)) {
+          const applied = await this.apply(
+            engine,
+            active.template,
+            credentials,
+            actor,
+            "engine.config_applied",
+            undefined,
+            active.preset_version,
+            restart[engine] ?? !engines[engine].optional,
+          );
+          results[engine] = {
+            status: "migrated",
+            presetVersion: active.preset_version,
+            currentVersion,
+            activeVersion: applied.activeVersion,
+          };
+          continue;
+        }
         results[engine] = { status: "current", presetVersion: active.preset_version, currentVersion };
         continue;
       }
@@ -262,6 +316,14 @@ export class EngineConfigService {
     try { return renderEngineConfig(engine, template, credentials, this.db.methods.list()); }
     catch { return null; }
   }
+}
+
+function needsLegacyTlsPathMigration(engine: EngineId): boolean {
+  if (config.demo || (engine !== "hysteria" && engine !== "mihomo" && engine !== "sing-box")) return false;
+  const path = join(config.configDir, "engines", engineFile(engine));
+  if (!existsSync(path)) return false;
+  const content = readFileSync(path, "utf8");
+  return (content.includes("/etc/letsencrypt/live/") || content.includes("/etc/outpost-tls/")) && !content.includes("/run/credentials/");
 }
 
 function lineDiff(before: string | null, after: string) {

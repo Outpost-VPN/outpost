@@ -42,6 +42,7 @@ export interface FeedTokenInfo {
   revoked_at: string | null;
 }
 
+const maxRulesCount = 10_000;
 const localNetworks = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
 const dnsLabel = String.raw`[\p{L}0-9](?:[\p{L}0-9-]{0,61}[\p{L}0-9])?`;
 const domainPattern = new RegExp(`^${dnsLabel}(?:\\.${dnsLabel})+$`, "u");
@@ -166,13 +167,17 @@ export class RulesStore {
     const data = ruleInputSchema.parse(input);
     const value = validateRuleValue(data.matcher, data.value);
     assertAllowedSharedRule(data.matcher, value);
+    const current = this.draft();
+    if (current.length >= maxRulesCount) {
+      throw new RulesError(400, `Превышен лимит правил (${maxRulesCount})`);
+    }
     const key = identity({ matcher: data.matcher, value });
-    if (this.draft().some((rule) => identity(rule) === key)) {
+    if (current.some((rule) => identity(rule) === key)) {
       throw new RulesError(409, "Правило с таким условием уже существует");
     }
     const id = crypto.randomUUID();
     const timestamp = nowIso();
-    const position = this.draft().length;
+    const position = current.length;
     const group = data.group || suggestGroup({ action: data.action, matcher: data.matcher, value });
     this.db.raw.query(`
       INSERT INTO draft_rules (id, position, action, matcher, value, group_name, enabled, created_at, updated_at)
@@ -280,6 +285,11 @@ export class RulesStore {
       validated.push({ action: rule.action, matcher: rule.matcher, value, group, enabled: Boolean(rule.enabled) });
     }
 
+    const existingCount = parsed.mode === "append" ? this.draft().length : 0;
+    if (existingCount + validated.length > maxRulesCount) {
+      throw new RulesError(400, `Превышен лимит правил (${maxRulesCount})`);
+    }
+
     const ts = nowIso();
     this.db.raw.transaction(() => {
       let start = 0;
@@ -300,9 +310,10 @@ export class RulesStore {
     return this.state();
   }
 
-  publish(note = "", actor: string) {
-    const rules = this.draft();
+  publish(note = "", actor: string, replacement?: StoredRule[]) {
+    const rules = replacement ?? this.draft();
     if (!rules.length) throw new RulesError(409, "Нельзя опубликовать пустой список правил");
+    if (rules.length > maxRulesCount) throw new RulesError(400, `Превышен лимит правил (${maxRulesCount})`);
     const seen = new Set<string>();
     for (const rule of rules) {
       const value = validateRuleValue(rule.matcher, rule.value);
@@ -311,15 +322,17 @@ export class RulesStore {
       if (seen.has(key)) throw new RulesError(409, `Дублирующееся правило: ${rule.matcher} ${value}`);
       seen.add(key);
     }
-    const maxVersion = this.db.raw.query<{ version: number | null }, []>("SELECT MAX(version) AS version FROM revisions").get()?.version ?? 0;
-    const version = maxVersion + 1;
     const id = crypto.randomUUID();
     const ts = nowIso();
-    this.db.raw.transaction(() => {
+    const version = this.db.raw.transaction(() => {
+      if (replacement) this.writeDraftRows(replacement, ts);
+      const maxVersion = this.db.raw.query<{ version: number | null }, []>("SELECT MAX(version) AS version FROM revisions").get()?.version ?? 0;
+      const nextVersion = maxVersion + 1;
       this.db.raw.query(`
         INSERT INTO revisions (id, version, rules_json, note, actor, created_at) VALUES (?, ?, ?, ?, ?, ?)
-      `).run(id, version, JSON.stringify(rules), note.trim(), actor, ts);
-      this.db.setSetting("active_version", version);
+      `).run(id, nextVersion, JSON.stringify(rules), note.trim(), actor, ts);
+      this.db.setSetting("active_version", nextVersion);
+      return nextVersion;
     })();
     this.db.audit(actor, "rules.publish", "revision", id, { version, count: rules.length, note: note.trim() });
     return this.state();
@@ -336,8 +349,7 @@ export class RulesStore {
 
   rollback(version: number, actor: string) {
     const target = this.revision(version);
-    this.writeDraft(target.rules);
-    return this.publish(`Откат к ревизии №${version}`, actor);
+    return this.publish(`Откат к ревизии №${version}`, actor, target.rules);
   }
 
   feed(clientIp: string | null, tokenHeader?: string): { payload: RouteFeed; etag: string } {
@@ -402,15 +414,19 @@ export class RulesStore {
   private writeDraft(rules: StoredRule[]) {
     const ts = nowIso();
     this.db.raw.transaction(() => {
-      this.db.raw.exec("DELETE FROM draft_rules");
-      const insert = this.db.raw.query(`
-        INSERT INTO draft_rules (id, position, action, matcher, value, group_name, enabled, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-      rules.forEach((rule, position) => {
-        insert.run(rule.id || crypto.randomUUID(), position, rule.action, rule.matcher, rule.value, rule.group || suggestGroup(rule), rule.enabled ? 1 : 0, ts, ts);
-      });
+      this.writeDraftRows(rules, ts);
     })();
+  }
+
+  private writeDraftRows(rules: StoredRule[], ts: string) {
+    this.db.raw.exec("DELETE FROM draft_rules");
+    const insert = this.db.raw.query(`
+      INSERT INTO draft_rules (id, position, action, matcher, value, group_name, enabled, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    rules.forEach((rule, position) => {
+      insert.run(rule.id || crypto.randomUUID(), position, rule.action, rule.matcher, rule.value, rule.group || suggestGroup(rule), rule.enabled ? 1 : 0, ts, ts);
+    });
   }
 
   private reindex() {
@@ -430,7 +446,7 @@ export function validateRuleValue(matcher: StoredRule["matcher"], raw: string): 
     const [addr, rawPrefix, extra] = value.split("/");
     const family = isIP(addr ?? "");
     const prefix = Number(rawPrefix);
-    if (extra !== undefined || !family || !rawPrefix || !/^\d{1,3}$/.test(rawPrefix) || prefix < 0 || prefix > (family === 4 ? 32 : 128)) {
+    if (extra !== undefined || !family || !rawPrefix || !/^\d{1,3}$/.test(rawPrefix) || rawPrefix !== String(prefix) || prefix < 0 || prefix > (family === 4 ? 32 : 128)) {
       throw new RulesError(400, "Укажите IP-адрес или CIDR, например 192.0.2.1 или 2001:db8::/32");
     }
   }

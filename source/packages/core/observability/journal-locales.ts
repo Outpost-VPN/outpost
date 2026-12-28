@@ -1,4 +1,4 @@
-import { engineName } from "@outpost/shared/engines";
+import { engineName, serviceName } from "@outpost/shared/engines";
 import type { Locale } from "@outpost/shared/i18n";
 
 type Data = Record<string, unknown>;
@@ -23,6 +23,7 @@ const titles: Record<Exclude<Locale, "ru">, Record<string, string>> = {
     "routes.published": "Route revision #{version} published",
     "routes.rolled_back": "Routes rolled back to revision #{version}",
     "routes.neutralized": "Regional system routes removed",
+    "routes.subscription_synced": "Route subscription updated (revision #{version})",
     "rulesets.updated": "GeoIP/Geosite updated to {version}",
     "rulesets.update_failed": "GeoIP/Geosite update failed",
     "engine.order_changed": "Engine connection order changed",
@@ -33,6 +34,26 @@ const titles: Record<Exclude<Locale, "ru">, Record<string, string>> = {
     "backup.started": "Backup started",
     "backup.created": "Backup created",
     "backup.failed": "Backup failed",
+    "service.restart_started": "Restarting {service}",
+    "service.restarted": "{service} restarted",
+    "service.restart_failed": "Failed to restart {service}",
+    "service.start_started": "Starting {service}",
+    "service.started": "{service} started",
+    "service.start_failed": "Failed to start {service}",
+    "service.stop_started": "Stopping {service}",
+    "service.stopped": "{service} stopped",
+    "service.stop_failed": "Failed to stop {service}",
+    "service.unavailable": "{service} unavailable",
+    "service.restored": "{service} is running again",
+    "nginx.reload_started": "Reloading Nginx",
+    "nginx.reloaded": "Nginx reloaded",
+    "nginx.reload_failed": "Failed to reload Nginx",
+    "engine.update_started": "Updating {engine}",
+    "engine.updated": "{engine} updated",
+    "engine.update_failed": "Failed to update {engine}",
+    "app.update_started": "Updating Outpost",
+    "app.updated": "Outpost updated",
+    "app.update_failed": "Failed to update Outpost",
     "auth.login_succeeded": "Owner signed in",
     "passkey.registered": "Passkey registered",
     "passkey.revoked": "Passkey revoked",
@@ -67,6 +88,7 @@ const titles: Record<Exclude<Locale, "ru">, Record<string, string>> = {
     "routes.published": "已发布路由修订版 #{version}",
     "routes.rolled_back": "路由已回滚到修订版 #{version}",
     "routes.neutralized": "已删除区域系统路由",
+    "routes.subscription_synced": "已更新路由订阅（修订版 #{version}）",
     "rulesets.updated": "GeoIP/Geosite 已更新至 {version}",
     "rulesets.update_failed": "GeoIP/Geosite 更新失败",
     "engine.order_changed": "已更改引擎连接顺序",
@@ -77,6 +99,26 @@ const titles: Record<Exclude<Locale, "ru">, Record<string, string>> = {
     "backup.started": "已开始创建备份",
     "backup.created": "已创建备份",
     "backup.failed": "备份失败",
+    "service.restart_started": "正在重启 {service}",
+    "service.restarted": "{service} 已重启",
+    "service.restart_failed": "重启 {service} 失败",
+    "service.start_started": "正在启动 {service}",
+    "service.started": "{service} 已启动",
+    "service.start_failed": "启动 {service} 失败",
+    "service.stop_started": "正在停止 {service}",
+    "service.stopped": "{service} 已停止",
+    "service.stop_failed": "停止 {service} 失败",
+    "service.unavailable": "{service} 不可用",
+    "service.restored": "{service} 已恢复运行",
+    "nginx.reload_started": "正在重新加载 Nginx",
+    "nginx.reloaded": "Nginx 已重新加载",
+    "nginx.reload_failed": "重新加载 Nginx 失败",
+    "engine.update_started": "正在更新 {engine}",
+    "engine.updated": "{engine} 已更新",
+    "engine.update_failed": "更新 {engine} 失败",
+    "app.update_started": "正在更新 Outpost",
+    "app.updated": "Outpost 已更新",
+    "app.update_failed": "更新 Outpost 失败",
     "auth.login_succeeded": "所有者已登录",
     "passkey.registered": "已注册通行密钥",
     "passkey.revoked": "已撤销通行密钥",
@@ -111,9 +153,10 @@ const titles: Record<Exclude<Locale, "ru">, Record<string, string>> = {
     "routes.published": "بازبینی مسیر #{version} منتشر شد",
     "routes.rolled_back": "مسیرها به بازبینی #{version} بازگردانده شدند",
     "routes.neutralized": "مسیرهای منطقه‌ای سیستم حذف شدند",
+    "routes.subscription_synced": "اشتراک قوانین به‌روزرسانی شد (بازبینی #{version})",
     "rulesets.updated": "GeoIP/Geosite به {version} به‌روزرسانی شد",
     "rulesets.update_failed": "به‌روزرسانی GeoIP/Geosite ناموفق بود",
-    "engine.order_changed": "ترتیب اتصال موتور‌ها تغییر کرد",
+    "engine.order_changed": "ترتیب اتصال موتورها تغییر کرد",
     "engine.config_applied": "پیکربندی {engine} اعمال شد",
     "engine.config_rolled_back": "پیکربندی {engine} بازیابی شد",
     "engine.telemetry_unavailable": "داده‌های دورسنجی {engine} در دسترس نیست",
@@ -121,6 +164,26 @@ const titles: Record<Exclude<Locale, "ru">, Record<string, string>> = {
     "backup.started": "تهیهٔ پشتیبان آغاز شد",
     "backup.created": "نسخهٔ پشتیبان ایجاد شد",
     "backup.failed": "تهیهٔ پشتیبان ناموفق بود",
+    "service.restart_started": "راه‌اندازی مجدد {service} آغاز شد",
+    "service.restarted": "{service} راه‌اندازی مجدد شد",
+    "service.restart_failed": "راه‌اندازی مجدد {service} ناموفق بود",
+    "service.start_started": "اجرای {service} آغاز شد",
+    "service.started": "{service} اجرا شد",
+    "service.start_failed": "اجرای {service} ناموفق بود",
+    "service.stop_started": "توقف {service} آغاز شد",
+    "service.stopped": "{service} متوقف شد",
+    "service.stop_failed": "توقف {service} ناموفق بود",
+    "service.unavailable": "{service} در دسترس نیست",
+    "service.restored": "{service} دوباره فعال شد",
+    "nginx.reload_started": "بارگذاری مجدد Nginx آغاز شد",
+    "nginx.reloaded": "Nginx دوباره بارگذاری شد",
+    "nginx.reload_failed": "بارگذاری مجدد Nginx ناموفق بود",
+    "engine.update_started": "به‌روزرسانی {engine} آغاز شد",
+    "engine.updated": "{engine} به‌روزرسانی شد",
+    "engine.update_failed": "به‌روزرسانی {engine} ناموفق بود",
+    "app.update_started": "به‌روزرسانی Outpost آغاز شد",
+    "app.updated": "Outpost به‌روزرسانی شد",
+    "app.update_failed": "به‌روزرسانی Outpost ناموفق بود",
     "auth.login_succeeded": "مالک وارد پنل شد",
     "passkey.registered": "کلید عبور ثبت شد",
     "passkey.revoked": "کلید عبور لغو شد",
@@ -139,52 +202,69 @@ const titles: Record<Exclude<Locale, "ru">, Record<string, string>> = {
 };
 
 const actors: Record<Exclude<Locale, "ru">, Record<string, string>> = {
-  en: { "Владелец": "Owner", "Система": "System", "Командная строка сервера": "Server command line", "Мониторинг": "Monitoring", "Телеметрия": "Telemetry", "Демо-режим": "Demo mode", "Неизвестный источник": "Unknown source" },
-  "zh-CN": { "Владелец": "所有者", "Система": "系统", "Командная строка сервера": "服务器命令行", "Мониторинг": "监控", "Телеметрия": "遥测", "Демо-режим": "演示模式", "Неизвестный источник": "未知来源" },
-  fa: { "Владелец": "مالک", "Система": "سیستم", "Командная строка сервера": "خط فرمان سرور", "Мониторинг": "پایش", "Телеметрия": "دورسنجی", "Демо-режим": "حالت نمایشی", "Неизвестный источник": "منبع ناشناخته" },
+  en: { "Владелец": "Owner", "Система": "System", "Командная строка сервера": "Server command line", "Мониторинг": "Monitoring", "Телеметрия": "Telemetry", "Демо-режим": "Demo mode", "Подключение": "Connection", "Обновление наборов правил": "Ruleset updater", "Проверка обновлений": "Update checker", "Подписка на правила": "Route subscription", "Неизвестный источник": "Unknown source" },
+  "zh-CN": { "Владелец": "所有者", "Система": "系统", "Командная строка сервера": "服务器命令行", "Мониторинг": "监控", "Телеметрия": "遥测", "Демо-режим": "演示模式", "Подключение": "连接", "Обновление наборов правил": "规则集更新程序", "Проверка обновлений": "更新检查程序", "Подписка на правила": "路由订阅", "Неизвестный источник": "未知来源" },
+  fa: { "Владелец": "مالک", "Система": "سیستم", "Командная строка сервера": "خط فرمان سرور", "Мониторинг": "پایش", "Телеметрия": "دورسنجی", "Демо-режим": "حالت نمایشی", "Подключение": "اتصال", "Обновление наборов правил": "به‌روزرسانی مجموعهٔ قوانین", "Проверка обновлений": "بررسی به‌روزرسانی", "Подписка на правила": "اشتراک قوانین", "Неизвестный источник": "منبع ناشناخته" },
 };
 
 export function journalPresentation(type: string, data: Data, language: Locale, fallbackTitle: string, fallbackDescription: string) {
   if (language === "ru") return { title: fallbackTitle, description: fallbackDescription };
-  const template = titles[language][type] ?? operationTitle(type, data, language) ?? type;
+  const template = titles[language][type] ?? type;
   const title = interpolate(template, data);
   return { title, description: description(data, language, fallbackDescription) };
 }
 
 export function journalActor(label: string, language: Locale) {
   if (language === "ru") return label;
-  if (label.startsWith("API-токен «")) return `${language === "en" ? "API token" : language === "zh-CN" ? "API 令牌" : "توکن API"} ${label.slice(10)}`;
+  if (label.startsWith("API-токен «")) {
+    const inner = label.slice("API-токен «".length).replace(/»$/, "");
+    if (language === "en") return `API token “${inner}”`;
+    if (language === "zh-CN") return `API 令牌“${inner}”`;
+    return `توکن API «${inner}»`;
+  }
   return actors[language][label] ?? label;
 }
 
-function operationTitle(type: string, data: Data, language: Exclude<Locale, "ru">) {
-  const service = String(data.service ?? "");
-  const engine = engineName(data.engine);
-  const templates = {
-    en: { started: "{name} started", succeeded: "{name} completed", failed: "{name} failed", unavailable: "{name} unavailable", restored: "{name} restored" },
-    "zh-CN": { started: "已开始{name}", succeeded: "已完成{name}", failed: "{name}失败", unavailable: "{name}不可用", restored: "{name}已恢复" },
-    fa: { started: "{name} آغاز شد", succeeded: "{name} انجام شد", failed: "{name} ناموفق بود", unavailable: "{name} در دسترس نیست", restored: "{name} بازیابی شد" },
-  }[language];
-  const name = type.startsWith("service.") ? service : type.startsWith("engine.update") ? engine : type.startsWith("nginx.") ? "Nginx" : type.startsWith("app.update") ? "Outpost" : "";
-  if (!name) return null;
-  const phase = type.endsWith("_started") ? "started" : type.endsWith("_failed") || type.endsWith("unavailable") ? "failed" : type.endsWith("restored") ? "restored" : "succeeded";
-  return templates[phase].replace("{name}", name);
-}
+const uaLabels: Record<Exclude<Locale, "ru">, Record<string, string>> = {
+  en: { "Неизвестный браузер": "Unknown browser", "Неизвестная система": "Unknown OS", "Другой браузер": "Other browser" },
+  "zh-CN": { "Неизвестный браузер": "未知浏览器", "Неизвестная система": "未知系统", "Другой браузер": "其他浏览器" },
+  fa: { "Неизвестный браузер": "مرورگر ناشناخته", "Неизвестная система": "سیستم‌عامل ناشناخته", "Другой браузер": "مرورگر دیگر" },
+};
 
 function description(data: Data, language: Exclude<Locale, "ru">, fallback: string) {
   if (typeof data.connectionName === "string") return data.connectionName;
-  if (data.browser || data.os) return [data.browser, data.os].filter(Boolean).join(" · ");
-  if (data.fromVersion || data.previousVersion || data.version || data.toVersion) {
+  if (data.browser || data.os) {
+    const mapUa = (v: unknown) => typeof v === "string" ? (uaLabels[language][v] ?? v) : "";
+    return [mapUa(data.browser), mapUa(data.os)].filter(Boolean).join(" · ");
+  }
+  if (data.fromVersion !== undefined || data.previousVersion !== undefined || data.version !== undefined || data.toVersion !== undefined) {
     const from = data.fromVersion ?? data.previousVersion;
     const to = data.version ?? data.toVersion;
-    if (from && to) return `${from} → ${to}`;
-    if (to) return `${language === "en" ? "Version" : language === "zh-CN" ? "版本" : "نسخه"} ${to}`;
+    if (from !== undefined && to !== undefined) return `${from} → ${to}`;
+    if (to !== undefined) return `${language === "en" ? "Version" : language === "zh-CN" ? "版本" : "نسخه"} ${to}`;
   }
-  if (typeof data.size === "number") {
-    const size = new Intl.NumberFormat(language === "fa" ? "fa-IR" : language).format(Math.max(1, Math.round(data.size / 1024)));
-    return `${language === "fa" ? "بایگانی رمزگذاری‌شده" : language === "zh-CN" ? "加密归档" : "Encrypted archive"} · ${size} KB`;
+  if (typeof data.count === "number") {
+    return language === "en" ? `${data.count} sessions` : language === "zh-CN" ? `${data.count} 个会话` : `${data.count} نشست`;
   }
-  if (data.rulesCount || data.rules) return `${data.rulesCount ?? data.rules} ${language === "en" ? "rules" : language === "zh-CN" ? "条规则" : "قانون"}`;
+  if (typeof data.usedPercent === "number") {
+    return `${data.usedPercent}%`;
+  }
+  if (typeof data.daysLeft === "number") {
+    return language === "en" ? `${data.daysLeft} days left` : language === "zh-CN" ? `剩余 ${data.daysLeft} 天` : `${data.daysLeft} روز باقی‌مانده`;
+  }
+  if (typeof data.size === "number" || typeof data.encrypted === "boolean") {
+    const encrypted = data.encrypted !== false;
+    const label = encrypted
+      ? (language === "fa" ? "بایگانی رمزگذاری‌شده" : language === "zh-CN" ? "加密归档" : "Encrypted archive")
+      : (language === "fa" ? "بایگانی بدون رمزگذاری" : language === "zh-CN" ? "未加密归档" : "Unencrypted archive");
+    const size = typeof data.size === "number"
+      ? `${new Intl.NumberFormat(language === "fa" ? "fa-IR" : language).format(Math.max(1, Math.round(data.size / 1024)))} KB`
+      : "";
+    return [label, size].filter(Boolean).join(" · ");
+  }
+  if (data.rulesCount !== undefined || data.rules !== undefined) {
+    return `${data.rulesCount ?? data.rules} ${language === "en" ? "rules" : language === "zh-CN" ? "条规则" : "قانون"}`;
+  }
   return /[А-Яа-яЁё]/.test(fallback) ? "" : fallback;
 }
 
@@ -193,6 +273,7 @@ function interpolate(template: string, data: Data) {
     ...data,
     version: data.targetVersion ?? data.newVersion ?? data.version ?? "—",
     engine: engineName(data.engine),
+    service: serviceName(data.service),
   };
   return template.replace(/\{([^}]+)\}/g, (match, key) => values[key] === undefined ? match : String(values[key]));
 }

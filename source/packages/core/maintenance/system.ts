@@ -3,11 +3,11 @@ import { lookup } from "node:dns/promises";
 import { uptime } from "node:os";
 import { join } from "node:path";
 import { networkDefaults, settingsPatchSchema, type NetworkSettings } from "@outpost/shared/settings";
+import type { Locale } from "@outpost/shared/i18n";
 import type { OutpostDatabase } from "../db/database";
 import { now } from "../db/database";
 import { config } from "../config";
-import { engineIds, engines, engineMetadata, serviceNames, type EngineId } from "@outpost/shared/engines";
-import { ServiceError } from "../errors";
+import { engineMetadata } from "@outpost/shared/engines";
 import { JournalService, type JournalQuery } from "../observability/journal";
 import { ApplicationUpdateService } from "./application-updates";
 import type {ResourceService} from "../observability/resources";
@@ -22,7 +22,7 @@ export class SystemService {
     this.updates = updates ?? new ApplicationUpdateService(db);
   }
 
-  async state() {
+  async state(language: Locale = "ru", options: { includeTransportSecrets?: boolean } = {}) {
     const monitored = this.db.setting<{
       services?: Array<{ name: string; status: string }>;
       tls?: { status: string; expiresAt: string | null; error?: string | null };
@@ -53,8 +53,8 @@ export class SystemService {
       origin: config.origin,
       services,
       transports: [
-        { name: "VLESS XHTTP", status: transportStatus(monitored.transports?.xhttp), listen: "127.0.0.1:10000", secret: config.xhttpPath },
-        { name: "VLESS gRPC", status: transportStatus(monitored.transports?.grpc), listen: "127.0.0.1:10001", secret: config.grpcService },
+        { name: "VLESS XHTTP", status: transportStatus(monitored.transports?.xhttp), listen: "127.0.0.1:10000", ...(options.includeTransportSecrets ? { secret: config.xhttpPath } : {}) },
+        { name: "VLESS gRPC", status: transportStatus(monitored.transports?.grpc), listen: "127.0.0.1:10001", ...(options.includeTransportSecrets ? { secret: config.grpcService } : {}) },
       ],
       versions,
       engineReleases: this.db.engines.releaseChecks(),
@@ -81,7 +81,7 @@ export class SystemService {
         },
       },
       updates: this.updates.state(),
-      events: this.journal.latest(8),
+      events: this.journal.latest(8, language),
       checkedAt: monitored.checkedAt ?? now(),
     };
   }

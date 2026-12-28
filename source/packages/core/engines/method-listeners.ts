@@ -1,18 +1,17 @@
 import type { ConnectionMethod } from "@outpost/shared/connection-methods";
 import type { ConnectionCredential, EngineId } from "../models";
-import { config } from "../config";
 import { anytlsWrapperCredentials, hy2ObfsPassword, protocolCredential, sudokuKey, sudokuPathRoot } from "../connections/protocol-credentials";
 
-function tlsPaths() {
+function tlsPaths(service: "outpost-mihomo.service" | "outpost-sing-box.service") {
   return {
-    certificate: `/etc/letsencrypt/live/${config.domain}/fullchain.pem`,
-    key: `/etc/letsencrypt/live/${config.domain}/privkey.pem`,
+    certificate: `/run/credentials/${service}/tls-fullchain.pem`,
+    key: `/run/credentials/${service}/tls-privkey.pem`,
   };
 }
 
 export function mihomoListeners(methods: readonly ConnectionMethod[], credentials: ConnectionCredential[]) {
   if (!credentials.length) return [];
-  const { certificate, key } = tlsPaths();
+  const { certificate, key } = tlsPaths("outpost-mihomo.service");
   return methods
     .filter((method) => method.engine === "mihomo" && method.enabled)
     .map(({ protocol, settings, id }) => {
@@ -106,7 +105,7 @@ export function mihomoListeners(methods: readonly ConnectionMethod[], credential
 
 export function singBoxInbounds(methods: readonly ConnectionMethod[], credentials: ConnectionCredential[]) {
   if (!credentials.length) return [];
-  const { certificate, key } = tlsPaths();
+  const { certificate, key } = tlsPaths("outpost-sing-box.service");
   return methods
     .filter((method) => method.engine === "sing-box" && method.enabled)
     .map(({ protocol, settings, id }) => {

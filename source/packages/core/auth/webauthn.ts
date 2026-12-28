@@ -205,7 +205,7 @@ export class AuthService {
         timestamp,
         invitation?.name ?? null,
       );
-      this.consumeChallenge(challengeId);
+      this.consumeChallenge(challengeId, "registration");
       if (context.authority === "claim") this.db.setSetting(grantKeys.claim, null);
       if (context.authority === "recovery") this.db.setSetting(grantKeys.recovery, null);
       if (invitation) this.db.raw.query("UPDATE owner_invitations SET consumed_at = ? WHERE id = ?").run(timestamp, invitation.id);
@@ -239,8 +239,9 @@ export class AuthService {
 
   async finishAuthentication(challengeId: string, response: AuthenticationResponseJSON, userAgent?: string) {
     const challenge = this.challenge(challengeId, "authentication");
+    const context = z.object({ ownerId: z.string().uuid() }).parse(challenge.context);
     const passkey = this.db.raw.query<PasskeyRow, string>("SELECT * FROM passkeys WHERE id = ?").get(response.id);
-    if (!passkey) throw new ServiceError(401, "Passkey не зарегистрирован", undefined, "auth.passkey_not_registered");
+    if (!passkey || passkey.owner_id !== context.ownerId) throw new ServiceError(401, "Passkey не зарегистрирован", undefined, "auth.passkey_not_registered");
     const verification = await verifyAuthenticationResponse({
       response,
       expectedChallenge: challenge.challenge,
@@ -256,10 +257,10 @@ export class AuthService {
     });
     if (!verification.verified) throw new ServiceError(401, "Не удалось подтвердить passkey", undefined, "auth.passkey_confirm_failed");
     const session = this.db.raw.transaction(() => {
-      const updated = this.db.raw.query("UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ?")
-        .run(verification.authenticationInfo.newCounter, now(), passkey.id);
+      const updated = this.db.raw.query("UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ? AND owner_id = ? AND counter = ?")
+        .run(verification.authenticationInfo.newCounter, now(), passkey.id, passkey.owner_id, passkey.counter);
       if (!updated.changes) throw new ServiceError(401, "Passkey больше не зарегистрирован", undefined, "auth.passkey_revoked");
-      this.consumeChallenge(challengeId);
+      this.consumeChallenge(challengeId, "authentication");
       return this.createSession(passkey.owner_id, userAgent, passkey.id);
     })();
     const auditId = this.db.audit({ actor: passkey.owner_id, action: "auth.login", resource: "session", resourceId: session.id });
@@ -274,9 +275,9 @@ export class AuthService {
 
   authenticate(sessionToken?: string, authorization?: string) {
     if (config.demo) return this.demoOwner();
-    if (authorization?.startsWith("Bearer ")) {
-      const bearer = authorization.slice(7).trim();
-      return bearer ? this.authenticateApiToken(bearer) : null;
+    if (authorization && /^Bearer(?:\s|$)/i.test(authorization)) {
+      const match = authorization.match(/^Bearer\s+([^\s]+)\s*$/i);
+      return match ? this.authenticateApiToken(match[1]!) : null;
     }
     if (!sessionToken) return null;
     const row = this.db.raw.query<{ id: string; owner_id: string; expires_at: string }, string>(`
@@ -376,9 +377,9 @@ export class AuthService {
   revokePasskey(id: string, actor = "owner") {
     const owner = this.owner();
     if (!owner) throw new ServiceError(404, "Владелец ещё не создан", undefined, "owner.not_initialized");
-    const count = this.db.raw.query<{ count: number }, string>("SELECT COUNT(*) AS count FROM passkeys WHERE owner_id = ?").get(owner.id)?.count ?? 0;
-    if (count <= 1) throw new ServiceError(409, "Нельзя удалить единственный passkey владельца", undefined, "auth.last_passkey");
     this.db.raw.transaction(() => {
+      const count = this.db.raw.query<{ count: number }, string>("SELECT COUNT(*) AS count FROM passkeys WHERE owner_id = ?").get(owner.id)?.count ?? 0;
+      if (count <= 1) throw new ServiceError(409, "Нельзя удалить единственный passkey владельца", undefined, "auth.last_passkey");
       const result = this.db.raw.query("DELETE FROM passkeys WHERE id = ? AND owner_id = ?").run(id, owner.id);
       if (!result.changes) throw new ServiceError(404, "Passkey не найден", undefined, "auth.passkey_not_found");
       // Sessions created before this migration have no passkey attribution.
@@ -419,7 +420,7 @@ export class AuthService {
     if (!cleanName || cleanName.length > 80) throw new ServiceError(400, "Укажите имя токена до 80 символов", undefined, "auth.token_name_invalid");
     const uniqueScopes = Array.from(new Set(scopes));
     if (!uniqueScopes.length || uniqueScopes.some((scope) => !allowedApiScopes.has(scope))) throw new ServiceError(400, "Запрошен недопустимый scope", undefined, "auth.token_scope_invalid");
-    if (callerScopes && uniqueScopes.some((scope) => !callerScopes.includes(scope))) {
+    if (callerScopes && !callerScopes.includes("*") && uniqueScopes.some((scope) => !callerScopes.includes(scope))) {
       throw new ServiceError(403, "Нельзя выдать токен с правами шире собственных", undefined, "auth.forbidden");
     }
     const token = createToken();
@@ -553,7 +554,16 @@ export class AuthService {
       "SELECT COUNT(*) AS count FROM webauthn_challenges WHERE kind = ?",
     ).get(kind)?.count ?? 0;
     if (count >= challengeLimitPerKind) {
-      throw new ServiceError(429, "Слишком много незавершённых WebAuthn-запросов — попробуйте позже", undefined, "auth.challenge_rate_limited");
+      if (kind === "authentication") {
+        const overflow = count - challengeLimitPerKind + 1;
+        this.db.raw.query(`
+          DELETE FROM webauthn_challenges WHERE id IN (
+            SELECT id FROM webauthn_challenges WHERE kind = ? ORDER BY created_at ASC LIMIT ?
+          )
+        `).run(kind, overflow);
+      } else {
+        throw new ServiceError(429, "Слишком много незавершённых WebAuthn-запросов — попробуйте позже", undefined, "auth.challenge_rate_limited");
+      }
     }
     const id = crypto.randomUUID();
     this.db.raw.query(`
@@ -572,8 +582,11 @@ export class AuthService {
     return { challenge: row.challenge, context: JSON.parse(row.context_json) as unknown };
   }
 
-  private consumeChallenge(id: string) {
-    this.db.raw.query("DELETE FROM webauthn_challenges WHERE id = ?").run(id);
+  private consumeChallenge(id: string, kind: string) {
+    const result = this.db.raw.query("DELETE FROM webauthn_challenges WHERE id = ? AND kind = ? AND expires_at > ?").run(id, kind, now());
+    if (result.changes !== 1) {
+      throw new ServiceError(400, "WebAuthn challenge недействителен или истёк", undefined, "auth.challenge_invalid");
+    }
   }
 
   private pruneChallenges() {

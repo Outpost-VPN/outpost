@@ -1,7 +1,7 @@
 import { cp, mkdir, rm } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { copies } from "../../source/applications/website/src/content.ts";
-import { href, locales, origin, pages, releasesApi, repositorySlug, type Locale, type Page } from "../../source/applications/website/src/config.ts";
+import { href, locales, origin, pages, repositorySlug, type Locale, type Page } from "../../source/applications/website/src/config.ts";
 import { renderNotFound, renderPage } from "../../source/applications/website/src/render.ts";
 
 const monorepoRoot = resolve(import.meta.dir, "../..");
@@ -11,9 +11,10 @@ export const dist = resolve(process.env.OUTPOST_WEBSITE_DIST ?? join(monorepoRoo
 export async function build(): Promise<void> {
 	await rm(dist, { recursive: true, force: true });
 	await mkdir(dist, { recursive: true });
+	const brandDir = join(root, "assets", "brand");
 	await cp(join(root, "assets"), join(dist, "assets"), {
 		recursive: true,
-		filter: (path) => !basename(path).startsWith(".manifest") && !path.startsWith(join(root, "assets/brand")),
+		filter: (path) => !basename(path).startsWith(".manifest") && path !== brandDir && !path.startsWith(`${brandDir}${sep}`),
 	});
 	await cp(join(root, "assets/brand"), dist, {
 		recursive: true,
@@ -37,7 +38,7 @@ export async function build(): Promise<void> {
 		const prefix = locale.id === "en" ? "" : `/${locale.id}`;
 		return `${prefix}/docs ${prefix}/docs/how-it-works/ 301\n${prefix}/docs/ ${prefix}/docs/how-it-works/ 301`;
 	}).join("\n");
-	await Bun.write(join(dist, "_redirects"), `/en / 301\n/en/ / 301\n/en/* /:splat 301\n${docsRedirects}\n`);
+	await Bun.write(join(dist, "_redirects"), `/en / 301\n/en/ / 301\n/en/* /:splat 301\n/og.svg /og.png 301\n${docsRedirects}\n`);
 	await Bun.write(join(dist, "manifest.webmanifest"), JSON.stringify({
 		name: "Outpost VPN",
 		short_name: "Outpost",
@@ -61,8 +62,17 @@ function file(locale: Locale, page: Page): string {
 }
 
 function sitemap(): string {
-	const urls = locales.flatMap((locale) => pages.map((page) => `${origin}${href(locale.id, page.id)}`));
-	return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((url) => `  <url><loc>${url}</loc></url>`).join("\n")}\n</urlset>\n`;
+	const entries = locales.flatMap((locale) =>
+		pages.map((page) => {
+			const loc = `${origin}${href(locale.id, page.id)}`;
+			const alternates = [
+				...locales.map((item) => `    <xhtml:link rel="alternate" hreflang="${item.lang}" href="${origin}${href(item.id, page.id)}"/>`),
+				`    <xhtml:link rel="alternate" hreflang="x-default" href="${origin}${href("en", page.id)}"/>`,
+			].join("\n");
+			return `  <url>\n    <loc>${loc}</loc>\n${alternates}\n  </url>`;
+		}),
+	);
+	return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n${entries.join("\n")}\n</urlset>\n`;
 }
 
 function installer(): string {
@@ -70,7 +80,6 @@ function installer(): string {
 set -eu
 
 repository=${repositorySlug}
-api="${releasesApi}"
 
 if [ "$(id -u)" -ne 0 ]; then
 	echo "Run this installer as root or with sudo" >&2
@@ -84,24 +93,32 @@ if ! command -v curl >/dev/null 2>&1; then
 fi
 
 work=$(mktemp -d /tmp/outpost-bootstrap.XXXXXX)
-trap 'rm -rf "$work"' EXIT INT TERM
-releases="$work/releases.json"
+trap 'rm -rf "$work"' EXIT
+trap 'rm -rf "$work"; exit 130' INT
+trap 'rm -rf "$work"; exit 143' TERM
 installer="$work/bootstrap"
 
-curl -fsSLo "$releases" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$api"
-version=$(sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"v\\([^"]*\\)".*/\\1/p' "$releases" | head -n 1)
+latest=$(curl -fsSL --proto '=https' --proto-redir '=https' -o /dev/null -w '%{url_effective}' "https://github.com/$repository/releases/latest")
+tag=\${latest##*/}
+version=\${tag#v}
 
-case "$version" in
-	""|[!0-9]*|*[!0-9A-Za-z.-]*)
+case "$tag:$version" in
+	v*:[0-9]*)
+		case "$version" in
+			*[!0-9A-Za-z.-]*)
+				echo "Could not resolve the latest Outpost release" >&2
+				exit 1
+				;;
+		esac
+		;;
+	*)
 		echo "Could not resolve the latest Outpost release" >&2
 		exit 1
 		;;
 esac
 
-if ! curl -fsSLo "$installer" "https://raw.githubusercontent.com/$repository/v$version/source/packages/host/scripts/bootstrap" &&
-   ! curl -fsSLo "$installer" "https://raw.githubusercontent.com/$repository/v$version/source/applications/server/infra/scripts/bootstrap" &&
-   ! curl -fsSLo "$installer" "https://raw.githubusercontent.com/$repository/v$version/applications/server/infra/scripts/bootstrap"; then
-	curl -fsSLo "$installer" "https://raw.githubusercontent.com/$repository/v$version/infra/scripts/bootstrap"
+if ! curl -fsSL --proto '=https' --proto-redir '=https' -o "$installer" "https://raw.githubusercontent.com/$repository/v$version/source/packages/host/scripts/bootstrap"; then
+	curl -fsSL --proto '=https' --proto-redir '=https' -o "$installer" "https://raw.githubusercontent.com/$repository/v$version/source/applications/server/infra/scripts/bootstrap"
 fi
 OUTPOST_VERSION="$version" bash "$installer"
 `;

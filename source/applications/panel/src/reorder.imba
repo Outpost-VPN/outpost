@@ -16,7 +16,9 @@ export class Reorder
 	def touch id, e
 		return if cancelled == e
 		cancelled = null
-		return unless owner.movable(id)
+		unless owner.movable(id)
+			end! if drag
+			return
 		unless drag
 			drag = id
 			gesture = e

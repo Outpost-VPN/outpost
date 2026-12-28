@@ -104,7 +104,7 @@ export const landing: Record<LocaleId, LandingCopy> = {
     panel: {
       eyebrow: "Everything in one place",
       title: "One clear web panel. Your whole VPN.",
-      text: "See server health and traffic, create connections, publish routes, configure Hysteria 2 and Xray, install updates, and maintain the server — all from the browser.",
+      text: "See server health and traffic, create connections, publish routes, configure Hysteria 2, Xray, Mihomo, sing-box, and AmneziaWG 3.1, run diagnostics, and install updates — all from the browser.",
       points: ["Connections and traffic", "Routes and protocols", "Updates and maintenance"],
       imageAlt: "Outpost web panel showing server health, traffic, and connections",
     },
@@ -117,8 +117,8 @@ export const landing: Record<LocaleId, LandingCopy> = {
     },
     blocking: {
       eyebrow: "Built for heavy blocking",
-      title: "Two ways through.",
-      text: "Outpost gives compatible clients two encrypted ways to reach the same server. Both are built for difficult networks. Set their priority centrally, and add future transports without replacing every client link.",
+      title: "Multiple ways through.",
+      text: "Outpost starts with Hysteria 2 (UDP) and Xray (VLESS XHTTP/gRPC over TCP), and lets you add Mihomo, sing-box, and AmneziaWG 3.1 directly from the panel. Set their priority centrally and add transports without replacing every client link.",
     },
     ai: {
       eyebrow: "Native AI support through MCP",
@@ -183,7 +183,7 @@ export const landing: Record<LocaleId, LandingCopy> = {
     panel: {
       eyebrow: "Всё управление — в браузере",
       title: "Одна понятная веб-панель. Весь ваш VPN.",
-      text: "Следите за сервером и трафиком, создавайте подключения, публикуйте маршруты, настраивайте Hysteria 2 и Xray, устанавливайте обновления и обслуживайте сервер — всё в браузере.",
+      text: "Следите за сервером и трафиком, создавайте подключения, публикуйте маршруты, настраивайте Hysteria 2, Xray, Mihomo, sing-box и AmneziaWG 3.1, запускайте диагностику и устанавливайте обновления — всё в браузере.",
       points: ["Подключения и трафик", "Маршруты и протоколы", "Обновления и обслуживание"],
       imageAlt: "Веб-панель Outpost с состоянием сервера, трафиком и подключениями",
     },
@@ -196,8 +196,8 @@ export const landing: Record<LocaleId, LandingCopy> = {
     },
     blocking: {
       eyebrow: "Для сетей с жёсткой фильтрацией",
-      title: "Два пути сквозь блокировки.",
-      text: "Outpost даёт совместимым клиентам два зашифрованных пути к одному серверу. Оба созданы для сложных сетей. Их приоритет настраивается централизованно, а новые транспорты можно добавлять без замены ссылок у всех клиентов.",
+      title: "Несколько путей сквозь блокировки.",
+      text: "Сразу работают Hysteria 2 (UDP) и Xray (VLESS XHTTP/gRPC по TCP), а прямо из панели можно добавить Mihomo, sing-box и AmneziaWG 3.1. Их приоритет настраивается централизованно, без замены ссылок у всех клиентов.",
     },
     ai: {
       eyebrow: "Нативная поддержка AI через MCP",
@@ -262,7 +262,7 @@ export const landing: Record<LocaleId, LandingCopy> = {
     panel: {
       eyebrow: "所有管理均在浏览器中",
       title: "一个清晰的 Web 面板。管理整个 VPN。",
-      text: "查看服务器状态和流量、创建连接、发布路由、配置 Hysteria 2 和 Xray、安装更新并维护服务器——全部都在浏览器中完成。",
+      text: "查看服务器状态和流量、创建连接、发布路由、配置 Hysteria 2、Xray、Mihomo、sing-box 与 AmneziaWG 3.1、运行网络诊断并安装更新——全部都在浏览器中完成。",
       points: ["连接与流量", "路由与协议", "更新与维护"],
       imageAlt: "显示服务器状态、流量和连接的 Outpost Web 面板",
     },
@@ -275,8 +275,8 @@ export const landing: Record<LocaleId, LandingCopy> = {
     },
     blocking: {
       eyebrow: "为严格封锁而设计",
-      title: "两条通路。",
-      text: "Outpost 为兼容客户端提供两条通往同一服务器的加密路径。两者都面向复杂网络。你可以集中设置优先级，并在未来加入新的传输方式，而无需更换每台设备的链接。",
+      title: "多条加密通路。",
+      text: "Outpost 默认内置 Hysteria 2（UDP）和 Xray（TCP 上的 VLESS XHTTP/gRPC），并可直接在面板中按需添加 Mihomo、sing-box 与 AmneziaWG 3.1。集中调整优先级，新增传输方式也无需更换每台设备的链接。",
     },
     ai: {
       eyebrow: "通过 MCP 原生支持 AI",
@@ -341,7 +341,7 @@ export const landing: Record<LocaleId, LandingCopy> = {
     panel: {
       eyebrow: "همهٔ مدیریت در مرورگر",
       title: "یک پنل وب روشن و ساده. کل VPN شما.",
-      text: "وضعیت سرور و ترافیک را ببینید، اتصال بسازید، مسیرها را منتشر کنید، Hysteria 2 و Xray را تنظیم کنید، به‌روزرسانی نصب و سرور را نگهداری کنید—همه در مرورگر.",
+      text: "وضعیت سرور و ترافیک را ببینید، اتصال بسازید، مسیرها را منتشر کنید، موتورهای Hysteria 2، Xray، Mihomo، sing-box و AmneziaWG 3.1 را تنظیم کنید، عیب‌یابی شبکه را اجرا کنید و به‌روزرسانی نصب کنید—همه در مرورگر.",
       points: ["اتصال‌ها و ترافیک", "مسیرها و پروتکل‌ها", "به‌روزرسانی و نگهداری"],
       imageAlt: "پنل وب Outpost با وضعیت سرور، ترافیک و اتصال‌ها",
     },
@@ -354,8 +354,8 @@ export const landing: Record<LocaleId, LandingCopy> = {
     },
     blocking: {
       eyebrow: "ساخته‌شده برای مسدودسازی شدید",
-      title: "دو راه برای عبور.",
-      text: "Outpost دو مسیر رمزگذاری‌شده تا همان سرور در اختیار برنامه‌های سازگار می‌گذارد. هر دو برای شبکه‌های دشوار ساخته شده‌اند. اولویتشان را مرکزی تنظیم کنید و در آینده مسیرهای تازه را بدون تعویض لینک تک‌تک برنامه‌ها اضافه کنید.",
+      title: "چند راه برای عبور.",
+      text: "Outpost به‌صورت پیش‌فرض با Hysteria 2 روی UDP و Xray (پروتکل‌های VLESS XHTTP و gRPC روی TCP) کار می‌کند و به شما اجازه می‌دهد Mihomo، sing-box و AmneziaWG 3.1 را مستقیماً از پنل اضافه کنید. اولویتشان را مرکزی تنظیم کنید و مسیرهای تازه را بدون تعویض لینک همهٔ دستگاه‌ها بیفزایید.",
     },
     ai: {
       eyebrow: "پشتیبانی بومی AI از طریق MCP",

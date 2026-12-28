@@ -8,6 +8,7 @@ const calendar = do(value)
 tag outpost-access
 	store = null
 	busy = null
+	error = null
 	dismissed = []
 	inviteName = ''
 	inviteUrl = null
@@ -68,7 +69,7 @@ tag outpost-access
 		'other'
 
 	def scope item
-		item.scopes.some(do(value) value.endsWith(':write')) ? t('Управление') : t('Только чтение')
+		item.scopes.some(do(value) !value.endsWith(':read')) ? t('Управление') : t('Только чтение')
 
 	def passkey
 		store.selected = {mode: 'choice'}
@@ -118,6 +119,7 @@ tag outpost-access
 	def finish
 		return if busy or sessions.length < 2
 		busy = 'sessions'
+		error = null
 		try
 			if store.data.auth.demo
 				for item in sessions when !item.current
@@ -125,6 +127,8 @@ tag outpost-access
 			else
 				await store.api('DELETE', '/api/v1/sessions')
 				await store.secure!
+		catch issue
+			error = issue.message
 		finally
 			busy = null
 			imba.commit!
@@ -132,6 +136,7 @@ tag outpost-access
 	def revoke kind, item
 		return if busy or item.current or (kind == 'passkeys' and passkeys.length < 2)
 		busy = item.id
+		error = null
 		try
 			if store.data.auth.demo or item.demo
 				dismissed.push(item.id)
@@ -139,13 +144,19 @@ tag outpost-access
 				const url = kind == 'passkeys' ? "/api/v1/passkeys/{item.id}" : kind == 'sessions' ? "/api/v1/sessions/{item.id}" : "/api/v1/tokens/{item.id}"
 				await store.api('DELETE', url)
 				await store.secure!
+		catch issue
+			error = issue.message
 		finally
 			busy = null
 			imba.commit!
 
 	def logout
-		await store.api('POST', '/api/v1/auth/logout', {})
-		store.goto('/login')
+		error = null
+		try
+			await store.api('POST', '/api/v1/auth/logout', {}, {redirectOn401: false})
+		catch
+			null
+		store.expire!
 
 	<self>
 		<header.access-header>
@@ -156,6 +167,8 @@ tag outpost-access
 			<button.outpost-button.secondary.small.header-action type="button" @click=logout>
 				<outpost-icon name="sign-out">
 				<span> t('Выйти')
+		if error
+			<div.outpost-error role="alert" [mt:16px]> error
 		<div.access-layout>
 			<section.access-group>
 				<div.subhead>
@@ -186,7 +199,7 @@ tag outpost-access
 						<span> t('invite.create')
 				if inviteUrl
 					<div.invite-link>
-						<input type="text" value=inviteUrl readonly aria-label=t('invite.link')>
+						<input type="text" dir="ltr" value=inviteUrl readonly aria-label=t('invite.link')>
 						<button.outpost-button.secondary.small type="button" @click=copy> t('invite.copy')
 						<small> t('invite.once')
 				if inviteMessage
@@ -267,7 +280,7 @@ tag outpost-access
 		.access-row strong, .access-row small d:block
 		.access-row strong fs:13px
 		.access-row small mt:3px c:var(--outpost-muted) fs:11px
-		.used c:var(--outpost-muted) fs:11px ta:right
+		.used c:var(--outpost-muted) fs:11px ta:end
 		.current justify-self:end px:8px py:3px rd:999px bgc:var(--outpost-success-soft) c:var(--outpost-success) fs:10px
 		.icon-button s:32px bc:transparent rd:8px bgc:transparent
 			&:not(:disabled)@hover bgc:var(--outpost-soft) c:var(--outpost-brand)

@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { compareVersions, parseVersion } from "@outpost/core/releases";
 import pinnedSources from "./amneziawg-sources.json";
 
 // A standalone, signed engine release. It never builds/publishes the panel.
 const version = Bun.argv[2] ?? "";
-if (process.platform !== "linux" || !parseVersion(version) || !/^[0-9.]+$/.test(version)) throw new Error("Linux runner and a stable engine version are required");
+if (process.platform !== "linux" || process.arch !== "x64" || !parseVersion(version) || !/^[0-9.]+$/.test(version)) throw new Error("Linux x64 runner and a stable engine version are required");
 const monorepoRoot = resolve(import.meta.dir, "../..");
 const directory = resolve(monorepoRoot, ".cache/engine-release");
 const output = join(directory, "runtime");
@@ -46,6 +46,23 @@ if (await child.exited) throw new Error("Runtime build failed");
 const releaseOutput = resolve(process.env.OUTPOST_RELEASE_OUTPUT ?? join(monorepoRoot, "workspace/releases/builds/release"));
 mkdirSync(releaseOutput, { recursive: true });
 const archive = join(releaseOutput, `outpost-engine-amneziawg-${version}-linux-amd64.tar.gz`);
-const packed = Bun.spawn(["tar", "--owner=0", "--group=0", "-czf", archive, "-C", output, "."], { stdout: "inherit", stderr: "inherit" });
+const packed = Bun.spawn(["tar", "--owner=0", "--group=0", "--numeric-owner", "-czf", archive, "-C", output, "."], { stdout: "inherit", stderr: "inherit" });
 if (await packed.exited) throw new Error("Runtime packaging failed");
+const secretKey = process.env.OUTPOST_MINISIGN_SECRET_KEY;
+if (secretKey) {
+  if (!existsSync(secretKey)) throw new Error(`Minisign secret key not found: ${secretKey}`);
+  const signature = `${archive}.minisig`;
+  const sign = Bun.spawn([
+    "minisign", "-S", "-W", "-s", secretKey, "-m", archive, "-x", signature,
+    "-t", `Outpost engine amneziawg ${version} linux-amd64`,
+  ], { stdout: "inherit", stderr: "inherit" });
+  if (await sign.exited) throw new Error("Minisign signing failed");
+  const verify = Bun.spawn([
+    "minisign", "-V", "-m", archive, "-x", signature, "-p", join(monorepoRoot, "source/packages/host/release/minisign.pub"),
+  ], { stdout: "inherit", stderr: "inherit" });
+  if (await verify.exited) throw new Error("Minisign verification failed");
+  console.log(signature);
+} else if (process.env.OUTPOST_REQUIRE_SIGNATURE === "1") {
+  throw new Error("OUTPOST_MINISIGN_SECRET_KEY is required for a signed engine release");
+}
 console.log(archive);

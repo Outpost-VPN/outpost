@@ -1,5 +1,6 @@
 import {language, t} from '../../locales/i18n.imba'
 import {fmt, webauthn} from '../../context.imba'
+import {adminBase} from '../../store.imba'
 
 tag outpost-onboarding
 	store = null
@@ -23,7 +24,8 @@ tag outpost-onboarding
 
 	get encrypted? do archive and archive.name.toLowerCase!.endsWith('.age')
 	get oversized? do archive and archive.size > 256 * 1024 * 1024
-	get ready? do archive and !oversized? and (!encrypted? or (password.length >= 12 and password.length <= 200))
+	get passwordBytes do new window.TextEncoder!.encode(password).length
+	get ready? do archive and !oversized? and (!encrypted? or (passwordBytes >= 12 and passwordBytes <= 200))
 	get detail do archive ? fmt.bytes(archive.size) : t('restore.file_hint')
 
 	def move next, vector
@@ -76,7 +78,7 @@ tag outpost-onboarding
 				try
 					const state = await window.fetch('/api/v1/auth/state', {cache: 'no-store'})
 					if state.ok and (await state.json!).initialized
-						window.location.assign('/admin/login')
+						window.location.assign("{adminBase!}/login")
 						return
 				catch
 					null
@@ -103,9 +105,10 @@ tag outpost-onboarding
 			const body = {timezone: timezone, language: language!}
 			body.claimToken = params.get('claim') if params.get('claim')
 			body.recoveryToken = params.get('recovery') if params.get('recovery')
-			const start = await store.api('POST', '/api/v1/auth/register/options', body)
+			const start = await store.api('POST', '/api/v1/auth/register/options', body, {redirectOn401: false})
 			const credential = await window.navigator.credentials.create({publicKey: webauthn.decode(start.options)})
-			await store.api('POST', '/api/v1/auth/register/verify', {challengeId: start.challengeId, response: webauthn.json(credential)})
+			throw new Error(t('Создание passkey отменено')) unless credential
+			await store.api('POST', '/api/v1/auth/register/verify', {challengeId: start.challengeId, response: webauthn.json(credential)}, {redirectOn401: false})
 			store.goto('/')
 			await store.load!
 		catch issue
@@ -214,15 +217,15 @@ tag outpost-onboarding
 	css self
 		.auth-panel pos:relative w:min(520px, 100%) mih:560px
 		.step w:100% mih:560px d:flex fld:column jc:center tween:opacity 240ms ease-out, transform 340ms cubic-bezier(.22,1,.36,1)
-		.step@enter o:0; transform:translateX(36px)
-		.step@leave pos:absolute t:0 l:0 o:0; transform:translateX(-36px)
-		.auth-panel.backwards .step@enter transform:translateX(-36px)
-		.auth-panel.backwards .step@leave transform:translateX(36px)
+		.step@enter o:0; transform:translateX(calc(36px * var(--inline-dir, 1)))
+		.step@leave pos:absolute t:0 inset-inline-start:0 o:0; transform:translateX(calc(-36px * var(--inline-dir, 1)))
+		.auth-panel.backwards .step@enter transform:translateX(calc(-36px * var(--inline-dir, 1)))
+		.auth-panel.backwards .step@leave transform:translateX(calc(36px * var(--inline-dir, 1)))
 		.step > .panel-badge d:block mb:24px c:var(--outpost-brand) fs:12px fw:750 ls:.08em tt:uppercase
 		h1 c:var(--outpost-navy) fs:36px lh:1.15 ls:-.025em
 		.step > p mt:14px c:var(--outpost-muted) fs:16px lh:1.6
 		.start-grid d:grid g:12px mt:28px
-		.start-card pos:relative w:100% d:grid gtc:48px minmax(0,1fr) 20px ai:center g:14px p:17px bd:1px solid var(--outpost-line) rd:14px bgc:white ta:left tween:border-color 160ms ease, background-color 160ms ease, transform 160ms ease
+		.start-card pos:relative w:100% d:grid gtc:48px minmax(0,1fr) 20px ai:center g:14px p:17px bd:1px solid var(--outpost-line) rd:14px bgc:white ta:start tween:border-color 160ms ease, background-color 160ms ease, transform 160ms ease
 		.start-card@hover border-color:#B8D0F9 bgc:var(--outpost-soft); transform:translateY(-1px)
 		.start-card .start-icon s:46px d:grid ja:center rd:12px bgc:var(--outpost-auth-start) c:var(--outpost-brand) fs:22px
 		.start-card.restore .start-icon bgc:var(--outpost-success-soft) c:var(--outpost-success)

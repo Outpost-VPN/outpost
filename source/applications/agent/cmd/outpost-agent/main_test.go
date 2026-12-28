@@ -1,6 +1,16 @@
 package main
 
-import "testing"
+import (
+	"bytes"
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestApplicationUpdateRunsOutsideAgentServiceCgroup(t *testing.T) {
 	payload := map[string]any{
@@ -50,5 +60,174 @@ func TestXrayUserUpdateSucceeded(t *testing.T) {
 				t.Fatalf("xrayUserUpdateSucceeded() = %v, want %v", got, test.want)
 			}
 		})
+	}
+}
+
+func TestDecodeRequestStrictJSON(t *testing.T) {
+	if _, err := decodeRequest([]byte(`{"action":"nginx.reload","payload":{}}`)); err != nil {
+		t.Fatalf("valid request rejected: %v", err)
+	}
+	if _, err := decodeRequest([]byte(`{"action":"nginx.reload","payload":{},"extra":1}`)); err == nil {
+		t.Fatal("unknown top-level field accepted")
+	}
+	if _, err := decodeRequest([]byte(`{"action":"nginx.reload","payload":{}}{"action":"nginx.reload"}`)); err == nil {
+		t.Fatal("trailing JSON accepted")
+	}
+}
+
+func TestAuthorizePeerUID(t *testing.T) {
+	allowed := []int{0, 998}
+
+	for _, uid := range []int{0, 998} {
+		if err := authorizePeerUID(uid, allowed); err != nil {
+			t.Fatalf("authorizePeerUID(%d) unexpectedly rejected: %v", uid, err)
+		}
+	}
+	for _, uid := range []int{61184, 33, 1000, -1, -998} {
+		if err := authorizePeerUID(uid, allowed); err == nil {
+			t.Fatalf("authorizePeerUID(%d) unexpectedly allowed", uid)
+		}
+	}
+	if err := authorizePeerUID(-1, []int{-1, 0}); err == nil {
+		t.Fatal("negative uid must always be rejected")
+	}
+}
+
+func TestResolveAllowedPeerUIDs(t *testing.T) {
+	lookupOK := func(name string) (int, error) {
+		if name != "outpost" {
+			t.Fatalf("unexpected lookup user %q", name)
+		}
+		return 998, nil
+	}
+	lookupMissing := func(string) (int, error) {
+		return -1, errors.New("unknown user outpost")
+	}
+
+	got, err := resolveAllowedPeerUIDs(defaultSocket, lookupOK, true)
+	if err != nil {
+		t.Fatalf("expected success with outpost user: %v", err)
+	}
+	if !reflect.DeepEqual(got, []int{0, 998}) {
+		t.Fatalf("allowed UIDs = %v, want [0 998]", got)
+	}
+
+	if _, err := resolveAllowedPeerUIDs(defaultSocket, lookupMissing, true); err == nil {
+		t.Fatal("expected fail-closed error on Linux defaultSocket when outpost user is missing")
+	}
+
+	customSocket := filepath.Join(t.TempDir(), "agent.sock")
+	got, err = resolveAllowedPeerUIDs(customSocket, lookupMissing, true)
+	if err != nil {
+		t.Fatalf("expected fallback on custom socket: %v", err)
+	}
+	want := []int{0}
+	if euid := os.Geteuid(); euid > 0 {
+		want = append(want, euid)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("fallback allowed UIDs = %v, want %v", got, want)
+	}
+}
+
+type noReadConn struct {
+	net.Conn
+	readCalled bool
+	written    bytes.Buffer
+	closed     bool
+}
+
+func (c *noReadConn) Read([]byte) (int, error) {
+	c.readCalled = true
+	return 0, errors.New("read must not be called for unauthorized peer")
+}
+
+func (c *noReadConn) Write(p []byte) (int, error) {
+	return c.written.Write(p)
+}
+
+func (c *noReadConn) Close() error {
+	c.closed = true
+	return nil
+}
+
+func (c *noReadConn) SetReadDeadline(time.Time) error {
+	return errors.New("deadline must not be set before peer verification")
+}
+
+func TestHandleConnRejectsUnauthorizedPeerWithoutReading(t *testing.T) {
+	conn := &noReadConn{}
+	handleConn(conn, func(net.Conn) error {
+		return errors.New("denied")
+	})
+
+	if conn.readCalled {
+		t.Fatal("handleConn read from unauthorized peer socket")
+	}
+	if !conn.closed {
+		t.Fatal("handleConn did not close unauthorized peer socket")
+	}
+	got := strings.TrimSpace(conn.written.String())
+	want := `{"ok":false,"error":"unauthorized peer"}`
+	if got != want {
+		t.Fatalf("response = %q, want %q", got, want)
+	}
+}
+
+func TestVerifyUnixPeerOnTempSocket(t *testing.T) {
+	if err := verifyUnixPeer(&noReadConn{}, []int{0}); err == nil {
+		t.Fatal("non-unix connection must be rejected")
+	}
+
+	dir, err := os.MkdirTemp("/tmp", "oa-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socketPath := filepath.Join(dir, "s.sock")
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	clientErr := make(chan error, 1)
+	go func() {
+		conn, err := net.Dial("unix", socketPath)
+		if err != nil {
+			clientErr <- err
+			return
+		}
+		defer conn.Close()
+		clientErr <- nil
+	}()
+
+	serverConn, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverConn.Close()
+
+	if err := <-clientErr; err != nil {
+		t.Fatal(err)
+	}
+
+	unixConn, ok := serverConn.(*net.UnixConn)
+	if !ok {
+		t.Fatalf("expected *net.UnixConn, got %T", serverConn)
+	}
+	uid, err := peerUID(unixConn)
+	if err != nil {
+		t.Fatalf("peerUID() error = %v", err)
+	}
+	euid := os.Geteuid()
+	if uid != euid {
+		t.Fatalf("peerUID() = %d, want %d", uid, euid)
+	}
+	if err := verifyUnixPeer(serverConn, []int{euid}); err != nil {
+		t.Fatalf("verifyUnixPeer() rejected current euid %d: %v", euid, err)
+	}
+	if err := verifyUnixPeer(serverConn, []int{euid + 1000}); err == nil {
+		t.Fatalf("verifyUnixPeer() unexpectedly allowed euid %d", euid)
 	}
 }

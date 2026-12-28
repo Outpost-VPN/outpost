@@ -120,6 +120,10 @@ func FinalizeDomain(ctx context.Context, domain, publicIP string) (string, error
 	if err := copyFileRaw(xrayConfigPath, filepath.Join(stage, "xray.previous"), 0640); err != nil {
 		return "", err
 	}
+	tlsCertPrev, tlsKeyPrev, hadTLSMirror, err := SnapshotTLSMirror(TLSMirrorDir)
+	if err != nil {
+		return "", err
+	}
 
 	armed := true
 	defer func() {
@@ -127,6 +131,7 @@ func FinalizeDomain(ctx context.Context, domain, publicIP string) (string, error
 			return
 		}
 		_, _ = Systemctl(ctx, "disable", "--now", "xray", "hysteria-server")
+		_ = RestoreTLSMirror(ctx, tlsCertPrev, tlsKeyPrev, hadTLSMirror)
 		_ = AtomicCopyFile(filepath.Join(stage, "nginx.previous"), NginxSitePath, 0644, "root", "root")
 		_ = AtomicCopyFile(filepath.Join(stage, "env.previous"), EnvFile, 0640, "root", "outpost")
 		_ = AtomicCopyFile(filepath.Join(stage, "hysteria.previous"), hysteriaConfigPath, 0640, "root", "outpost")
@@ -135,6 +140,10 @@ func FinalizeDomain(ctx context.Context, domain, publicIP string) (string, error
 			_, _ = Systemctl(ctx, "reload", "nginx")
 		}
 	}()
+
+	if err := SyncTLSMirror(ctx, domain); err != nil {
+		return "", err
+	}
 
 	renderedNginx := RenderNginxConfig(string(nginxTemplate), domain, publicIP, xhttpPath, grpcService)
 	renderedHysteria := RenderHysteriaConfig(string(hysteriaTemplate), domain, statsSecret)

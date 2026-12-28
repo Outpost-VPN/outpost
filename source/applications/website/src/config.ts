@@ -4,6 +4,7 @@ export type PageId = "home" | "how" | "install" | "connect" | "routing" | "opera
 export interface Locale {
   id: LocaleId;
   lang: string;
+  ogLocale: string;
   dir: "ltr" | "rtl";
   flag: string;
   label: string;
@@ -19,15 +20,14 @@ export interface Page {
 export const origin = "https://outpostvpn.xyz";
 export const repositorySlug = "Outpost-VPN/outpost";
 export const repository = `https://github.com/${repositorySlug}`;
-export const releasesApi = `https://api.github.com/repos/${repositorySlug}/releases?per_page=30`;
 export const postinstall = `${origin}/install.sh`;
 export const install = `curl -fsSLo /tmp/outpost-install ${postinstall} && sudo bash /tmp/outpost-install`;
 
 export const locales: Locale[] = [
-  { id: "en", lang: "en", dir: "ltr", flag: "🇬🇧", label: "English", short: "EN" },
-  { id: "ru", lang: "ru", dir: "ltr", flag: "🇷🇺", label: "Русский", short: "RU" },
-  { id: "zh", lang: "zh-Hans", dir: "ltr", flag: "🇨🇳", label: "简体中文", short: "中文" },
-  { id: "fa", lang: "fa", dir: "rtl", flag: "🇮🇷", label: "فارسی", short: "فا" },
+  { id: "en", lang: "en", ogLocale: "en_US", dir: "ltr", flag: "🇬🇧", label: "English", short: "EN" },
+  { id: "ru", lang: "ru", ogLocale: "ru_RU", dir: "ltr", flag: "🇷🇺", label: "Русский", short: "RU" },
+  { id: "zh", lang: "zh-Hans", ogLocale: "zh_CN", dir: "ltr", flag: "🇨🇳", label: "简体中文", short: "中文" },
+  { id: "fa", lang: "fa", ogLocale: "fa_IR", dir: "rtl", flag: "🇮🇷", label: "فارسی", short: "فا" },
 ];
 
 export const pages: Page[] = [

@@ -1,5 +1,6 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { parseVersion } from "@outpost/core/releases";
 import { copyDistribution } from "./lib/distribution";
 
 const monorepoRoot = resolve(import.meta.dir, "../..");
@@ -9,6 +10,7 @@ const agentRoot = join(monorepoRoot, "source/applications/agent");
 const hostRoot = join(monorepoRoot, "source/packages/host");
 
 const version = process.env.OUTPOST_VERSION ?? JSON.parse(await Bun.file(join(serverRoot, "package.json")).text()).version;
+if (!parseVersion(version)) throw new Error(`Invalid SemVer OUTPOST_VERSION: ${version}`);
 const target = process.env.OUTPOST_RELEASE_TARGET ?? "linux-amd64";
 if (target !== "linux-amd64") throw new Error(`Unsupported release target: ${target}`);
 

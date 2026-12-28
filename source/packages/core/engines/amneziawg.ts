@@ -119,7 +119,8 @@ export function amneziaNative(value: unknown) {
 
 export function amneziaClient(credential: ConnectionCredential, serial: number, host: string, server = amneziaIdentity(), port = protocols.amneziawg.port, profile: AwgProfile = "legacy") {
   const peer = amneziaPeer(credential, serial);
+  const endpointHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
   return ["[Interface]", `PrivateKey = ${peer.privateKey}`, `Address = ${peer.address}`, "DNS = 1.1.1.1, 9.9.9.9", "MTU = 1280",
     ...obfuscation(server.headerProtectionKey, profile), "", "[Peer]", `PublicKey = ${publicKey(server.privateKey)}`,
-    `PresharedKey = ${peer.presharedKey}`, `Endpoint = ${host}:${port}`, "AllowedIPs = 0.0.0.0/0, ::/0", "PersistentKeepalive = 25", ""].join("\n");
+    `PresharedKey = ${peer.presharedKey}`, `Endpoint = ${endpointHost}:${port}`, "AllowedIPs = 0.0.0.0/0, ::/0", "PersistentKeepalive = 25", ""].join("\n");
 }

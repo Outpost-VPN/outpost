@@ -1,3 +1,4 @@
+import { resolve, sep } from "node:path";
 import { metadata, type Locale } from "@outpost/shared/i18n";
 import { config } from "@outpost/core/config";
 import { ServiceError } from "@outpost/core/errors";
@@ -31,10 +32,15 @@ export async function staticResponse(request: Request, url: URL, language: Local
   } catch {
     throw new ServiceError(400, "Некорректный путь", undefined, "request.invalid_path");
   }
-  if (safePath.includes("..")) {
+  if (safePath.includes("\0") || safePath.includes("..")) {
     throw new ServiceError(400, "Некорректный путь", undefined, "request.invalid_path");
   }
-  const file = Bun.file(`${config.webRoot}/${safePath}`);
+  const webRoot = resolve(config.webRoot);
+  const target = resolve(webRoot, safePath);
+  if (target !== webRoot && !target.startsWith(`${webRoot}${sep}`)) {
+    throw new ServiceError(400, "Некорректный путь", undefined, "request.invalid_path");
+  }
+  const file = Bun.file(target);
   if (await file.exists()) {
     const versioned = url.searchParams.get("v") === config.version;
     const cache = config.production && versioned ? "public, max-age=31536000, immutable" : "no-cache";
@@ -66,7 +72,8 @@ export function sessionResponse(session: { token: string; expiresAt: string }) {
 }
 
 export function expiredSessionCookie() {
-  return "outpost_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0";
+  const secure = config.origin.startsWith("https://") ? "; Secure" : "";
+  return `outpost_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure}`;
 }
 
 function sessionCookie(token: string, expiresAt: string) {

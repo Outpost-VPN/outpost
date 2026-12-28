@@ -2,19 +2,18 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"net"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
-	"strconv"
+	"runtime"
 	"strings"
 	"time"
 
@@ -53,6 +52,15 @@ func main() {
 	if socket == "" {
 		socket = defaultSocket
 	}
+	allowedUIDs, err := resolveAllowedPeerUIDs(socket, hostops.LookupUserUID, runtime.GOOS == "linux")
+	if err != nil {
+		log.Fatal(err)
+	}
+	if hostops.FileExists(hostops.EnvFile) && os.Geteuid() == 0 {
+		if err := hostops.EnsureTLSMirrorFromEnv(context.Background()); err != nil {
+			log.Printf("tls mirror sync skipped: %v", err)
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(socket), 0750); err != nil {
 		log.Fatal(err)
 	}
@@ -65,6 +73,9 @@ func main() {
 		log.Fatal(err)
 	}
 	defer listener.Close()
+	verifier := func(conn net.Conn) error {
+		return verifyUnixPeer(conn, allowedUIDs)
+	}
 	log.Printf("outpost-agent listening on %s", socket)
 	for {
 		connection, err := listener.Accept()
@@ -72,23 +83,94 @@ func main() {
 			log.Printf("accept: %v", err)
 			continue
 		}
-		go handle(connection)
+		go handleConn(connection, verifier)
 	}
 }
 
+func resolveAllowedPeerUIDs(socket string, lookupUID func(string) (int, error), isLinux bool) ([]int, error) {
+	allowed := []int{0}
+	outpostUID, err := lookupUID("outpost")
+	if err != nil {
+		if isLinux && filepath.Clean(socket) == defaultSocket {
+			return nil, fmt.Errorf("lookup outpost user: %w", err)
+		}
+		if euid := os.Geteuid(); euid > 0 {
+			allowed = append(allowed, euid)
+		}
+		return allowed, nil
+	}
+	if outpostUID < 0 {
+		return nil, fmt.Errorf("invalid outpost uid: %d", outpostUID)
+	}
+	if outpostUID != 0 {
+		allowed = append(allowed, outpostUID)
+	}
+	return allowed, nil
+}
+
+func authorizePeerUID(uid int, allowed []int) error {
+	if uid < 0 {
+		return fmt.Errorf("unauthorized peer uid %d", uid)
+	}
+	for _, candidate := range allowed {
+		if candidate == uid {
+			return nil
+		}
+	}
+	return fmt.Errorf("unauthorized peer uid %d", uid)
+}
+
+func verifyUnixPeer(conn net.Conn, allowed []int) error {
+	unix, ok := conn.(*net.UnixConn)
+	if !ok || unix == nil {
+		return errors.New("expected unix socket connection")
+	}
+	uid, err := peerUID(unix)
+	if err != nil {
+		return err
+	}
+	return authorizePeerUID(uid, allowed)
+}
+
+func decodeRequest(line []byte) (policy.Request, error) {
+	var request policy.Request
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
+		return policy.Request{}, err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return policy.Request{}, errors.New("trailing JSON data")
+	}
+	return request, nil
+}
+
 func handle(connection net.Conn) {
+	handleConn(connection, nil)
+}
+
+func handleConn(connection net.Conn, verify func(net.Conn) error) {
 	defer connection.Close()
+	if verify != nil {
+		if err := verify(connection); err != nil {
+			write(connection, response{OK: false, Error: "unauthorized peer"})
+			return
+		}
+	}
 	if unix, ok := connection.(*net.UnixConn); ok {
 		_ = unix.SetReadBuffer(64 * 1024)
 	}
+	_ = connection.SetReadDeadline(time.Now().Add(5 * time.Second))
 	reader := io.LimitReader(connection, 64*1024)
 	line, err := bufio.NewReader(reader).ReadBytes('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		write(connection, response{OK: false, Error: "invalid request"})
 		return
 	}
-	var request policy.Request
-	if err := json.Unmarshal(line, &request); err != nil {
+	_ = connection.SetReadDeadline(time.Time{})
+	request, err := decodeRequest(line)
+	if err != nil {
 		write(connection, response{OK: false, Error: "invalid JSON"})
 		return
 	}
@@ -191,24 +273,37 @@ func execute(ctx context.Context, request policy.Request) (string, error) {
 			restart,
 		)
 	case "xray.user.add":
-		if err := hostops.RequireRegularFile(request.Payload["source"].(string)); err != nil {
+		source := request.Payload["source"].(string)
+		if !hostops.IsInsideDir(hostops.RuntimeDir, source) {
+			return "", errors.New("source path is outside runtime directory")
+		}
+		if err := hostops.RequireRegularFile(source); err != nil {
 			return "", err
 		}
-		installed, err := install(request.Payload["rendered"].(string), "/etc/outpost/engines/xray.json")
+		stageDir, err := hostops.CreateRootTempDir("xray-add.")
+		if err != nil {
+			return "", err
+		}
+		defer os.RemoveAll(stageDir)
+		stagedSource := filepath.Join(stageDir, "add.json")
+		if err := hostops.AtomicCopyFile(source, stagedSource, 0600, "root", "root"); err != nil {
+			return "", err
+		}
+		installed, err := installXrayConfig(ctx, request.Payload["rendered"].(string))
 		if err != nil {
 			return installed, err
 		}
 		if _, err := run("systemctl", "is-active", "--quiet", "xray"); err != nil {
 			return installed, nil
 		}
-		output, err := run("/opt/outpost/engines/xray/current/xray", "api", "adu", "--server=127.0.0.1:10085", request.Payload["source"].(string))
+		output, err := run("/opt/outpost/engines/xray/current/xray", "api", "adu", "--server=127.0.0.1:10085", stagedSource)
 		if err == nil && xrayUserUpdateSucceeded(output, "Added", 2) {
 			return installed + "; " + output, nil
 		}
 		restarted, restartErr := run("systemctl", "restart", "xray")
 		return installed + "; API hot-add failed, loaded recovery config; " + restarted, restartErr
 	case "xray.user.revoke":
-		installed, err := install(request.Payload["rendered"].(string), "/etc/outpost/engines/xray.json")
+		installed, err := installXrayConfig(ctx, request.Payload["rendered"].(string))
 		if err != nil {
 			return installed, err
 		}
@@ -247,8 +342,15 @@ func xrayUserUpdateSucceeded(output, action string, expected int) bool {
 }
 
 func restoreBackup(ctx context.Context, archive, restoreID, passphrase string) (string, error) {
+	if !hostops.IsInsideDir(hostops.IncomingDir, archive) {
+		return "", errors.New("backup archive is outside incoming directory")
+	}
 	defer os.Remove(archive)
-	plain := archive + ".plain.tar"
+	if err := hostops.EnsureRootStagingDir(); err != nil {
+		return "", err
+	}
+	plain := filepath.Join(hostops.StagingDir, "restore-"+restoreID+".plain.tar")
+	_ = os.Remove(plain)
 	if passphrase != "" {
 		if err := hostops.DecryptAgeFile(archive, plain, passphrase); err != nil {
 			return "", err
@@ -274,43 +376,26 @@ func restoreBackup(ctx context.Context, archive, restoreID, passphrase string) (
 	return "backup validated; restore scheduled", nil
 }
 
-func install(source, target string) (string, error) {
-	info, err := os.Lstat(source)
-	if err != nil {
+func installXrayConfig(ctx context.Context, source string) (string, error) {
+	if !hostops.IsInsideDir(hostops.RuntimeDir, source) {
+		return "", errors.New("rendered config path is outside runtime directory")
+	}
+	if err := hostops.RequireRegularFile(source); err != nil {
 		return "", fmt.Errorf("could not inspect rendered config: %w", err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return "", errors.New("rendered config must be a regular file")
-	}
-	input, err := os.Open(source)
+	stageDir, err := hostops.CreateRootTempDir("xray-sync.")
 	if err != nil {
-		return "", fmt.Errorf("could not open rendered config: %w", err)
+		return "", err
 	}
-	defer input.Close()
-	temporary := target + ".tmp"
-	output, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fs.FileMode(0640))
-	if err != nil {
-		return "", fmt.Errorf("could not create rendered config: %w", err)
+	defer os.RemoveAll(stageDir)
+	staged := filepath.Join(stageDir, "xray.json")
+	if err := hostops.AtomicCopyFile(source, staged, 0600, "root", "root"); err != nil {
+		return "", fmt.Errorf("could not stage rendered config: %w", err)
 	}
-	if _, err = io.Copy(output, input); err != nil {
-		_ = output.Close()
-		return "", fmt.Errorf("could not copy rendered config: %w", err)
+	if out, err := hostops.RunCmd(ctx, "/opt/outpost/engines/xray/current/xray", "run", "-test", "-config", staged); err != nil {
+		return out, fmt.Errorf("rendered xray config failed validation: %w", err)
 	}
-	if err = output.Close(); err != nil {
-		return "", fmt.Errorf("could not close rendered config: %w", err)
-	}
-	group, err := user.LookupGroup("outpost")
-	if err != nil {
-		return "", fmt.Errorf("could not resolve outpost group: %w", err)
-	}
-	gid, err := strconv.Atoi(group.Gid)
-	if err != nil {
-		return "", fmt.Errorf("could not parse outpost group: %w", err)
-	}
-	if err = os.Chown(temporary, 0, gid); err != nil {
-		return "", fmt.Errorf("could not set config ownership: %w", err)
-	}
-	if err = os.Rename(temporary, target); err != nil {
+	if err := hostops.AtomicCopyFile(staged, "/etc/outpost/engines/xray.json", 0640, "root", "outpost"); err != nil {
 		return "", fmt.Errorf("could not install rendered config: %w", err)
 	}
 	return "recovery config installed", nil

@@ -23,7 +23,7 @@ if test -n "$requested"; then
   [[ "$version" =~ ^[0-9][0-9A-Za-z.-]{0,39}$ ]] || { echo "Invalid OUTPOST_VERSION" >&2; exit 1; }
   tag="v$version"
 else
-  latest=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$repository/releases/latest")
+  latest=$(curl -fsSL --proto '=https' --proto-redir '=https' -o /dev/null -w '%{url_effective}' "https://github.com/$repository/releases/latest")
   tag=${latest##*/}
   version=${tag#v}
   [[ "$tag" = v* && "$version" =~ ^[0-9][0-9A-Za-z.-]{0,39}$ ]] || { echo "Could not resolve the latest Outpost release" >&2; exit 1; }
@@ -34,8 +34,8 @@ trap 'rm -rf "$work"' EXIT
 archive="$work/outpost-$version-linux-amd64.tar.gz"
 signature="$archive.minisig"
 base="https://github.com/$repository/releases/download/$tag"
-curl -fL --retry 3 -o "$archive" "$base/$(basename "$archive")"
-curl -fL --retry 3 -o "$signature" "$base/$(basename "$signature")"
+curl -fL --proto '=https' --proto-redir '=https' --retry 3 -o "$archive" "$base/$(basename "$archive")"
+curl -fL --proto '=https' --proto-redir '=https' --retry 3 -o "$signature" "$base/$(basename "$signature")"
 minisign -Vm "$archive" -x "$signature" -P "$release_public_key"
 
 tar --no-same-owner -xzf "$archive" -C "$work"

@@ -27,7 +27,7 @@ tag outpost-code-editor
 		view.destroy! if view
 		view = null
 
-	<self>
+	<self dir="ltr">
 
 	css self
 		d:block mih:220px bd:1px solid var(--outpost-line) rd:11px bgc:white of:hidden
@@ -70,7 +70,7 @@ tag outpost-engine-modal
 		stamp++
 
 	get waiting? do busy or checking
-	get changed? do !waiting? and preview and preview.valid and preview.diff != t('Без изменений')
+	get changed? do !waiting? and preview and preview.valid and (preview.changed !== undefined ? preview.changed : preview.diff != t('Без изменений'))
 	get blocked? do !changed?
 	get lines do (preview and preview.diff or '').split('\n')
 
@@ -186,9 +186,9 @@ tag outpost-engine-modal
 		.validation-checking > outpost-icon animation:spin 1s linear infinite
 		.validation-ok color: #159447
 		.editor-error mt:14px white-space:pre-wrap
-		.engine-actions .diff-button mr:auto
+		.engine-actions .diff-button margin-inline-end:auto
 		.engine-actions button@disabled pe:none cursor:default tween:none
-		.diff-backdrop pos:fixed inset:0 zi:220 d:grid place-items:center p:24px bgc:black/24 backdrop-filter:blur(3px)
+		.diff-backdrop pos:fixed inset-block:0 inset-inline:0 zi:220 d:grid place-items:center p:24px bgc:black/24 backdrop-filter:blur(3px)
 		.diff-modal w:min(760px, calc(100vw - 48px))
 		.engine-diff mah:min(56vh, 520px) m:0 py:10px of:auto rd:9px bgc:#0E172B c:#DDE7F7 font:12px/1.55 "SFMono-Regular", "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace white-space:pre
 		.diff-line d:block miw:max-content px:16px py:2px
@@ -198,4 +198,4 @@ tag outpost-engine-modal
 			.editor-head ai:flex-start fld:column g:4px
 			.validation-state span white-space:normal
 			.engine-actions flw:wrap
-			.engine-actions .diff-button w:100% mr:0
+			.engine-actions .diff-button w:100% margin-inline-end:0

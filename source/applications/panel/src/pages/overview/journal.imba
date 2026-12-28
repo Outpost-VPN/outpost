@@ -133,7 +133,7 @@ tag outpost-journal-scope
 
 	css self
 		d:block h:54px pos:relative
-		.trigger w:100% h:100% d:grid gtc:32px minmax(0,1fr) 18px ai:center g:10px px:13px bd:1px solid var(--outpost-line) rd:10px bgc:var(--outpost-white) c:var(--outpost-text) fs:15px ta:left cursor:pointer tween:border-color .16s ease, box-shadow .16s ease
+		.trigger w:100% h:100% d:grid gtc:32px minmax(0,1fr) 18px ai:center g:10px px:13px bd:1px solid var(--outpost-line) rd:10px bgc:var(--outpost-white) c:var(--outpost-text) fs:15px ta:start cursor:pointer tween:border-color .16s ease, box-shadow .16s ease
 		.trigger@hover bc:blue3
 		&.open .trigger bc:var(--outpost-brand) bxs:0 0 0 3px blue6/8
 		.tone s:30px d:grid ja:center rd:8px fs:17px
@@ -144,8 +144,8 @@ tag outpost-journal-scope
 		.label miw:0 of:hidden tof:ellipsis ws:nowrap fw:600
 		.chevron c:var(--outpost-muted) fs:16px tween:transform .16s ease
 		&.open .chevron rotate:180deg
-		.options pos:absolute zi:30 t:calc(100% + 8px) l:0 w:260px maw:calc(100vw - 32px) d:grid g:3px p:6px bd:1px solid var(--outpost-line) rd:12px bgc:var(--outpost-white) bxs:0 16px 40px black/12 box-sizing:border-box
-		.options button w:100% mih:52px d:grid gtc:32px minmax(0,1fr) 18px ai:center g:10px p:5px 8px bd:0 rd:9px bgc:transparent c:var(--outpost-text) ta:left cursor:pointer of:hidden box-sizing:border-box tween:background .14s ease
+		.options pos:absolute zi:30 t:calc(100% + 8px) inset-inline-start:0 w:260px maw:calc(100vw - 32px) d:grid g:3px p:6px bd:1px solid var(--outpost-line) rd:12px bgc:var(--outpost-white) bxs:0 16px 40px black/12 box-sizing:border-box
+		.options button w:100% mih:52px d:grid gtc:32px minmax(0,1fr) 18px ai:center g:10px p:5px 8px bd:0 rd:9px bgc:transparent c:var(--outpost-text) ta:start cursor:pointer of:hidden box-sizing:border-box tween:background .14s ease
 		.options button bgc@hover:var(--outpost-soft)
 		.options button.active bgc:blue1
 		.copy miw:0 of:hidden
@@ -236,7 +236,7 @@ tag outpost-journal-row
 		d:block of:hidden bd:1px solid var(--outpost-line) rd:12px bgc:var(--outpost-white) tween:border-color .16s ease, background .16s ease, box-shadow .16s ease
 		&:hover bc:blue3
 		&.open bc:color-mix(in srgb, var(--outpost-success) 25%, var(--outpost-line)) bgc:color-mix(in srgb, var(--outpost-success-soft) 36%, var(--outpost-white))
-		.entry w:100% mih:74px d:grid gtc:34px 62px 34px minmax(0,1fr) 170px ai:center g:18px px:16px bd:0 ol:none bgc:transparent c:var(--outpost-text) ta:left cursor:pointer tween:background .16s ease, box-shadow .16s ease
+		.entry w:100% mih:74px d:grid gtc:34px 62px 34px minmax(0,1fr) 170px ai:center g:18px px:16px bd:0 ol:none bgc:transparent c:var(--outpost-text) ta:start cursor:pointer tween:background .16s ease, box-shadow .16s ease
 		.entry bgc@hover:color-mix(in srgb, var(--outpost-auth-start) 46%, var(--outpost-white))
 		.entry bxs@focus-visible:inset 0 0 0 2px blue6/22
 		&.open .entry bdb:1px solid var(--outpost-line) bgc@hover:transparent
@@ -253,7 +253,7 @@ tag outpost-journal-row
 		.caret s:34px d:grid ja:center fl:0 0 34px bd:1px solid var(--outpost-line) rd:8px bgc:var(--outpost-white) c:#66738C fs:16px tween:border-color .16s ease, background .16s ease, color .16s ease
 		.entry@hover .caret bc:#B8D0F9 bgc:#F3F7FE c:var(--outpost-brand)
 		.inspect d:grid gtc:34px 62px 34px minmax(0,1fr) g:18px px:16px c:var(--outpost-muted) fs:13px lh:1.5 ease:180ms cubic-bezier(.22,1,.36,1) o@off:0 y@off:-4px
-		.body gc:4 miw:0 py:15px pr:76px
+		.body gc:4 miw:0 py:15px padding-inline-end:76px
 		.context d:flex ai:center flw:wrap g:6px pb:11px border-bottom:1px solid var(--outpost-line) c:var(--outpost-muted) fs:13px
 		.context .area c:var(--outpost-text) fw:620
 		.context i fs:11px font-style:normal
@@ -278,7 +278,7 @@ tag outpost-journal-row
 			.copy strong fs:14px
 			.copy small fs:13px
 			.inspect gtc:34px 52px 32px minmax(0,1fr) g:12px px:12px
-			.body py:15px pr:18px
+			.body py:15px padding-inline-end:18px
 			.facts > div gtc:minmax(120px,180px) minmax(0,1fr) g:18px
 		@media(max-width: 520px)
 			.entry gtc:34px 40px 28px minmax(0,1fr) g:9px px:10px
@@ -424,8 +424,8 @@ tag outpost-journal
 		.categories button.active bgc:blue1 c:var(--outpost-brand) fw:680 bxs:0 4px 14px blue6/8
 		.filters d:grid gtc:260px minmax(260px,1fr) g:16px
 		.search pos:relative h:54px d:flex ai:center
-		.search-icon pos:absolute l:16px c:var(--outpost-muted) fs:20px
-		.search input w:100% h:100% p:0 16px 0 46px bd:1px solid var(--outpost-line) rd:10px ol:none bgc:var(--outpost-white) c:var(--outpost-text) fs:15px c@placeholder:gray5
+		.search-icon pos:absolute inset-inline-start:16px c:var(--outpost-muted) fs:20px
+		.search input w:100% h:100% padding-inline:46px 16px bd:1px solid var(--outpost-line) rd:10px ol:none bgc:var(--outpost-white) c:var(--outpost-text) fs:15px c@placeholder:gray5
 		.search input bc@focus:var(--outpost-brand)
 		> .outpost-error mt:16px
 		.group mt:40px

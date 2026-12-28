@@ -14,11 +14,9 @@ revoke a passkey; revocation also ends sessions created with that passkey.
 Proxy users should receive individual connections and subscription links instead
 of panel access.
 
-> **Status:** `0.2.0-beta.12` distinguishes client stream cancellation from upstream
-> connection timeouts, preserves log levels and groups idle-disconnect consequences.
-> It includes beta.11 ANSI/byte-array journal decoding and earlier diagnostic fixes.
-> See [diagnostics](docs/DIAGNOSTICS.md) and [deployment](docs/DEPLOYMENT.md).
-> Updating from beta.8 or earlier can briefly restart Hysteria to enable authenticated speed tests.
+> **Status:** `2.1.2` supports five proxy engines (Hysteria 2, Xray-core, Mihomo,
+> sing-box, and AmneziaWG), shared route subscriptions, built-in network diagnostics,
+> and a scoped MCP server.
 
 ## Supported protocols
 
@@ -34,15 +32,12 @@ Outpost currently supports:
 The VLESS transports share public `TCP/443` through Nginx. Subscription renderers
 produce Mihomo YAML, sing-box JSON, full Xray JSON, and a plain link list.
 New transports use compatible client profiles; native Naive JSON and
-AmneziaWG `.conf` exports are also available. See [protocol expansion](docs/PROTOCOL-EXPANSION.md)
-for client requirements, ports, validation and remaining release/field work.
+AmneziaWG `.conf` exports are also available.
 
 Engine installation and connection methods are managed separately. Add a method
 by selecting an installed engine, a supported protocol and its listener settings;
 subscriptions include only methods supported by the selected client profile.
-The same protocol can use different engines and ports. See
-[connection methods](docs/CONNECTION-METHODS.md) for the capability matrix,
-migration behavior and API/MCP contracts.
+The same protocol can use different engines and ports.
 
 ## Architecture
 
@@ -57,7 +52,7 @@ TCP/443 → Nginx → secret XHTTP path → Xray on localhost
 - The web interface is written in Imba and built with `bimba`.
 - The control plane uses Bun, TypeScript, and SQLite.
 - Privileged operations are handled by a minimal allowlisted Go agent.
-- MCP runs inside Outpost at `/api/v1/mcp`; [connect using HTTPS and a token](docs/MCP.md).
+- MCP runs inside Outpost at `/api/v1/mcp` over HTTPS with scoped API tokens.
 - The Linux `outpostctl` provides server maintenance and recovery commands.
 - Nginx and each installed proxy runtime run as separate systemd services.
 - Mutable settings and revisions live in SQLite, independently of release
@@ -70,12 +65,6 @@ TCP/443 → Nginx → secret XHTTP path → Xray on localhost
   domain rules for clients. Updates are atomic and retain two rollback versions.
 - Release archives are signed with Minisign, and signatures are verified before
   installation or updates.
-
-For more details, see the documentation for
-[architecture](docs/ARCHITECTURE.md),
-[development](docs/DEVELOPMENT.md),
-[deployment](docs/DEPLOYMENT.md), and
-[security](docs/SECURITY.md).
 
 ## Installation and running
 
@@ -105,14 +94,11 @@ The installer is intentionally limited to a clean VPS. If TCP 80, TCP 443, or
 UDP 443 is already occupied, it stops before changing the server. Installing
 beside existing services or selecting alternative public ports is not supported.
 
-To install this beta instead of the latest stable release:
+To install a specific version instead of the latest stable release:
 
 ```bash
-curl -fsSLo /tmp/outpost-install https://raw.githubusercontent.com/Outpost-VPN/outpost/main/source/packages/host/scripts/bootstrap && sudo env OUTPOST_VERSION=0.2.0-beta.12 bash /tmp/outpost-install
+curl -fsSLo /tmp/outpost-install https://raw.githubusercontent.com/Outpost-VPN/outpost/main/source/packages/host/scripts/bootstrap && sudo env OUTPOST_VERSION=2.1.2 bash /tmp/outpost-install
 ```
-
-See the [deployment guide](docs/DEPLOYMENT.md) for developer deployment,
-updates, and recovery procedures.
 
 ### Run locally
 

@@ -350,13 +350,13 @@ tag outpost-avatar-picker
 		.male-filter > strong c:#5B6D89
 		.results-head d:flex ai:center jc:space-between g:14px mt:16px mb:10px px:2px
 		.results-head strong c:var(--outpost-text) fs:12px
-		.results-head span c:var(--outpost-muted) fs:10px ta:right
+		.results-head span c:var(--outpost-muted) fs:10px ta:end
 		.avatar-grid mah:330px d:grid gtc:repeat(10, 64px) gar:64px jc:space-between row-gap:12px column-gap:6px p:4px ofy:auto overscroll-behavior:contain scrollbar-gutter:stable
 		.avatar-grid button pos:relative s:64px p:0 bd:0 rd:full bgc:transparent cur:pointer
 		.avatar-grid img s:64px d:block rd:full object-fit:cover bgc:var(--outpost-soft)
 		.avatar-grid button@hover img bxs:0 0 0 2px #B8D0F9
 		.avatar-grid button.selected img bxs:0 0 0 3px var(--outpost-brand)
-		.avatar-grid button > span pos:absolute r:-2px b:-2px s:20px d:none jai:center bd:2px solid white rd:full bgc:var(--outpost-brand) c:white fs:10px
+		.avatar-grid button > span pos:absolute inset-inline-end:-2px b:-2px s:20px d:none jai:center bd:2px solid white rd:full bgc:var(--outpost-brand) c:white fs:10px
 		.avatar-grid button.selected > span d:grid
 		.empty mih:150px d:grid jai:center ac:center g:6px p:24px rd:12px bgc:var(--outpost-soft) c:var(--outpost-muted) ta:center
 		.empty outpost-icon fs:24px c:#8DA0BC

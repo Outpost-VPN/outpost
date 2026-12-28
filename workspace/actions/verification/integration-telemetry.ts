@@ -22,6 +22,9 @@ const credentials = [1, 2].map((serial) => ({connectionId: `user-${serial}`, ser
 const methods: ConnectionMethod[] = [];
 for (const engine of ["mihomo", "sing-box"] as const) {
   for (const protocol of engineCapabilities[engine]) {
+    // Experimental Sudoku uses a single shared listener key in Mihomo and does
+    // not support per-user traffic attribution.
+    if (protocol === "sudoku") continue;
     methods.push({id: `${engine}-${protocol}`, engine, protocol, name: `${engine} ${protocol}`, enabled: true, updatedAt: 0,
       settings: {...methodSettings(engine, protocol), port: (await freePorts(1))[0]!}});
   }
@@ -44,7 +47,8 @@ try {
     "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", certificate]);
   for (const engine of ["mihomo", "sing-box"] as const) {
     const rendered = renderEngine(engine, defaultEngineTemplates[engine], credentials, methods)
-      .replace(/\/etc\/letsencrypt\/live\/[^/]+\/fullchain.pem/g, certificate).replace(/\/etc\/letsencrypt\/live\/[^/]+\/privkey.pem/g, key);
+      .replace(/\/run\/credentials\/[^/]+\/tls-fullchain\.pem|\/etc\/(?:outpost-tls|letsencrypt\/live\/[^/]+)\/fullchain\.pem/g, certificate)
+      .replace(/\/run\/credentials\/[^/]+\/tls-privkey\.pem|\/etc\/(?:outpost-tls|letsencrypt\/live\/[^/]+)\/privkey\.pem/g, key);
     const profile = engine === "mihomo" ? YAML.parse(rendered) : JSON.parse(rendered);
     if (engine === "mihomo") {
       profile["external-controller"] = `127.0.0.1:${mihomoApiPort}`;

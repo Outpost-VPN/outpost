@@ -35,7 +35,7 @@ export const methodSettingsSchema = z.object({
   fingerprint: z.enum(["chrome", "firefox", "safari", "none"]).optional(),
   obfs: z.enum(obfsModes).optional(),
   masqueradeUrl: z.string().max(240).optional(),
-  hopPorts: z.string().max(20).optional(),
+  hopPorts: z.string().trim().max(20).optional(),
   minHopInterval: z.number().int().min(5).max(300).optional(),
   maxHopInterval: z.number().int().min(5).max(600).optional(),
   awgProfile: z.enum(awgProfiles).optional(),
@@ -143,5 +143,13 @@ export function methodUsage(method: Pick<ConnectionMethod, "protocol">) {
 
 export function compatibleMethods(methods: readonly ConnectionMethod[], profile: ClientProfile, installed: readonly EngineId[], selected?: readonly ProtocolId[]) {
   const supported: readonly string[] = clientProfiles[profile].protocols;
-  return methods.filter((method) => method.enabled && installed.includes(method.engine) && supported.includes(method.protocol) && (!selected || selected.includes(method.protocol)));
+  const singBox = clientProfileFormat(profile) === "sing-box";
+  return methods.filter((method) => {
+    if (!method.enabled || !installed.includes(method.engine) || !supported.includes(method.protocol)) return false;
+    if (selected && !selected.includes(method.protocol)) return false;
+    if (singBox && method.protocol === "anytls" && method.settings.tlsWrapper && method.settings.tlsWrapper !== "none" && method.settings.wrapperDest?.trim()) {
+      return false;
+    }
+    return true;
+  });
 }

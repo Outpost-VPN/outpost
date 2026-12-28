@@ -41,7 +41,7 @@ tag outpost-action-picker
 
 	css self
 		d:block pos:relative miw:0
-		.trigger w:100% mih:34px d:grid gtc:8px minmax(0, 1fr) 13px ai:center g:7px p:0 9px bd:0 rd:8px ta:left fs:12px fw:750 cur:pointer tween:background-color 150ms ease, color 150ms ease
+		.trigger w:100% mih:34px d:grid gtc:8px minmax(0, 1fr) 13px ai:center g:7px p:0 9px bd:0 rd:8px ta:start fs:12px fw:750 cur:pointer tween:background-color 150ms ease, color 150ms ease
 		.glyph d:none
 		.trigger > .label of:hidden text-overflow:ellipsis white-space:nowrap
 		.caret fs:13px tween:transform 150ms ease
@@ -50,8 +50,8 @@ tag outpost-action-picker
 		.trigger.proxy bgc:var(--outpost-auth-start) c:var(--outpost-brand)
 		.trigger.block bgc:red1 c:red6
 		.dot s:7px rd:50% bgc:currentColor
-		.menu pos:absolute t:calc(100% + 7px) r:0 zi:30 w:190px p:6px bd:1px solid var(--outpost-line) rd:11px bgc:white bxs:0 14px 34px black/14 ease:180ms cubic-bezier(.22,1,.36,1) o@off:0 y@off:-6px scale@off:.98 transform-origin:top right
-		.option w:100% mih:42px d:grid gtc:18px minmax(0, 1fr) 18px ai:center g:9px p:0 10px bd:0 rd:8px bgc:white c:var(--outpost-text) ta:left fs:13px fw:650
+		.menu pos:absolute t:calc(100% + 7px) inset-inline-end:0 zi:30 w:190px p:6px bd:1px solid var(--outpost-line) rd:11px bgc:white bxs:0 14px 34px black/14 ease:180ms cubic-bezier(.22,1,.36,1) o@off:0 y@off:-6px scale@off:.98 transform-origin:top var(--inline-end-side)
+		.option w:100% mih:42px d:grid gtc:18px minmax(0, 1fr) 18px ai:center g:9px p:0 10px bd:0 rd:8px bgc:white c:var(--outpost-text) ta:start fs:13px fw:650
 		.option bgc@hover:var(--outpost-soft)
 		.option.active bgc:var(--outpost-soft)
 		.option-label miw:0 white-space:nowrap
@@ -108,14 +108,14 @@ tag outpost-matcher-picker
 
 	css self
 		d:block pos:relative miw:0
-		.trigger w:100% h:42px d:grid gtc:minmax(0, 1fr) 14px ai:center g:8px p:0 12px bd:1px solid var(--outpost-line) rd:9px bgc:white c:var(--outpost-text) ta:left fs:13px fw:700 cur:pointer tween:border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease
+		.trigger w:100% h:42px d:grid gtc:minmax(0, 1fr) 14px ai:center g:8px p:0 12px bd:1px solid var(--outpost-line) rd:9px bgc:white c:var(--outpost-text) ta:start fs:13px fw:700 cur:pointer tween:border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease
 		.trigger bd-c@hover:var(--outpost-brand) bgc@hover:var(--outpost-soft)
 		.trigger > span of:hidden text-overflow:ellipsis white-space:nowrap
 		.trigger > outpost-icon fs:14px c:var(--outpost-muted) tween:transform 150ms ease
 		&.open .trigger bd-c:var(--outpost-brand) bxs:0 0 0 2px var(--outpost-auth-start)
 		&.open .trigger > outpost-icon transform:rotate(180deg)
-		.menu pos:absolute t:calc(100% + 7px) l:0 zi:40 w:230px p:6px bd:1px solid var(--outpost-line) rd:11px bgc:white bxs:0 16px 36px black/15 ease:180ms cubic-bezier(.22,1,.36,1) o@off:0 y@off:-6px scale@off:.98 transform-origin:top left
-		.option w:100% mih:48px d:grid gtc:minmax(0, 1fr) 18px ai:center g:10px p:7px 10px bd:0 rd:8px bgc:white c:var(--outpost-text) ta:left cur:pointer
+		.menu pos:absolute t:calc(100% + 7px) inset-inline-start:0 zi:40 w:230px p:6px bd:1px solid var(--outpost-line) rd:11px bgc:white bxs:0 16px 36px black/15 ease:180ms cubic-bezier(.22,1,.36,1) o@off:0 y@off:-6px scale@off:.98 transform-origin:top var(--inline-start-side)
+		.option w:100% mih:48px d:grid gtc:minmax(0, 1fr) 18px ai:center g:10px p:7px 10px bd:0 rd:8px bgc:white c:var(--outpost-text) ta:start cur:pointer
 		.option bgc@hover:var(--outpost-soft)
 		.option.active bgc:var(--outpost-auth-start)
 		.option strong, .option small d:block
@@ -163,6 +163,7 @@ tag outpost-route-create
 			error = issue.message
 		finally
 			saving = false
+			imba.commit!
 
 	<self ease>
 		<form @submit.prevent=submit>
@@ -173,7 +174,7 @@ tag outpost-route-create
 				<span.mark title=t('Новое правило')>
 			<div.field>
 				<outpost-icon name=routeIcons[matcher]>
-				<input bind=value placeholder=t(selected.placeholder) aria-label=t(selected.label) autofocus>
+				<input dir="ltr" bind=value placeholder=t(selected.placeholder) aria-label=t(selected.label) autofocus>
 			<outpost-matcher-picker value=matcher change=(do(next) matcher = next)>
 			<outpost-action-picker value=action change=(do(next) action = next)>
 			<button.remove type="button" disabled=saving @click=close aria-label=t('Удалить новое правило')>
@@ -194,7 +195,7 @@ tag outpost-route-create
 		padding:10px 14px
 		border-top:1px solid var(--outpost-line)
 		background:var(--outpost-soft)
-		box-shadow:inset 3px 0 0 var(--outpost-brand)
+		box-shadow:inset calc(3px * var(--inline-dir, 1)) 0 0 var(--outpost-brand)
 		ease:240ms cubic-bezier(.22,1,.36,1)
 		o@off:0
 		y@off:-8px
@@ -205,7 +206,7 @@ tag outpost-route-create
 		.remove c:var(--outpost-muted) fs:16px
 		.remove@hover bgc:red1 c:red6
 		.number s:32px pos:relative d:grid ja:center bd:1px solid var(--outpost-brand) rd:8px bgc:var(--outpost-auth-start) c:var(--outpost-brand) fs:13px fw:750
-		.mark pos:absolute t:-4px r:-4px s:10px bd:2px solid white rd:50% bgc:var(--outpost-brand) bxs:0 2px 6px black/18
+		.mark pos:absolute t:-4px inset-inline-end:-4px s:10px bd:2px solid white rd:50% bgc:var(--outpost-brand) bxs:0 2px 6px black/18
 		form d:contents
 		.field d:grid gtc:24px minmax(0, 1fr) ai:center g:9px miw:0
 		.field > outpost-icon c:var(--outpost-navy) fs:21px
@@ -270,12 +271,12 @@ tag outpost-route-system
 		padding:0 14px
 		border-top:1px solid var(--outpost-line)
 		background:var(--outpost-section)
-		box-shadow:inset 3px 0 0 var(--outpost-line)
+		box-shadow:inset calc(3px * var(--inline-dir, 1)) 0 0 var(--outpost-line)
 		&:focus-within z-index:4
 		.pin s:24px d:grid ja:center c:var(--outpost-brand) fs:15px
 		.number s:32px pos:relative d:grid ja:center bd:1px solid var(--outpost-line) rd:8px bgc:white c:var(--outpost-text) fs:13px fw:700
 		&.changed .number bd-c:var(--outpost-brand) bgc:var(--outpost-auth-start) c:var(--outpost-brand)
-		.mark pos:absolute t:-4px r:-4px s:10px bd:2px solid white rd:50% bgc:var(--outpost-brand) bxs:0 2px 6px black/18
+		.mark pos:absolute t:-4px inset-inline-end:-4px s:10px bd:2px solid white rd:50% bgc:var(--outpost-brand) bxs:0 2px 6px black/18
 		.rule miw:0 d:grid gtc:24px minmax(0, 1fr) ai:center g:9px
 		.rule > outpost-icon c:var(--outpost-navy) fs:21px
 		.rule strong, .rule small d:block
@@ -356,11 +357,11 @@ tag outpost-route-row
 		border-top: 1px solid var(--outpost-line)
 		background: #FFFFFF
 		transition: background .16s ease, box-shadow .16s ease, opacity .16s ease
-		&.system background:var(--outpost-section); box-shadow:inset 3px 0 0 var(--outpost-line)
+		&.system background:var(--outpost-section); box-shadow:inset calc(3px * var(--inline-dir, 1)) 0 0 var(--outpost-line)
 		&:hover z-index: 4
 		&:focus-within z-index: 4
 		&.hinting z-index: 20
-		&.dragging z-index:5; background:#F8FBFF; box-shadow:inset 3px 0 0 #0B56D9; opacity:.78
+		&.dragging z-index:5; background:#F8FBFF; box-shadow:inset calc(3px * var(--inline-dir, 1)) 0 0 #0B56D9; opacity:.78
 		&.over box-shadow: inset 0 2px 0 #0B56D9
 		&.busy opacity:.62
 		.remove
@@ -387,7 +388,7 @@ tag outpost-route-row
 			font-size: 13px
 			font-weight: 700
 		&.changed .number border-color:var(--outpost-brand); background:var(--outpost-auth-start); color:var(--outpost-brand)
-		.mark pos:absolute t:-4px r:-4px s:10px bd:2px solid white rd:50% bgc:var(--outpost-brand) bxs:0 2px 6px black/18
+		.mark pos:absolute t:-4px inset-inline-end:-4px s:10px bd:2px solid white rd:50% bgc:var(--outpost-brand) bxs:0 2px 6px black/18
 		.rule
 			min-width: 0
 			display: grid
@@ -414,11 +415,11 @@ tag outpost-route-row
 			color: #0B56D9
 			font-size: 16px
 			outline: none
-			cursor: help
+			cursor: default
 			.hint
 				width: 244px
 				position: absolute
-				left: -46px
+				inset-inline-start: -46px
 				top: 27px
 				z-index: 10
 				display: block

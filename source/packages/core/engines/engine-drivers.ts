@@ -20,11 +20,11 @@ export interface EngineDriver {
 export function renderHysteriaTemplate(template: string): string {
   assertValidTemplate("hysteria", template);
   const rendered = template
-    .replace("{{OUTPOST_TLS_CERT}}", `/etc/letsencrypt/live/${config.domain}/fullchain.pem`)
-    .replace("{{OUTPOST_TLS_KEY}}", `/etc/letsencrypt/live/${config.domain}/privkey.pem`)
-    .replace("{{OUTPOST_AUTH_URL}}", "http://127.0.0.1:8181/internal/hysteria/auth")
-    .replace("{{OUTPOST_STATS_LISTEN}}", engineApi.hysteria)
-    .replace("{{OUTPOST_STATS_SECRET}}", config.hysteriaStatsSecret);
+    .replace("{{OUTPOST_TLS_CERT}}", () => "/run/credentials/hysteria-server.service/tls-fullchain.pem")
+    .replace("{{OUTPOST_TLS_KEY}}", () => "/run/credentials/hysteria-server.service/tls-privkey.pem")
+    .replace("{{OUTPOST_AUTH_URL}}", () => "http://127.0.0.1:8181/internal/hysteria/auth")
+    .replace("{{OUTPOST_STATS_LISTEN}}", () => engineApi.hysteria)
+    .replace("{{OUTPOST_STATS_SECRET}}", () => config.hysteriaStatsSecret);
   YAML.parse(rendered);
   return rendered;
 }
@@ -37,12 +37,12 @@ export function renderXrayTemplate(template: string, credentials: ConnectionCred
     flow: "",
   })));
   const rendered = template
-    .replace('"{{OUTPOST_STATS}}"', JSON.stringify({}))
-    .replace('"{{OUTPOST_API}}"', JSON.stringify({ tag: "api", listen: engineApi.xray, services: ["HandlerService", "StatsService", "LoggerService"] }))
-    .replace('"{{OUTPOST_XHTTP_USERS}}"', users)
-    .replace('"{{OUTPOST_GRPC_USERS}}"', users)
-    .replace("{{OUTPOST_XHTTP_PATH}}", config.xhttpPath)
-    .replace("{{OUTPOST_GRPC_SERVICE}}", config.grpcService);
+    .replace('"{{OUTPOST_STATS}}"', () => JSON.stringify({}))
+    .replace('"{{OUTPOST_API}}"', () => JSON.stringify({ tag: "api", listen: engineApi.xray, services: ["HandlerService", "StatsService", "LoggerService"] }))
+    .replace('"{{OUTPOST_XHTTP_USERS}}"', () => users)
+    .replace('"{{OUTPOST_GRPC_USERS}}"', () => users)
+    .replace("{{OUTPOST_XHTTP_PATH}}", () => config.xhttpPath)
+    .replace("{{OUTPOST_GRPC_SERVICE}}", () => config.grpcService);
   JSON.parse(rendered);
   return rendered;
 }
@@ -57,10 +57,27 @@ export const hysteriaDriver: EngineDriver = {
     "{{OUTPOST_TLS_KEY}}",
   ],
   validateParsed(parsed) {
+    const errors: string[] = [];
+    if (nestedValue(parsed, "tls", "cert") !== "__OUTPOST_TLS_CERT__" || nestedValue(parsed, "tls", "key") !== "__OUTPOST_TLS_KEY__") {
+      errors.push("Системные пути TLS-сертификата нельзя изменить");
+    }
+    if (nestedValue(parsed, "auth", "type") !== "http" || nestedValue(parsed, "auth", "http", "url") !== "__OUTPOST_AUTH_URL__") {
+      errors.push("Системный блок HTTP-аутентификации нельзя изменить");
+    }
+    if (nestedValue(parsed, "trafficStats", "listen") !== "__OUTPOST_STATS_LISTEN__" || nestedValue(parsed, "trafficStats", "secret") !== "__OUTPOST_STATS_SECRET__") {
+      errors.push("Системный блок локальной статистики нельзя изменить");
+    }
+    if (nestedValue(parsed, "masquerade", "type") === "file") {
+      errors.push("Файловый masquerade запрещён по соображениям безопасности");
+    }
     const rules = nestedArray(parsed, "acl", "inline");
-    return rules.includes("reject(all, udp/443)")
-      ? []
-      : ["Системное правило reject(all, udp/443) нельзя удалить"];
+    const rejectIndex = rules.indexOf("reject(all, udp/443)");
+    if (rejectIndex < 0) {
+      errors.push("Системное правило reject(all, udp/443) нельзя удалить");
+    } else if (rules.slice(0, rejectIndex).some((rule) => typeof rule === "string" && /^(?:direct|proxy)\(\s*all\s*\)/i.test(rule.trim()))) {
+      errors.push("Системное правило reject(all, udp/443) должно идти до общего правила");
+    }
+    return errors;
   },
   render(template, _credentials, methods) {
     const selected = methods.filter((method) => method.engine === "hysteria" && method.enabled);
@@ -102,6 +119,31 @@ export const xrayDriver: EngineDriver = {
   ],
   validateParsed(parsed) {
     const errors: string[] = [];
+    const value = parsed as Record<string, unknown>;
+    if (value.api !== "{{OUTPOST_API}}" || value.stats !== "{{OUTPOST_STATS}}") {
+      errors.push("Системные блоки api и stats нельзя изменить");
+    }
+    const inbounds = nestedArray(parsed, "inbounds");
+    const xhttp = inbounds.find((item) => matches(item, { tag: "vless-xhttp" }));
+    const grpc = inbounds.find((item) => matches(item, { tag: "vless-grpc" }));
+    if (
+      !xhttp ||
+      nestedValue(xhttp, "listen") !== "127.0.0.1" ||
+      nestedValue(xhttp, "port") !== 10000 ||
+      nestedValue(xhttp, "settings", "clients") !== "{{OUTPOST_XHTTP_USERS}}" ||
+      nestedValue(xhttp, "streamSettings", "xhttpSettings", "path") !== "{{OUTPOST_XHTTP_PATH}}"
+    ) {
+      errors.push("Системный inbound vless-xhttp нельзя изменить");
+    }
+    if (
+      !grpc ||
+      nestedValue(grpc, "listen") !== "127.0.0.1" ||
+      nestedValue(grpc, "port") !== 10001 ||
+      nestedValue(grpc, "settings", "clients") !== "{{OUTPOST_GRPC_USERS}}" ||
+      nestedValue(grpc, "streamSettings", "grpcSettings", "serviceName") !== "{{OUTPOST_GRPC_SERVICE}}"
+    ) {
+      errors.push("Системный inbound vless-grpc нельзя изменить");
+    }
     const outbounds = nestedArray(parsed, "outbounds");
     const rules = nestedArray(parsed, "routing", "rules");
     if (!outbounds.some((item) => matches(item, { protocol: "blackhole", tag: "block" }))) {
@@ -158,14 +200,29 @@ export const mihomoDriver: EngineDriver = {
   validateParsed(parsed) {
     const errors: string[] = [];
     const rules = nestedArray(parsed, "rules");
-    if (!rules.includes("AND,((NETWORK,UDP),(DST-PORT,443)),REJECT")) {
+    const udpIndex = rules.indexOf("AND,((NETWORK,UDP),(DST-PORT,443)),REJECT");
+    const matchIndex = rules.findIndex((rule) => typeof rule === "string" && rule.startsWith("MATCH,"));
+    if (udpIndex < 0) {
       errors.push("Системное правило блокировки UDP/443 нельзя удалить");
+    } else if (matchIndex >= 0 && matchIndex < udpIndex) {
+      errors.push("Системное правило блокировки UDP/443 должно идти до MATCH");
     }
     const value = parsed as Record<string, unknown>;
-    if (value.listeners !== "__OUTPOST_LISTENERS__" || value["external-controller"] !== engineApi.mihomo) {
+    if (value.listeners !== "__OUTPOST_LISTENERS__" || value["external-controller"] !== engineApi.mihomo || value.secret !== "__OUTPOST_CONTROLLER_SECRET__") {
       errors.push("Системные listeners и локальный API нельзя изменить");
     }
-    if (value.mode !== "rule" || value["mixed-port"] || value.port || value["socks-port"] || value.tun) {
+    if (
+      value.mode !== "rule" ||
+      value["mixed-port"] ||
+      value.port ||
+      value["socks-port"] ||
+      value["redir-port"] ||
+      value["tproxy-port"] ||
+      value["external-controller-tls"] ||
+      value["external-controller-unix"] ||
+      value["external-ui"] ||
+      value.tun
+    ) {
       errors.push("Дополнительные входящие интерфейсы запрещены");
     }
     return errors;
@@ -191,7 +248,11 @@ export const singBoxDriver: EngineDriver = {
     if (value.services !== "{{OUTPOST_API}}") {
       errors.push("Системный блок локального API нельзя изменить");
     }
-    if (!nestedArray(parsed, "route", "rules").some((item) => matches(item, { network: "udp", port: 443, action: "reject" }))) {
+    if (nestedValue(parsed, "experimental", "clash_api") || Array.isArray(value.endpoints)) {
+      errors.push("Дополнительные входящие интерфейсы запрещены");
+    }
+    const routeRules = nestedArray(parsed, "route", "rules");
+    if (!routeRules.some((item) => matches(item, { network: "udp", port: 443, action: "reject" }))) {
       errors.push("Системное правило блокировки UDP/443 нельзя удалить");
     }
     return errors;
@@ -254,12 +315,17 @@ function countOccurrences(text: string, needle: string) {
   return text.split(needle).length - 1;
 }
 
-function nestedArray(value: unknown, ...path: string[]): unknown[] {
+function nestedValue(value: unknown, ...path: string[]): unknown {
   let current = value;
   for (const key of path) {
-    if (!current || typeof current !== "object" || Array.isArray(current)) return [];
+    if (!current || typeof current !== "object" || Array.isArray(current)) return undefined;
     current = (current as Record<string, unknown>)[key];
   }
+  return current;
+}
+
+function nestedArray(value: unknown, ...path: string[]): unknown[] {
+  const current = nestedValue(value, ...path);
   return Array.isArray(current) ? current : [];
 }
 

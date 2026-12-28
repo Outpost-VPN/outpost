@@ -167,7 +167,7 @@ journalctl --unit=hysteria-server --since=-5min --output=json --output-fields=ME
   | jq -se 'any(.[]; (.MESSAGE | type) == "array")' >/dev/null
 fixture diagnostics
 ip address del 11.0.0.1/32 dev lo
-rm /etc/systemd/system/hysteria-server.service.d/release-smoke-journal.conf /etc/outpost/release-smoke-journal
+rm /etc/systemd/system/hysteria-server.service.d/release-smoke-journal.conf /etc/systemd/system/hysteria-server.service.d/release-smoke-journal.sh
 systemctl daemon-reload
 
 # A full source has optional engines and methods; the destination has neither

@@ -47,11 +47,13 @@ export class TrafficService {
         try {
           const snapshot = await collector.collect();
           const active = new Set<string>();
-          for (const point of snapshot.traffic) {
-            const delta = this.recordCumulative(collector.id, point, reference);
-            if (delta.upload > 0 || delta.download > 0) changed = true;
-            if (delta.activity) active.add(point.connectionId);
-          }
+          this.db.raw.transaction(() => {
+            for (const point of snapshot.traffic) {
+              const delta = this.recordCumulativeRow(collector.id, point, reference);
+              if (delta.upload > 0 || delta.download > 0) changed = true;
+              if (delta.activity) active.add(point.connectionId);
+            }
+          })();
           if (this.updatePresence(collector.id, snapshot.online, active, reference)) changed = true;
           if (this.telemetrySuccess(collector.id, reference)) changed = true;
         } catch (error) {
@@ -69,6 +71,10 @@ export class TrafficService {
   }
 
   recordCumulative(engine: string, point: TrafficPoint, observedAt = new Date()) {
+    return this.db.raw.transaction(() => this.recordCumulativeRow(engine, point, observedAt))();
+  }
+
+  private recordCumulativeRow(engine: string, point: TrafficPoint, observedAt: Date) {
     if (![point.upload, point.download].every((value) => Number.isSafeInteger(value) && value >= 0)) throw new Error("Invalid traffic counters");
     const connection = this.db.raw.query<{ id: string }, string>("SELECT id FROM connections WHERE id = ?").get(point.connectionId);
     if (!connection) return { upload: 0, download: 0, activity: false, reset: false };
@@ -79,29 +85,35 @@ export class TrafficService {
     const upload = cursor && point.upload >= cursor.upload ? point.upload - cursor.upload : point.upload;
     const download = cursor && point.download >= cursor.download ? point.download - cursor.download : point.download;
     const bucketAt = floorDate(observedAt, 5).toISOString();
-    this.db.raw.transaction(() => {
+    this.db.raw.query(`
+      INSERT INTO traffic_cursors (connection_id, engine, counter_id, upload, download, observed_at) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(connection_id, engine, counter_id) DO UPDATE SET
+        upload = excluded.upload, download = excluded.download, observed_at = excluded.observed_at
+    `).run(point.connectionId, engine, point.counterId ?? "", point.upload, point.download, observedAt.toISOString());
+    if (upload || download) {
       this.db.raw.query(`
-        INSERT INTO traffic_cursors (connection_id, engine, counter_id, upload, download, observed_at) VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(connection_id, engine, counter_id) DO UPDATE SET
-          upload = excluded.upload, download = excluded.download, observed_at = excluded.observed_at
-      `).run(point.connectionId, engine, point.counterId ?? "", point.upload, point.download, observedAt.toISOString());
-      if (upload || download) {
-        this.db.raw.query(`
-          INSERT INTO traffic_samples (bucket, bucket_at, connection_id, engine, upload, download)
-          VALUES ('5m', ?, ?, ?, ?, ?)
-          ON CONFLICT(bucket, bucket_at, connection_id, engine) DO UPDATE SET
-            upload = upload + excluded.upload, download = download + excluded.download
-        `).run(bucketAt, point.connectionId, engine, upload, download);
-      }
-    })();
+        INSERT INTO traffic_samples (bucket, bucket_at, connection_id, engine, upload, download)
+        VALUES ('5m', ?, ?, ?, ?, ?)
+        ON CONFLICT(bucket, bucket_at, connection_id, engine) DO UPDATE SET
+          upload = upload + excluded.upload, download = download + excluded.download
+      `).run(bucketAt, point.connectionId, engine, upload, download);
+    }
     return { upload, download, activity: Boolean(cursor && !reset && (upload > 0 || download > 0)), reset };
   }
 
   overview(period: TrafficPeriod = "30d", timeZone = "UTC", options: {
     connectionId?: string; from?: string; to?: string; includeSeries?: boolean; resolution?: "auto" | "5m" | "1h" | "1d"; maxPoints?: number;
   } = {}) {
-    const reference = new Date(), since = options.from ?? periodStart(period, timeZone, reference), until = options.to ?? reference.toISOString();
-    if ((since && !Number.isFinite(Date.parse(since))) || !Number.isFinite(Date.parse(until)) || (since && Date.parse(since) > Date.parse(until))) throw new ServiceError(400, "Invalid traffic time range", undefined, "traffic.invalid_range");
+    const reference = new Date();
+    const rawSince = options.from ?? periodStart(period, timeZone, reference);
+    const rawUntil = options.to ?? reference.toISOString();
+    const sinceMs = rawSince ? Date.parse(rawSince) : null;
+    const untilMs = Date.parse(rawUntil);
+    if ((sinceMs !== null && !Number.isFinite(sinceMs)) || !Number.isFinite(untilMs) || (sinceMs !== null && sinceMs > untilMs)) {
+      throw new ServiceError(400, "Invalid traffic time range", undefined, "traffic.invalid_range");
+    }
+    const since = sinceMs !== null ? new Date(sinceMs).toISOString() : null;
+    const until = new Date(untilMs).toISOString();
     const clauses = ["bucket_at <= ?"], params: Array<string | number> = [until];
     if (since) {clauses.push("bucket_at >= ?"); params.push(since);}
     if (options.connectionId) {clauses.push("connection_id = ?"); params.push(options.connectionId);}
@@ -225,7 +237,8 @@ export class TrafficService {
     for (const connection of this.activeConnections()) {
       const previous = this.presence(connection.id, engine);
       if (previous?.status !== "unknown") changed = true;
-      this.savePresence(connection.id, engine, "unknown", engine === "hysteria" ? "connections" : "traffic", timestamp, {
+      const signal = previous?.signal ?? (engine === "hysteria" ? "connections" : "traffic");
+      this.savePresence(connection.id, engine, "unknown", signal, timestamp, {
         connections: previous?.connections ?? null,
         misses: previous?.misses ?? 0,
         lastActiveAt: previous?.last_active_at ?? null,
@@ -411,7 +424,11 @@ type MonitorRow = {
 };
 
 function safeCollectorError(error: unknown) {
-  return (error instanceof Error ? error.message : String(error)).slice(0, 500);
+  const message = error instanceof Error ? error.message : String(error);
+  return message
+    .replace(/https?:\/\/\S+/gi, "[url]")
+    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+    .slice(0, 500);
 }
 
 export function periodStart(period: TrafficPeriod, timeZone = "UTC", reference = new Date()) {

@@ -1,4 +1,4 @@
-import {t} from '../../locales/i18n.imba'
+import {t, intl} from '../../locales/i18n.imba'
 import {fmt} from '../../context.imba'
 
 tag outpost-connections
@@ -7,6 +7,7 @@ tag outpost-connections
 	popup = null
 	above = false
 	busy = null
+	error = null
 
 	def use connection
 		store.selected = connection
@@ -29,8 +30,11 @@ tag outpost-connections
 	def pause connection
 		close!
 		busy = connection.id
+		error = null
 		try
 			await store.mutate('POST', "/api/v1/connections/{connection.id}/suspend", {})
+		catch issue
+			error = issue.message
 		finally
 			busy = null
 			imba.commit!
@@ -38,8 +42,11 @@ tag outpost-connections
 	def resume connection
 		close!
 		busy = connection.id
+		error = null
 		try
 			await store.mutate('POST', "/api/v1/connections/{connection.id}/resume", {})
+		catch issue
+			error = issue.message
 		finally
 			busy = null
 			imba.commit!
@@ -75,10 +82,9 @@ tag outpost-connections
 		store.data.connections.filter(do(connection) fmt.connectionOnline(connection)).length
 
 	def connectionword count
-		const mod10 = count % 10
-		const mod100 = count % 100
-		return t('подключение') if mod10 == 1 and mod100 != 11
-		return t('подключения') if mod10 >= 2 and mod10 <= 4 and (mod100 < 12 or mod100 > 14)
+		const category = new Intl.PluralRules(intl!).select(Number(count))
+		return t('подключение') if category == 'one'
+		return t('подключения') if category == 'few'
 		t('подключений')
 
 	def traffic connection
@@ -130,6 +136,8 @@ tag outpost-connections
 				<outpost-icon name="chart-line-up">
 				<span> "{fmt.bytes(store.data.traffic.totals.upload + store.data.traffic.totals.download)} {fmt.period(store.trafficPeriod).short}"
 		<outpost-telemetry-note store=store>
+		if error
+			<div.outpost-error role="alert" [mt:16px]> error
 		if !store.data.connections.length
 			<div.empty> t('connections.empty')
 		else
@@ -202,7 +210,7 @@ tag outpost-connections
 		.table-head, .connection-row d:grid gtc:28px minmax(220px,1.15fr) minmax(130px,.7fr) minmax(145px,.62fr) minmax(140px,.58fr) ai:center g:14px
 		.table-head px:20px pb:13px c:var(--outpost-muted) fs:12px
 		.table-head span@first-child gc:1 / 3
-		.table-head span@last-child ta:right
+		.table-head span@last-child ta:end
 		.connection pos:relative mb:12px bd:1px solid var(--outpost-line) rd:13px bgc:var(--outpost-white) tween:border-color .16s ease, background .16s ease
 		.connection@hover bc:blue3
 		.connection-row miw:0 mih:86px px:20px rd:12px bgc:transparent cursor:pointer tween:background .16s ease
@@ -213,7 +221,7 @@ tag outpost-connections
 		.connection-row@hover .expand bc:#B8D0F9 bgc:#F3F7FE c:var(--outpost-brand)
 		.identity d:flex ai:center g:16px miw:0
 		.identity > div miw:0
-		.name-button d:inline p:0 bd:0 ol:none bgc:transparent c:var(--outpost-text) fs:16px fw:750 ta:left
+		.name-button d:inline p:0 bd:0 ol:none bgc:transparent c:var(--outpost-text) fs:16px fw:750 ta:start
 		.name-button c@hover:var(--outpost-brand)
 		.name-button@focus-visible ol:2px solid color-mix(in srgb,var(--outpost-brand) 45%,transparent) olo:3px rd:4px
 		.connection-state d:flex ai:center g:7px mt:6px c:var(--outpost-muted) fs:11px ws:nowrap
@@ -240,14 +248,14 @@ tag outpost-connections
 		.menu-trigger s:38px d:grid jai:center p:0 bd:1px solid var(--outpost-line) rd:9px bgc:var(--outpost-white) c:var(--outpost-muted) cur:pointer
 		.menu-trigger bgc@hover:var(--outpost-soft) c@hover:var(--outpost-brand)
 		.connection-menu.open .menu-trigger bc:color-mix(in srgb,var(--outpost-brand) 30%,var(--outpost-line)) c:var(--outpost-brand)
-		.connection-menu menu pos:absolute t:calc(100% + 7px) r:0 zi:20 miw:190px d:grid g:3px m:0 p:6px bd:1px solid var(--outpost-line) rd:10px bgc:var(--outpost-white) bxs:0 14px 36px black/12 of:hidden list-style:none
+		.connection-menu menu pos:absolute t:calc(100% + 7px) inset-inline-end:0 zi:20 miw:190px d:grid g:3px m:0 p:6px bd:1px solid var(--outpost-line) rd:10px bgc:var(--outpost-white) bxs:0 14px 36px black/12 of:hidden list-style:none
 		.connection-menu.above menu t:auto b:calc(100% + 7px)
-		.connection-menu menu button w:100% d:grid gtc:18px 1fr ai:center g:9px p:9px 10px bd:0 rd:7px bgc:transparent c:var(--outpost-text) fs:12px fw:650 ta:left ws:nowrap
+		.connection-menu menu button w:100% d:grid gtc:18px 1fr ai:center g:9px p:9px 10px bd:0 rd:7px bgc:transparent c:var(--outpost-text) fs:12px fw:650 ta:start ws:nowrap
 		.connection-menu menu button bgc@hover:var(--outpost-soft) c@hover:var(--outpost-brand)
 		.connection-menu menu button@disabled o:.5 pe:none
 		.connection-menu menu button.danger c:var(--outpost-danger)
 		.connection-menu outpost-icon fs:16px
-		.connection-details min-height:168px p:14px 22px 16px 52px bdt:1px solid var(--outpost-line) bgc:color-mix(in srgb,var(--outpost-soft) 44%,white) ease:180ms cubic-bezier(.22,1,.36,1) o@off:0 y@off:-4px
+		.connection-details min-height:168px padding-block:14px 16px padding-inline:52px 22px bdt:1px solid var(--outpost-line) bgc:color-mix(in srgb,var(--outpost-soft) 44%,white) ease:180ms cubic-bezier(.22,1,.36,1) o@off:0 y@off:-4px
 		.detail-chart d:grid g:10px c:var(--outpost-brand)
 		.detail-chart > outpost-line-chart h:112px
 		.chart-legend d:flex ai:center jc:flex-end g:24px c:var(--outpost-muted) fs:10px
@@ -268,7 +276,7 @@ tag outpost-connections
 			.trend d:none
 			.traffic gc:2
 			.row-actions gc:3 gr:1 / 3
-			.connection-details px:20px
+			.connection-details padding-inline:20px
 		@media(max-width: 540px)
 			.page-top fld:row g:10px
 			.page-top > div miw:0

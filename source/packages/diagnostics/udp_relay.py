@@ -19,9 +19,10 @@ class BoundDatagramRelay:
 
     def __enter__(self):
         self.local = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        family = socket.AF_INET6 if ":" in self.address else socket.AF_INET
-        self.remote = socket.socket(family, socket.SOCK_DGRAM)
+        self.remote = None
         try:
+            family = socket.AF_INET6 if ":" in self.address else socket.AF_INET
+            self.remote = socket.socket(family, socket.SOCK_DGRAM)
             self.local.bind(("127.0.0.1", 0))
             self.local_port = self.local.getsockname()[1]
             interface = self.interface if isinstance(self.interface, int) else socket.if_nametoindex(self.interface)
@@ -37,7 +38,8 @@ class BoundDatagramRelay:
             self.stats["local_address"], self.stats["source_port"] = self.remote.getsockname()[:2]
         except BaseException:
             self.local.close()
-            self.remote.close()
+            if self.remote is not None:
+                self.remote.close()
             raise
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
@@ -45,8 +47,8 @@ class BoundDatagramRelay:
 
     def run(self):
         peer = None
-        try:
-            while not self.stop.is_set():
+        while not self.stop.is_set():
+            try:
                 ready, _, _ = select.select([self.local, self.remote], [], [], .1)
                 for source in ready:
                     data, sender = source.recvfrom(65535)
@@ -62,8 +64,12 @@ class BoundDatagramRelay:
                         self.stats["server_packets"] += 1
                         self.stats["server_bytes"] += len(data)
                         self.local.sendto(data, peer)
-        except OSError as error:
-            self.stats["relay_error"] = str(error)
+            except OSError as error:
+                if self.stop.is_set():
+                    break
+                self.stats["relay_error"] = str(error)
+                self.stats["relay_errors"] = self.stats.get("relay_errors", 0) + 1
+                self.stop.wait(0.05)
 
     def __exit__(self, *unused):
         self.stop.set()

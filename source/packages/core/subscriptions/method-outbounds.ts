@@ -21,7 +21,7 @@ function tag(method: ConnectionMethod) {
 }
 
 export function methodLink(method: ConnectionMethod, context: ClientEndpoint) {
-  const host = context.server;
+  const host = context.server.includes(":") && !context.server.startsWith("[") ? `[${context.server}]` : context.server;
   const { protocol, settings } = method;
   const legacy = method.id === `${method.engine}-${protocol}`;
   const suffix = protocol === "hysteria2" ? "Hysteria" : protocol === "xhttp" ? "XHTTP" : "gRPC";
@@ -35,7 +35,8 @@ export function methodLink(method: ConnectionMethod, context: ClientEndpoint) {
     if (settings.hopPorts) query.set("mport", settings.hopPorts);
     return `hysteria2://${encodeURIComponent(context.credentials.hysteria.password)}@${host}:${settings.port}/?${query.toString()}#${label}`;
   }
-  return `vless://${context.credentials.xray.id}@${host}:${settings.port}?encryption=none&security=tls&sni=${context.serverName}&fp=${settings.fingerprint ?? "chrome"}&type=${protocol}&${protocol === "xhttp" ? `path=${encodeURIComponent(settings.path!)}&mode=packet-up` : `serviceName=${encodeURIComponent(settings.path!)}&mode=gun`}#${label}`;
+  const fp = settings.fingerprint === "none" ? "" : `&fp=${settings.fingerprint ?? "chrome"}`;
+  return `vless://${context.credentials.xray.id}@${host}:${settings.port}?encryption=none&security=tls&sni=${context.serverName}${fp}&type=${protocol}&${protocol === "xhttp" ? `path=${encodeURIComponent(settings.path!)}&mode=packet-up` : `serviceName=${encodeURIComponent(settings.path!)}&mode=gun`}#${label}`;
 }
 
 export function mihomoOutbound(method: ConnectionMethod, context: ClientEndpoint): Record<string, unknown> {
@@ -54,11 +55,15 @@ export function mihomoOutbound(method: ConnectionMethod, context: ClientEndpoint
           }
         : {}),
       ...(settings.hopPorts
-        ? { ports: settings.hopPorts, "hop-interval": settings.minHopInterval ?? 30 }
+        ? {
+            ports: settings.hopPorts.trim(),
+            "hop-interval": settings.minHopInterval ?? (settings.maxHopInterval !== undefined ? Math.min(30, settings.maxHopInterval) : 30),
+          }
         : {}) };
   }
+  const clientFingerprint = settings.fingerprint === "none" ? {} : { "client-fingerprint": settings.fingerprint ?? "chrome" };
   if (protocol === "xhttp" || protocol === "grpc") return { name: method.name, type: "vless", server: host, port: settings.port,
-    uuid: credential.xray.id, udp: true, tls: true, servername: context.serverName, "client-fingerprint": settings.fingerprint ?? "chrome", network: protocol,
+    uuid: credential.xray.id, udp: true, tls: true, servername: context.serverName, ...clientFingerprint, network: protocol,
     ...(protocol === "xhttp" ? { "xhttp-opts": { path: settings.path, mode: "packet-up" } } : { "grpc-opts": { "grpc-service-name": settings.path } }) };
   if (protocol === "amneziawg") return { ...amneziaProxy(credential, context.connection.serial, host, undefined, settings.awgProfile ?? "legacy"), name: method.name, port: settings.port };
   if (protocol === "sudoku") {
@@ -76,7 +81,7 @@ export function mihomoOutbound(method: ConnectionMethod, context: ClientEndpoint
       httpmask: {
         disable: false,
         mode,
-        ...(mode !== "legacy" ? { tls: true, host: context.serverName, "path-root": sudokuPathRoot(method.id) } : {}),
+        ...(mode !== "legacy" ? { tls: false, host: context.serverName, "path-root": sudokuPathRoot(method.id) } : {}),
       },
     };
   }
@@ -104,12 +109,12 @@ export function mihomoOutbound(method: ConnectionMethod, context: ClientEndpoint
         : { "jls-opts": { username: auth.username, password: auth.password } };
     return { name: method.name, type: "anytls", server: host, port: settings.port,
       password: user.password, sni: dest, "skip-cert-verify": true,
-      "client-fingerprint": settings.fingerprint ?? "chrome", udp: true, ...wrapperOpts };
+      ...clientFingerprint, udp: true, ...wrapperOpts };
   }
   const quic = protocol === "trusttunnel" && Boolean(settings.quic);
   return { name: method.name, type: protocol, server: host, port: settings.port,
     ...(protocol === "anytls" ? { password: user.password } : user), sni: context.serverName, "skip-cert-verify": false,
-    "client-fingerprint": settings.fingerprint ?? "chrome", udp: true,
+    ...clientFingerprint, udp: true,
     ...(protocol === "trusttunnel" ? { quic, ...(quic && settings.congestionController ? { "congestion-controller": settings.congestionController } : {}) } : {}) };
 }
 
@@ -122,13 +127,13 @@ export function singBoxOutbound(method: ConnectionMethod, context: ClientEndpoin
   if (protocol === "hysteria2") {
     const obfs = settings.obfs;
     const { server_port: _port, ...withoutPort } = base;
-    const minInterval = settings.minHopInterval ?? 30;
     const maxInterval = settings.maxHopInterval;
+    const minInterval = settings.minHopInterval ?? (maxInterval !== undefined ? Math.min(30, maxInterval) : 30);
     return {
       ...(settings.hopPorts
         ? {
             ...withoutPort,
-            server_ports: [settings.hopPorts],
+            server_ports: [settings.hopPorts.trim().replace("-", ":")],
             hop_interval: `${minInterval}s`,
             ...(maxInterval && maxInterval > minInterval ? { hop_interval_max: `${maxInterval}s` } : {}),
           }

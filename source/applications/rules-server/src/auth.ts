@@ -48,10 +48,14 @@ export function tokensEqual(a: string, b: string) {
 }
 
 export class RulesAuth {
+  private readonly basePath: string;
+
   constructor(
     private db: RulesDatabase,
-    private opts: { rpName: string; rpID: string; origin: string },
-  ) {}
+    private opts: { rpName: string; rpID: string; origin: string; basePath?: string },
+  ) {
+    this.basePath = (opts.basePath ?? "").replace(/\/+$/, "");
+  }
 
   owner() {
     return this.db.raw.query<{ id: string; created_at: string }, []>("SELECT id, created_at FROM owners LIMIT 1").get() ?? null;
@@ -65,7 +69,7 @@ export class RulesAuth {
     if (this.owner()) throw new RulesError(409, "Владелец уже создан");
     const token = newToken();
     this.db.setSetting("bootstrap_claim", { hash: hashToken(token), expiresAt: addHours(24) });
-    return { token, url: `${this.opts.origin}/?claim=${encodeURIComponent(token)}` };
+    return { token, url: `${this.opts.origin}${this.basePath}/?claim=${encodeURIComponent(token)}` };
   }
 
   authenticate(sessionCookie?: string, authHeader?: string): Principal | null {
@@ -96,12 +100,16 @@ export class RulesAuth {
     let ownerId = owner?.id ?? crypto.randomUUID();
     let authority: "claim" | "invite" | "session";
     let invitationId: string | undefined;
+    let claimHash: string | undefined;
+    let sessionId: string | undefined;
 
     if (!owner) {
       this.verifyClaim(input.claimToken);
       authority = "claim";
+      claimHash = hashToken(input.claimToken!);
     } else if (principal?.kind === "session") {
       authority = "session";
+      sessionId = principal.id;
     } else if (input.inviteToken) {
       const invite = this.verifyInvite(input.inviteToken);
       authority = "invite";
@@ -121,25 +129,36 @@ export class RulesAuth {
         id: row.id,
         transports: JSON.parse(row.transports_json) as AuthenticatorTransportFuture[],
       })),
-      authenticatorSelection: { residentKey: "preferred", userVerification: "preferred" },
+      authenticatorSelection: { residentKey: "required", userVerification: "required" },
     });
 
-    const id = crypto.randomUUID();
-    this.db.raw.query(
-      "INSERT INTO challenges (id, kind, challenge, context_json, expires_at) VALUES (?, 'register', ?, ?, ?)",
-    ).run(id, options.challenge, JSON.stringify({ ownerId, authority, invitationId, label: (input.label || "Passkey").slice(0, 60) }), addHours(0.25));
+    const id = this.storeChallenge("register", options.challenge, {
+      ownerId,
+      authority,
+      invitationId,
+      claimHash,
+      sessionId,
+      label: (input.label || "Passkey").slice(0, 60),
+    });
     return { challengeId: id, options };
   }
 
   async verifyRegistration(challengeId: string, response: RegistrationResponseJSON, userAgent?: string) {
-    const row = this.takeChallenge(challengeId, "register");
-    const ctx = JSON.parse(row.context_json) as { ownerId: string; authority: "claim" | "invite" | "session"; invitationId?: string; label: string };
+    const row = this.readChallenge(challengeId, "register");
+    const ctx = JSON.parse(row.context_json) as {
+      ownerId: string;
+      authority: "claim" | "invite" | "session";
+      invitationId?: string;
+      claimHash?: string;
+      sessionId?: string;
+      label: string;
+    };
     const verified = await verifyRegistrationResponse({
       response,
       expectedChallenge: row.challenge,
       expectedOrigin: this.opts.origin,
       expectedRPID: this.opts.rpID,
-      requireUserVerification: false,
+      requireUserVerification: true,
     });
     if (!verified.verified || !verified.registrationInfo) {
       throw new RulesError(400, "Passkey не подтверждён");
@@ -148,14 +167,29 @@ export class RulesAuth {
     const ts = nowIso();
     const sessionToken = newToken();
     this.db.raw.transaction(() => {
+      this.consumeChallenge(challengeId, "register");
       if (ctx.authority === "claim") {
         if (this.owner()) throw new RulesError(409, "Владелец уже создан");
+        const storedClaim = this.db.setting<{ hash: string; expiresAt: string } | null>("bootstrap_claim", null);
+        if (!ctx.claimHash || !storedClaim || Date.parse(storedClaim.expiresAt) <= Date.now() || storedClaim.hash !== ctx.claimHash) {
+          throw new RulesError(401, "Ссылка первичной настройки недействительна или истекла");
+        }
         this.db.raw.query("INSERT INTO owners (id, created_at, updated_at) VALUES (?, ?, ?)").run(ctx.ownerId, ts, ts);
         this.db.setSetting("bootstrap_claim", null);
       }
+      if (ctx.authority === "session") {
+        if (ctx.sessionId !== "demo") {
+          const activeSession = ctx.sessionId
+            ? this.db.raw.query<{ id: string }, [string, string, string]>(
+              "SELECT id FROM sessions WHERE id = ? AND owner_id = ? AND expires_at > ?",
+            ).get(ctx.sessionId, ctx.ownerId, ts)
+            : null;
+          if (!activeSession) throw new RulesError(401, "Сессия владельца завершена");
+        }
+      }
       if (ctx.authority === "invite" && ctx.invitationId) {
-        const res = this.db.raw.query("UPDATE invitations SET used_at = ? WHERE id = ? AND used_at IS NULL").run(ts, ctx.invitationId);
-        if (!res.changes) throw new RulesError(403, "Приглашение уже использовано");
+        const res = this.db.raw.query("UPDATE invitations SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?").run(ts, ctx.invitationId, ts);
+        if (!res.changes) throw new RulesError(403, "Приглашение уже использовано или истекло");
       }
       this.db.raw.query(`
         INSERT INTO passkeys (id, owner_id, label, public_key, counter, transports_json, device_type, backed_up, created_at, last_used_at)
@@ -186,21 +220,18 @@ export class RulesAuth {
     if (!keys.length) throw new RulesError(400, "Passkey ещё не зарегистрирован");
     const options = await generateAuthenticationOptions({
       rpID: this.opts.rpID,
-      userVerification: "preferred",
+      userVerification: "required",
       allowCredentials: keys.map((row) => ({
         id: row.id,
         transports: JSON.parse(row.transports_json) as AuthenticatorTransportFuture[],
       })),
     });
-    const id = crypto.randomUUID();
-    this.db.raw.query(
-      "INSERT INTO challenges (id, kind, challenge, context_json, expires_at) VALUES (?, 'login', ?, '{}', ?)",
-    ).run(id, options.challenge, addHours(0.25));
+    const id = this.storeChallenge("login", options.challenge, {});
     return { challengeId: id, options };
   }
 
   async verifyLogin(challengeId: string, response: AuthenticationResponseJSON, userAgent?: string) {
-    const challenge = this.takeChallenge(challengeId, "login");
+    const challenge = this.readChallenge(challengeId, "login");
     const key = this.db.raw.query<PasskeyRow, string>("SELECT * FROM passkeys WHERE id = ?").get(response.id);
     if (!key) throw new RulesError(401, "Passkey не найден");
     const verified = await verifyAuthenticationResponse({
@@ -208,7 +239,7 @@ export class RulesAuth {
       expectedChallenge: challenge.challenge,
       expectedOrigin: this.opts.origin,
       expectedRPID: this.opts.rpID,
-      requireUserVerification: false,
+      requireUserVerification: true,
       credential: {
         id: key.id,
         publicKey: new Uint8Array(key.public_key),
@@ -220,8 +251,10 @@ export class RulesAuth {
     const ts = nowIso();
     const sessionToken = newToken();
     this.db.raw.transaction(() => {
-      this.db.raw.query("UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ?")
-        .run(verified.authenticationInfo.newCounter, ts, key.id);
+      this.consumeChallenge(challengeId, "login");
+      const updated = this.db.raw.query("UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ? AND counter = ?")
+        .run(verified.authenticationInfo.newCounter, ts, key.id, key.counter);
+      if (!updated.changes) throw new RulesError(401, "Passkey не найден");
       this.db.raw.query(`
         INSERT INTO sessions (id, owner_id, token_hash, expires_at, created_at, last_seen_at, user_agent)
         VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -244,10 +277,14 @@ export class RulesAuth {
   }
 
   deletePasskey(id: string) {
-    const keys = this.passkeys();
-    if (keys.length <= 1) throw new RulesError(409, "Нельзя удалить последний Passkey");
-    const res = this.db.raw.query("DELETE FROM passkeys WHERE id = ?").run(id);
-    if (!res.changes) throw new RulesError(404, "Passkey не найден");
+    this.db.raw.transaction(() => {
+      const keys = this.passkeys();
+      if (keys.length <= 1) throw new RulesError(409, "Нельзя удалить последний Passkey");
+      const target = keys.find((row) => row.id === id);
+      if (!target) throw new RulesError(404, "Passkey не найден");
+      this.db.raw.query("DELETE FROM passkeys WHERE id = ?").run(id);
+      this.db.raw.query("DELETE FROM sessions WHERE owner_id = ?").run(target.owner_id);
+    })();
     this.db.audit("owner", "passkey.delete", "passkey", id);
     return { ok: true };
   }
@@ -260,7 +297,7 @@ export class RulesAuth {
       "INSERT INTO invitations (id, label, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
     ).run(id, clean, hashToken(token), addHours(24), nowIso());
     this.db.audit("owner", "invite.create", "invitation", id, { label: clean });
-    return { id, label: clean, url: `${this.opts.origin}/?invite=${encodeURIComponent(token)}` };
+    return { id, label: clean, url: `${this.opts.origin}${this.basePath}/?invite=${encodeURIComponent(token)}` };
   }
 
   listApiTokens() {
@@ -308,14 +345,44 @@ export class RulesAuth {
     return row;
   }
 
-  private takeChallenge(id: string, kind: "register" | "login") {
+  private storeChallenge(kind: "register" | "login", challenge: string, context: unknown) {
+    this.db.raw.query("DELETE FROM challenges WHERE expires_at <= ?").run(nowIso());
+    const count = this.db.raw.query<{ count: number }, string>(
+      "SELECT COUNT(*) AS count FROM challenges WHERE kind = ?",
+    ).get(kind)?.count ?? 0;
+    if (count >= 100) {
+      if (kind === "login") {
+        this.db.raw.query(`
+          DELETE FROM challenges WHERE id IN (
+            SELECT id FROM challenges WHERE kind = ? ORDER BY expires_at ASC LIMIT ?
+          )
+        `).run(kind, count - 99);
+      } else {
+        throw new RulesError(429, "Слишком много незавершённых запросов Passkey — попробуйте позже");
+      }
+    }
+    const id = crypto.randomUUID();
+    this.db.raw.query(
+      "INSERT INTO challenges (id, kind, challenge, context_json, expires_at) VALUES (?, ?, ?, ?, ?)",
+    ).run(id, kind, challenge, JSON.stringify(context), addHours(0.25));
+    return id;
+  }
+
+  private readChallenge(id: string, kind: "register" | "login") {
+    this.db.raw.query("DELETE FROM challenges WHERE expires_at <= ?").run(nowIso());
     const row = this.db.raw.query<{ id: string; challenge: string; context_json: string; expires_at: string }, [string, string]>(
       "SELECT id, challenge, context_json, expires_at FROM challenges WHERE id = ? AND kind = ?",
     ).get(id, kind);
-    this.db.raw.query("DELETE FROM challenges WHERE id = ?").run(id);
     if (!row || Date.parse(row.expires_at) <= Date.now()) {
       throw new RulesError(400, "Запрос Passkey устарел — попробуйте снова");
     }
     return row;
+  }
+
+  private consumeChallenge(id: string, kind: "register" | "login") {
+    const res = this.db.raw.query("DELETE FROM challenges WHERE id = ? AND kind = ? AND expires_at > ?").run(id, kind, nowIso());
+    if (res.changes !== 1) {
+      throw new RulesError(400, "Запрос Passkey устарел — попробуйте снова");
+    }
   }
 }

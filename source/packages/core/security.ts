@@ -1,5 +1,5 @@
 import { dirname } from "node:path";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { config } from "./config";
 
@@ -9,25 +9,34 @@ export type SecretBox = {
   tag: string;
 };
 
-const masterKeyCache = new Map<string, Buffer>();
+type CachedKey = { key: Buffer; ino: number; mtimeMs: number; size: number };
+const masterKeyCache = new Map<string, CachedKey>();
 
 export function loadMasterKey(path = config.masterKeyPath): Buffer {
-  const cached = masterKeyCache.get(path);
-  if (cached && existsSync(path)) return cached;
   if (!existsSync(path)) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    writeFileSync(path, randomBytes(32), { mode: 0o600, flag: "wx" });
+    try {
+      writeFileSync(path, randomBytes(32), { mode: 0o600, flag: "wx" });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
+    }
+  }
+  const stat = statSync(path);
+  const cached = masterKeyCache.get(path);
+  if (cached && cached.ino === stat.ino && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached.key;
   }
   chmodSync(path, 0o600);
   const key = readFileSync(path);
   if (key.length !== 32) throw new Error("Мастер-ключ Outpost должен быть длиной 32 байта");
-  masterKeyCache.set(path, key);
+  const updated = statSync(path);
+  masterKeyCache.set(path, { key, ino: updated.ino, mtimeMs: updated.mtimeMs, size: updated.size });
   return key;
 }
 
 export function encryptSecret(value: unknown, key = loadMasterKey()): SecretBox {
   const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const cipher = createCipheriv("aes-256-gcm", key, iv, { authTagLength: 16 });
   const plaintext = Buffer.from(JSON.stringify(value), "utf8");
   const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   return {
@@ -38,8 +47,11 @@ export function encryptSecret(value: unknown, key = loadMasterKey()): SecretBox 
 }
 
 export function decryptSecret<T>(box: SecretBox, key = loadMasterKey()): T {
-  const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(box.iv, "base64url"));
-  decipher.setAuthTag(Buffer.from(box.tag, "base64url"));
+  const iv = Buffer.from(box.iv, "base64url");
+  const tag = Buffer.from(box.tag, "base64url");
+  if (iv.length !== 12 || tag.length !== 16) throw new Error("Invalid encrypted secret parameters");
+  const decipher = createDecipheriv("aes-256-gcm", key, iv, { authTagLength: 16 });
+  decipher.setAuthTag(tag);
   const plaintext = Buffer.concat([
     decipher.update(Buffer.from(box.ciphertext, "base64url")),
     decipher.final(),

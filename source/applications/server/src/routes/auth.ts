@@ -1,5 +1,6 @@
 import { chmod, mkdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { z } from "zod";
 import { config } from "@outpost/core/config";
 import { ServiceError } from "@outpost/core/errors";
 import { actor, cookie, empty, json, type HttpRouter } from "../http-router";
@@ -13,27 +14,33 @@ export function registerAuthRoutes(router: HttpRouter, deps: { auth: AuthService
   router.get("/api/v1/auth/state", "public", () => json(auth.state()));
   router.get("/api/v1/setup", "public", () => json(setup.state()));
   router.post("/api/v1/setup/domain", "public", async (ctx) => json(await setup.finalize(await ctx.json())));
-  router.post("/api/v1/setup/restore", "public", async (ctx) => restoreBackup(ctx.request, setup));
+  router.post("/api/v1/setup/restore", "public", async (ctx) => restoreBackup(ctx.request, auth, setup));
 
   router.post("/api/v1/auth/register/options", "public", async (ctx) => {
     const body = await ctx.json();
     return json(await auth.registrationOptions(body, ctx.owner?.id, cookie(ctx.request, "outpost_session")));
   });
   router.post("/api/v1/auth/register/verify", "public", async (ctx) => {
-    const body = await ctx.json<{ challengeId: string; response: Parameters<AuthService["finishRegistration"]>[1] }>();
+    const body = z.object({
+      challengeId: z.string().uuid(),
+      response: z.record(z.string(), z.unknown()),
+    }).parse(await ctx.json());
     const session = await auth.finishRegistration(
       body.challengeId,
-      body.response,
+      body.response as unknown as Parameters<AuthService["finishRegistration"]>[1],
       ctx.request.headers.get("user-agent") ?? undefined,
     );
     return sessionResponse(session);
   });
   router.post("/api/v1/auth/login/options", "public", async () => json(await auth.authenticationOptions()));
   router.post("/api/v1/auth/login/verify", "public", async (ctx) => {
-    const body = await ctx.json<{ challengeId: string; response: Parameters<AuthService["finishAuthentication"]>[1] }>();
+    const body = z.object({
+      challengeId: z.string().uuid(),
+      response: z.record(z.string(), z.unknown()),
+    }).parse(await ctx.json());
     const session = await auth.finishAuthentication(
       body.challengeId,
-      body.response,
+      body.response as unknown as Parameters<AuthService["finishAuthentication"]>[1],
       ctx.request.headers.get("user-agent") ?? undefined,
     );
     return sessionResponse(session);
@@ -69,38 +76,68 @@ export function registerAuthRoutes(router: HttpRouter, deps: { auth: AuthService
     json({ owner: auth.updateOwner(await ctx.json(), actor(ctx)) }),
   );
 
-  router.post("/api/v1/tokens", { scope: "tokens:write", strict: true }, async (ctx) => {
-    const body = await ctx.json<{ name: string; scopes: string[] }>();
+  router.post("/api/v1/tokens", "owner", async (ctx) => {
+    const body = z.object({
+      name: z.string(),
+      scopes: z.array(z.string()),
+    }).parse(await ctx.json());
     return json(auth.createApiToken(body.name, body.scopes, actor(ctx), ctx.owner?.scopes), 201);
   });
-  router.get("/api/v1/tokens", { scope: "tokens:write", strict: true }, () => json({ tokens: auth.apiTokens() }));
-  router.delete("/api/v1/tokens/:id", { scope: "tokens:write", strict: true }, (ctx) => {
+  router.get("/api/v1/tokens", "owner", () => json({ tokens: auth.apiTokens() }));
+  router.delete("/api/v1/tokens/:id", "owner", (ctx) => {
     auth.revokeApiToken(ctx.params.id!, actor(ctx));
     return empty();
   });
 }
 
-async function restoreBackup(request: Request, setup: SetupService) {
+async function restoreBackup(request: Request, auth: AuthService, setup: SetupService) {
+  if (config.setup) {
+    throw new ServiceError(409, "Сначала подключите постоянный домен", undefined, "setup.domain_required");
+  }
+  if (auth.state().initialized) {
+    throw new ServiceError(409, "Владелец уже создан — восстановление доступно только на чистой установке", undefined, "restore.owner_exists");
+  }
   const limit = 256 * 1024 * 1024;
   const length = Number(request.headers.get("content-length") ?? "0");
   if (length > limit) throw new ServiceError(413, "Резервная копия слишком большая", undefined, "restore.too_large");
   let form: FormData;
+  let exceeded = false;
   try {
-    form = await request.formData();
-  } catch {
+    let targetRequest = request;
+    if (request.body) {
+      let seen = 0;
+      const limited = request.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          seen += chunk.byteLength;
+          if (seen > limit) {
+            exceeded = true;
+            controller.error(new ServiceError(413, "Резервная копия слишком большая", undefined, "restore.too_large"));
+            return;
+          }
+          controller.enqueue(chunk);
+        },
+      }));
+      targetRequest = new Request(request.url, { method: request.method, headers: request.headers, body: limited });
+    }
+    form = await targetRequest.formData();
+  } catch (error) {
+    if (exceeded || (error instanceof ServiceError && error.status === 413)) {
+      throw new ServiceError(413, "Резервная копия слишком большая", undefined, "restore.too_large");
+    }
     throw new ServiceError(400, "Не удалось прочитать резервную копию", undefined, "restore.unreadable");
   }
   const archive = form.get("archive");
   const claimToken = form.get("claimToken");
   const passphrase = form.get("passphrase");
+  if (typeof claimToken !== "string" || !claimToken) {
+    throw new ServiceError(401, "Продолжение первоначальной настройки недействительно или истекло", undefined, "auth.claim_invalid");
+  }
+  auth.authorizeClaim(claimToken);
   if (!(archive instanceof File) || !archive.size) {
     throw new ServiceError(400, "Выберите резервную копию Outpost", undefined, "restore.file_required");
   }
   if (archive.size > limit) {
     throw new ServiceError(413, "Резервная копия слишком большая", undefined, "restore.too_large");
-  }
-  if (typeof claimToken !== "string" || !claimToken) {
-    throw new ServiceError(401, "Продолжение первоначальной настройки недействительно или истекло", undefined, "auth.claim_invalid");
   }
   const extension = archive.name.toLowerCase().endsWith(".age")
     ? "age"
@@ -111,7 +148,8 @@ async function restoreBackup(request: Request, setup: SetupService) {
     throw new ServiceError(400, "Выберите файл Outpost в формате .age или .tar", undefined, "restore.format_invalid");
   }
   const password = typeof passphrase === "string" && passphrase ? passphrase : undefined;
-  if (extension === "age" && (!password || password.length < 12 || password.length > 200)) {
+  const passwordBytes = password ? Buffer.byteLength(password, "utf8") : 0;
+  if (extension === "age" && (!password || passwordBytes < 12 || passwordBytes > 200)) {
     throw new ServiceError(400, "Введите пароль резервной копии", undefined, "restore.password_required");
   }
   const restoreId = crypto.randomUUID();

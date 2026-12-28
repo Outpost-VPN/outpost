@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"filippo.io/age"
@@ -45,7 +46,11 @@ func ExportBackupPlainWithPerm(ctx context.Context, output string, mode fs.FileM
 	if err := EnsureDir(filepath.Dir(output), 0700, "outpost", "outpost"); err != nil {
 		return "", err
 	}
-	backupTmp, err := os.MkdirTemp(DataDir, "backup.")
+	return exportBackupPlainToPath(ctx, output, mode, groupName)
+}
+
+func exportBackupPlainToPath(ctx context.Context, output string, mode fs.FileMode, groupName string) (string, error) {
+	backupTmp, err := CreateRootTempDir("backup.")
 	if err != nil {
 		return "", err
 	}
@@ -105,22 +110,7 @@ func ExportBackupPlainWithPerm(ctx context.Context, output string, mode fs.FileM
 	}
 
 	tmpArchive := output + ".tmp"
-	if err := writeBackupTar(backupTmp, tmpArchive); err != nil {
-		_ = os.Remove(tmpArchive)
-		return "", err
-	}
-	if groupName != "" {
-		gid, err := LookupGroupGID(groupName)
-		if err != nil {
-			_ = os.Remove(tmpArchive)
-			return "", err
-		}
-		if err := os.Chown(tmpArchive, 0, gid); err != nil {
-			_ = os.Remove(tmpArchive)
-			return "", err
-		}
-	}
-	if err := os.Chmod(tmpArchive, mode); err != nil {
+	if err := writeBackupTar(backupTmp, tmpArchive, mode, groupName); err != nil {
 		_ = os.Remove(tmpArchive)
 		return "", err
 	}
@@ -141,12 +131,19 @@ func ExportBackup(ctx context.Context, output, passphrase string, mode fs.FileMo
 	if len(passphrase) < 12 || len(passphrase) > 200 {
 		return "", errors.New("passphrase must contain 12 to 200 characters")
 	}
-	plain := output + ".plain"
-	defer os.Remove(plain)
-	if _, err := ExportBackupPlain(ctx, plain); err != nil {
+	if err := EnsureDir(filepath.Dir(output), 0700, "outpost", "outpost"); err != nil {
 		return "", err
 	}
-	in, err := os.Open(plain)
+	stageDir, err := CreateRootTempDir("backup-enc.")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(stageDir)
+	plain := filepath.Join(stageDir, "backup.tar")
+	if _, err := exportBackupPlainToPath(ctx, plain, 0600, ""); err != nil {
+		return "", err
+	}
+	in, err := os.OpenFile(plain, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return "", err
 	}
@@ -181,26 +178,26 @@ func ExportBackup(ctx context.Context, output, passphrase string, mode fs.FileMo
 		cleanup()
 		return "", err
 	}
+	if groupName != "" {
+		gid, err := LookupGroupGID(groupName)
+		if err != nil {
+			cleanup()
+			return "", err
+		}
+		if err := file.Chown(-1, gid); err != nil {
+			cleanup()
+			return "", err
+		}
+	}
+	if err := file.Chmod(mode); err != nil {
+		cleanup()
+		return "", err
+	}
 	if err := file.Sync(); err != nil {
 		cleanup()
 		return "", err
 	}
 	if err := file.Close(); err != nil {
-		_ = os.Remove(temporary)
-		return "", err
-	}
-	if groupName != "" {
-		gid, err := LookupGroupGID(groupName)
-		if err != nil {
-			_ = os.Remove(temporary)
-			return "", err
-		}
-		if err := os.Chown(temporary, -1, gid); err != nil {
-			_ = os.Remove(temporary)
-			return "", err
-		}
-	}
-	if err := os.Chmod(temporary, mode); err != nil {
 		_ = os.Remove(temporary)
 		return "", err
 	}
@@ -212,11 +209,18 @@ func ExportBackup(ctx context.Context, output, passphrase string, mode fs.FileMo
 }
 
 func DecryptAgeFile(src, dst, passphrase string) error {
-	in, err := os.Open(src)
+	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("backup archive must be a regular file")
+	}
 	identity, err := age.NewScryptIdentity(passphrase)
 	if err != nil {
 		return err
@@ -229,10 +233,16 @@ func DecryptAgeFile(src, dst, passphrase string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, decrypted); err != nil {
+	written, err := io.Copy(out, io.LimitReader(decrypted, maxBackupTotalBytes+1))
+	if err != nil {
 		_ = out.Close()
 		_ = os.Remove(dst)
 		return err
+	}
+	if written > maxBackupTotalBytes {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return errors.New("decrypted backup exceeds maximum allowed size")
 	}
 	if err := out.Sync(); err != nil {
 		_ = out.Close()
@@ -246,7 +256,7 @@ func DecryptAgeFile(src, dst, passphrase string) error {
 	return nil
 }
 
-func writeBackupTar(root, dest string) error {
+func writeBackupTar(root, dest string, mode fs.FileMode, groupName string) error {
 	_ = os.Remove(dest)
 	out, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -307,6 +317,21 @@ func writeBackupTar(root, dest string) error {
 		_ = out.Close()
 		return err
 	}
+	if groupName != "" {
+		gid, err := LookupGroupGID(groupName)
+		if err != nil {
+			_ = out.Close()
+			return err
+		}
+		if err := out.Chown(0, gid); err != nil {
+			_ = out.Close()
+			return err
+		}
+	}
+	if err := out.Chmod(mode); err != nil {
+		_ = out.Close()
+		return err
+	}
 	if err := out.Sync(); err != nil {
 		_ = out.Close()
 		return err
@@ -318,19 +343,21 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 	if err := RequireRoot(); err != nil {
 		return "", err
 	}
-	if !FileExists(archive) {
-		return "", errors.New("Backup archive not found")
-	}
 	if mode != "" && mode != "--check" && mode != "--consume" {
 		return "", errors.New("Unsupported restore mode")
+	}
+	if mode == "--consume" && IsInsideDir(StagingDir, archive) {
+		defer os.Remove(archive)
+	}
+	if !FileExists(archive) {
+		return "", errors.New("Backup archive not found")
 	}
 	unlock, err := AcquireFlock(RestoreLockPath)
 	if err != nil {
 		return "", err
 	}
 	defer unlock()
-
-	if mode == "--consume" {
+	if mode == "--consume" && !IsInsideDir(StagingDir, archive) {
 		defer os.Remove(archive)
 	}
 
@@ -408,12 +435,15 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 		optionalServices = append(optionalServices, info.Service)
 	}
 
-	restoreTmp, err := os.MkdirTemp(DataDir, "restore.")
+	restoreTmp, err := CreateRootTempDir("restore.")
 	if err != nil {
 		return "", err
 	}
 	armed := false
 	hadDatabase := false
+	syncTLS := false
+	var tlsCertPrev, tlsKeyPrev []byte
+	var hadTLSMirror bool
 	var nginxWasActive, outpostWasActive, xrayWasActive, hysteriaWasActive, firewallWasEnabled bool
 
 	defer func() {
@@ -464,6 +494,9 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 			}
 		}
 		_ = AtomicCopyFile(filepath.Join(restoreTmp, "current.nginx.conf"), NginxSitePath, 0644, "root", "root")
+		if syncTLS {
+			_ = RestoreTLSMirror(ctx, tlsCertPrev, tlsKeyPrev, hadTLSMirror)
+		}
 		_ = ApplyEngineFirewall(ctx, "--all")
 		if !firewallWasEnabled {
 			_, _ = Systemctl(ctx, "disable", "outpost-firewall")
@@ -541,6 +574,10 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 	if err != nil || strings.TrimSpace(integrity) != "ok" {
 		return "", errors.New("Backup database integrity check failed")
 	}
+	ownersType, err := SQLiteExec(ctx, backupDB, "SELECT type FROM sqlite_master WHERE name='owners';")
+	if err != nil || strings.TrimSpace(ownersType) != "table" {
+		return "", errors.New("Backup database schema is invalid")
+	}
 	ownersCount, err := SQLiteExec(ctx, backupDB, "SELECT COUNT(*) FROM owners;")
 	if err != nil || strings.TrimSpace(ownersCount) != "1" {
 		return "", errors.New("Backup must contain exactly one owner")
@@ -579,7 +616,11 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 	if err != nil {
 		return "", err
 	}
-	if !strings.Contains(string(hysteriaBytes), statsSecret) || !strings.Contains(string(hysteriaBytes), "/etc/letsencrypt/live/"+currentDomain+"/") {
+	hysteriaText := string(hysteriaBytes)
+	hasTLSCredential := strings.Contains(hysteriaText, "/run/credentials/hysteria-server.service/tls-")
+	hasTLSMirror := strings.Contains(hysteriaText, TLSMirrorDir+"/")
+	hasLetsEncrypt := strings.Contains(hysteriaText, "/etc/letsencrypt/live/")
+	if !strings.Contains(hysteriaText, statsSecret) || (!hasTLSCredential && !hasTLSMirror && !hasLetsEncrypt) {
 		return "", errors.New("Backup Hysteria config does not match environment")
 	}
 	if out, err := RunCmd(ctx, "/opt/outpost/engines/xray/current/xray", "run", "-test", "-config", filepath.Join(restoreTmp, "config", "engines", "xray.json")); err != nil {
@@ -669,6 +710,14 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 	if err := copyFileRaw(NginxSitePath, filepath.Join(restoreTmp, "current.nginx.conf"), 0644); err != nil {
 		return "", err
 	}
+	liveTLSDir := filepath.Join("/etc/letsencrypt/live", currentDomain)
+	syncTLS = FileExists(filepath.Join(liveTLSDir, "fullchain.pem")) && FileExists(filepath.Join(liveTLSDir, "privkey.pem"))
+	if syncTLS {
+		tlsCertPrev, tlsKeyPrev, hadTLSMirror, err = SnapshotTLSMirror(TLSMirrorDir)
+		if err != nil {
+			return "", err
+		}
+	}
 	armed = true
 
 	stopArgs := append([]string{"stop", "outpost", "hysteria-server", "xray", "nginx"}, optionalServices...)
@@ -720,8 +769,13 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 	if err := AtomicWriteBytes(NginxSitePath, []byte(renderedNginx), 0644, "root", "root"); err != nil {
 		return "", err
 	}
+	if syncTLS {
+		if err := SyncTLSMirror(ctx, currentDomain); err != nil {
+			return "", err
+		}
+	}
 
-	if _, err := Outpostctl(ctx, OutpostctlBin, []string{"OUTPOST_DATABASE=" + DatabasePath}, "migrate"); err != nil {
+	if _, err := Outpostctl(ctx, OutpostctlBin, ProdOutpostEnv(), "migrate"); err != nil {
 		return "", err
 	}
 	if out, err := RunCmd(ctx, "nginx", "-t"); err != nil {

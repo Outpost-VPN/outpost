@@ -1,6 +1,7 @@
 import { enginePorts } from "@outpost/shared/protocols";
 import { engines, engineServices, isEngine, serviceNames, serviceName } from "@outpost/shared/engines";
 import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
 import { createConnection } from "node:net";
 import type { OutpostDatabase } from "../db/database";
 import { addHours, now } from "../db/database";
@@ -166,8 +167,8 @@ export class OperationService {
   }
 
   preview(action: OperationAction, payload: Record<string, unknown>, actor = "owner") {
+    if (!Object.hasOwn(previews, action)) throw new ServiceError(400, "Операция не разрешена", undefined, "operation.not_allowed");
     const render = previews[action];
-    if (!render) throw new ServiceError(400, "Операция не разрешена", undefined, "operation.not_allowed");
     const context = this.validate(action, payload);
     const safePayload = redactPayload(action, payload);
     const defined = render(safePayload, context);
@@ -182,24 +183,33 @@ export class OperationService {
     };
     const id = crypto.randomUUID();
     const hash = confirmationHash(action, payload, actor);
+    const expiresAt = addHours(0.17);
     this.db.raw.query(`
       INSERT INTO confirmations (id, action, payload_hash, preview_json, expires_at, created_at)
       VALUES (?, ?, ?, ?, ?, ?)
-    `).run(id, action, hash, JSON.stringify(storedPreview), addHours(0.17), now());
+    `).run(id, action, hash, JSON.stringify(storedPreview), expiresAt, now());
     this.db.audit({ actor, action: `${action}.preview`, resource: "confirmation", resourceId: id, after: storedPreview });
-    return { confirmationId: id, action, preview, expiresAt: addHours(0.17) };
+    return { confirmationId: id, action, preview, expiresAt };
   }
 
   confirm(confirmationId: string, action: OperationAction, payload: Record<string, unknown>, actor = "owner") {
+    const hash = confirmationHash(action, payload, actor);
     const row = this.db.raw.query<{ id: string; action: string; payload_hash: string; expires_at: string; used_at: string | null }, string>(
       "SELECT id, action, payload_hash, expires_at, used_at FROM confirmations WHERE id = ?",
     ).get(confirmationId);
-    if (!row || row.used_at || row.expires_at <= now() || row.action !== action || row.payload_hash !== confirmationHash(action, payload, actor)) {
+    if (!row || row.used_at || row.expires_at <= now() || row.action !== action || row.payload_hash !== hash) {
       throw new ServiceError(409, "Подтверждение недействительно, истекло или не соответствует операции", undefined, "operation.confirmation_invalid");
     }
     this.validate(action, payload);
     const operation = this.db.raw.transaction(() => {
-      this.db.raw.query("UPDATE confirmations SET used_at = ? WHERE id = ?").run(now(), confirmationId);
+      const timestamp = now();
+      const consumed = this.db.raw.query(`
+        UPDATE confirmations SET used_at = ?
+        WHERE id = ? AND used_at IS NULL AND expires_at > ? AND action = ? AND payload_hash = ?
+      `).run(timestamp, confirmationId, timestamp, action, hash);
+      if (consumed.changes !== 1) {
+        throw new ServiceError(409, "Подтверждение недействительно, истекло или не соответствует операции", undefined, "operation.confirmation_invalid");
+      }
       const operation = this.enqueue(action);
       const auditId = this.db.audit({ actor, action: `${action}.confirm`, resource: "operation", resourceId: operation.id, after: redactPayload(action, payload) });
       const startedType = operationEvent(action, "started");
@@ -281,7 +291,13 @@ export class OperationService {
   }
 
   private emit(event: unknown) {
-    for (const listener of this.listeners) listener(event);
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(event);
+      } catch {
+        this.listeners.delete(listener);
+      }
+    }
   }
 
   private validate(action: OperationAction, payload: Record<string, unknown>): PreviewContext {
@@ -336,10 +352,15 @@ export class OperationService {
     }
     if (action === "backup.export") {
       const passphrase = payload.passphrase;
-      if (passphrase !== undefined && (typeof passphrase !== "string" || passphrase.length < 12 || passphrase.length > 200)) {
-        throw new ServiceError(400, "Пароль должен содержать от 12 до 200 символов", undefined, "operation.backup_password_length");
+      if (passphrase !== undefined) {
+        const bytes = typeof passphrase === "string" ? Buffer.byteLength(passphrase, "utf8") : -1;
+        if (bytes < 12 || bytes > 200) {
+          throw new ServiceError(400, "Пароль должен содержать от 12 до 200 символов", undefined, "operation.backup_password_length");
+        }
       }
-      if (!/^\/var\/lib\/outpost\/backups\/outpost-[0-9a-f-]+\.(age|tar)$/.test(String(payload.output ?? ""))) {
+      const output = String(payload.output ?? "");
+      const expectedExt = passphrase !== undefined ? ".age" : ".tar";
+      if (!/^\/var\/lib\/outpost\/backups\/outpost-[0-9a-f-]+\.(age|tar)$/.test(output) || !output.endsWith(expectedExt)) {
         throw new ServiceError(400, "Некорректный путь резервной копии", undefined, "operation.backup_path_invalid");
       }
     }
@@ -434,8 +455,12 @@ function operationData(action: OperationAction, payload: Record<string, unknown>
 
 function operationResultData(action: OperationAction, result: Record<string, unknown>, payload: Record<string, unknown>) {
   if (action !== "backup.export") return {};
+  let size = typeof result.size === "number" ? result.size : undefined;
+  if (size === undefined && typeof payload.output === "string") {
+    try { size = statSync(payload.output).size; } catch { /* demo or unavailable */ }
+  }
   return {
-    size: typeof result.size === "number" ? result.size : undefined,
+    size,
     encrypted: typeof payload.passphrase === "string",
   };
 }
@@ -477,8 +502,8 @@ export async function callAgent(request: { action: string; payload: Record<strin
   signal?.throwIfAborted();
   return new Promise<Record<string, unknown>>((resolve, reject) => {
     const socket = createConnection(socketPath);
-    let response = "";
-    const timeout = request.action === "network.ping" ? 40_000 : request.action === "telemetry.read" ? 4_000 : request.action === "setup.finalize" || request.action === "update.apply" || request.action === "backup.restore"
+    const chunks: Buffer[] = [];
+    const timeout = request.action === "network.ping" ? 40_000 : request.action === "telemetry.read" ? 4_000 : request.action === "backup.export" ? 120_000 : request.action === "setup.finalize" || request.action === "update.apply" || request.action === "backup.restore"
       ? 180_000
       : request.action === "engine.update" ? 240_000 : 30_000;
     socket.setTimeout(timeout);
@@ -489,8 +514,9 @@ export async function callAgent(request: { action: string; payload: Record<strin
     // Bun closes the readable side after net.Socket.end(), so a delayed agent
     // reply is lost. The newline terminates the request without half-closing it.
     socket.on("connect", () => socket.write(`${JSON.stringify(request)}\n`));
-    socket.on("data", (chunk) => { response += chunk.toString("utf8"); });
+    socket.on("data", (chunk) => { chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)); });
     socket.on("end", () => {
+      const response = Buffer.concat(chunks).toString("utf8");
       if (!response.trim()) {
         reject(new Error("root-agent закрыл соединение без ответа"));
         return;

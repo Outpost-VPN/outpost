@@ -24,6 +24,9 @@ tag outpost-connection-modal
 	saving = false
 	closing = false
 	visible = false
+	active = false
+	frame1 = null
+	frame2 = null
 
 	get editing? do !!store.selected
 
@@ -90,6 +93,7 @@ tag outpost-connection-modal
 				imba.commit!
 				const delay = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 220
 				await new Promise do(resolve) window.setTimeout(resolve, delay)
+				return unless store.dialog == 'connection'
 				store.selected = result.connection
 				store.dialogKey++
 				store.dialog = 'connect'
@@ -97,9 +101,9 @@ tag outpost-connection-modal
 				imba.commit!
 		catch issue
 			store.error = issue.message
-			imba.commit!
 		finally
 			saving = false
+			imba.commit!
 
 	<self>
 		<global @keydown.esc=close>
@@ -154,7 +158,7 @@ tag outpost-connection-modal
 		.avatar-choice > span d:block mb:11px c:#69748D fs:13px fw:650
 		.avatar-choice outpost-avatar-picker display:block
 		.outpost-error margin-top: 18px
-		.archive-action margin-right: auto; color: #C1453C
+		.archive-action margin-inline-end: auto; color: #C1453C
 		.outpost-modal-footer outpost-icon.ph-spinner-gap animation: spin 1s linear infinite
 		@media(max-width: 560px)
 			.connection-summary gtc:1fr g:18px
@@ -175,6 +179,9 @@ tag outpost-connect-modal
 	saving = false
 	closing = false
 	visible = false
+	active = false
+	frame1 = null
+	frame2 = null
 
 	get target
 		store.selected
@@ -212,22 +219,31 @@ tag outpost-connect-modal
 		current.pricing.billing == 'subscription' ? t('connect.paid_subscription') : t('connect.paid_once')
 
 	def mount
+		active = true
 		const agent = window.navigator.userAgent.toLowerCase!
 		platform = 'ios' if /iphone|ipad|ipod/.test(agent)
 		platform = 'android' if /android/.test(agent)
 		platform = 'windows' if /windows/.test(agent)
 		platform = 'linux' if /linux|x11/.test(agent) and platform == 'macos'
-		window.requestAnimationFrame do
-			window.requestAnimationFrame do
+		frame1 = window.requestAnimationFrame do
+			return unless active
+			frame2 = window.requestAnimationFrame do
+				return unless active
 				visible = true
 				imba.commit!
 				connect!
 
 	def unmount
+		active = false
 		polling = false
+		window.cancelAnimationFrame(frame1) if frame1
+		window.cancelAnimationFrame(frame2) if frame2
+		frame1 = null
+		frame2 = null
 
 	def close
 		return if closing
+		active = false
 		polling = false
 		closing = true
 		visible = false
@@ -240,35 +256,40 @@ tag outpost-connect-modal
 			imba.commit!
 
 	def connect
-		return if connection or saving or !target
+		return if !active or connection or saving or !target
 		saving = true
 		message = null
 		try
 			const current = target
-			connection = current.status == 'provisioning' ? await store.api('POST', "/api/v1/connections/{current.id}/retry", {}) : await store.api('GET', "/api/v1/connections/{current.id}/subscription")
+			const result = current.status == 'provisioning' ? await store.api('POST', "/api/v1/connections/{current.id}/retry", {}) : await store.api('GET', "/api/v1/connections/{current.id}/subscription")
+			return unless active
+			connection = result
 			await store.load! if connection.state == 'ready'
+			return unless active
 			imba.commit!
 			watch! if ['provisioning','rotating','archiving'].includes(connection.state)
 		catch issue
-			message = issue.message
+			message = issue.message if active
 		finally
 			saving = false
-			imba.commit!
+			imba.commit! if active
 
 	def watch
-		return if polling or !connection
+		return if !active or polling or !connection
 		polling = true
-		while polling and connection and ['provisioning','rotating','archiving'].includes(connection.state)
+		while active and polling and connection and ['provisioning','rotating','archiving'].includes(connection.state)
 			await new Promise do(resolve) window.setTimeout(resolve, 2000)
-			break unless polling
+			break unless active and polling
 			try
-				connection = await store.api('GET', "/api/v1/connections/{connection.connection.id}/subscription")
+				const updated = await store.api('GET', "/api/v1/connections/{connection.connection.id}/subscription")
+				break unless active and polling
+				connection = updated
 				message = null
 			catch issue
-				message = issue.message
-			imba.commit!
+				message = issue.message if active
+			imba.commit! if active
 		polling = false
-		await store.load! if connection and connection.state == 'ready'
+		await store.load! if active and connection and connection.state == 'ready'
 
 	def retry
 		return unless connection
@@ -347,8 +368,11 @@ tag outpost-connect-modal
 
 	def copy value, key
 		return unless value
-		await window.navigator.clipboard.writeText(value)
-		copied = key
+		try
+			await window.navigator.clipboard.writeText(value)
+			copied = key
+		catch
+			message = t('Не удалось скопировать ссылку')
 		imba.commit!
 
 	<self>
@@ -511,7 +535,7 @@ tag outpost-connect-modal
 		.connect-modal w:min(760px,100%)
 		.connect-modal .outpost-modal-header bgc:var(--outpost-white)
 		.connect-modal .outpost-modal-body d:flex fld:column p:0 of:visible
-		.rotate-action mr:auto c:var(--outpost-warning)
+		.rotate-action margin-inline-end:auto c:var(--outpost-warning)
 		.outpost-modal-footer outpost-icon.ph-spinner-gap animation: spin 1s linear infinite
 		.connect-tabs pos:relative fl:0 0 auto d:flex ai:stretch px:22px bdt:1px solid var(--outpost-line) bdb:1px solid var(--outpost-line) bgc:var(--outpost-white) zi:7
 		.connect-tabs button ff:inherit
@@ -642,7 +666,7 @@ tag outpost-connect-modal
 		.app-profile@!760 gtc:1fr justify-items:center g:22px p:26px 22px ta:center
 		.profile-copy@!760 w:100%
 		.profile-heading@!760 jc:center
-		.device-actions@!760 maw:390px mx:auto ta:left
+		.device-actions@!760 maw:390px mx:auto ta:start
 		.expert-screen@!760 p:28px 22px 32px
 		.connect-modal .outpost-modal-body@!760 p:0
 		.connect-tabs@!500 px:8px
@@ -679,8 +703,11 @@ tag outpost-archive-modal
 		try
 			await store.mutate('DELETE', "/api/v1/connections/{store.selected.id}")
 			store.close!
+		catch issue
+			store.error = issue.message
 		finally
 			saving = false
+			imba.commit!
 
 	<self.outpost-modal-backdrop role="dialog" aria-modal="true" aria-label=t('connection.delete_title') tabindex="-1" @click.self=store.close>
 		<div.outpost-modal>

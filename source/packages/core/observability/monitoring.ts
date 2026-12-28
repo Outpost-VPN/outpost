@@ -1,4 +1,4 @@
-import { engines, engineIds, serviceNames } from "@outpost/shared/engines";
+import { serviceNames } from "@outpost/shared/engines";
 import { connect as tcpConnect, isIP } from "node:net";
 import { connect as tlsConnect } from "node:tls";
 import { config } from "../config";
@@ -53,6 +53,7 @@ type ServiceStates = Record<string, boolean>;
 export class MonitoringService {
   private journal: JournalService;
   private setup: boolean;
+  private collecting: Promise<void> | null = null;
   readonly resources = new ResourceService();
 
   constructor(
@@ -67,6 +68,12 @@ export class MonitoringService {
   }
 
   async collect(reference = new Date()) {
+    if (this.collecting) return this.collecting;
+    this.collecting = this.collectNow(reference).finally(() => { this.collecting = null; });
+    return this.collecting;
+  }
+
+  private async collectNow(reference: Date) {
     const snapshot = await this.probe();
     if (!snapshot.metrics) await this.resources.sample();
     const metrics = snapshot.metrics ? null : this.resources.metrics();
@@ -281,9 +288,14 @@ async function defaultServiceProbe(): Promise<ServiceStates> {
 
 async function systemdActive(service: string) {
   try {
-    const process = Bun.spawn(["systemctl", "is-active", service], { stdout: "pipe", stderr: "ignore" });
-    const [output, code] = await Promise.all([new Response(process.stdout).text(), process.exited]);
-    return code === 0 && output.trim() === "active";
+    const child = Bun.spawn(["systemctl", "is-active", service], { stdout: "pipe", stderr: "ignore" });
+    const timer = setTimeout(() => child.kill(), 5_000);
+    try {
+      const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+      return code === 0 && output.trim() === "active";
+    } finally {
+      clearTimeout(timer);
+    }
   } catch {
     return false;
   }

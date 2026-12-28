@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -36,15 +36,33 @@ func init() {
 	}
 }
 
-var allowedRoots = []string{
-	"/opt/outpost",
-	"/etc/outpost",
-	"/var/lib/outpost",
-}
+var (
+	uuidLowerRegex = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	xrayEmailRegex = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[0-9]+)?@outpost\.local$`)
+)
 
 type Request struct {
 	Action  string         `json:"action"`
 	Payload map[string]any `json:"payload"`
+}
+
+func requireExactKeys(payload map[string]any, required []string, optional ...string) error {
+	allowed := make(map[string]bool, len(required)+len(optional))
+	for _, key := range required {
+		if _, ok := payload[key]; !ok {
+			return fmt.Errorf("missing required field: %s", key)
+		}
+		allowed[key] = true
+	}
+	for _, key := range optional {
+		allowed[key] = true
+	}
+	for key := range payload {
+		if !allowed[key] {
+			return fmt.Errorf("unexpected payload field: %s", key)
+		}
+	}
+	return nil
 }
 
 func Validate(request Request) error {
@@ -52,33 +70,45 @@ func Validate(request Request) error {
 	case "network.ping":
 		return validatePing(request.Payload)
 	case "logs.read":
+		if err := requireExactKeys(request.Payload, []string{"engine", "connectionId", "since", "limit"}); err != nil {
+			return errors.New("invalid managed connection log query")
+		}
 		engine, ok := request.Payload["engine"].(string)
 		id, validID := request.Payload["connectionId"].(string)
 		since, validSince := request.Payload["since"].(float64)
 		limit, validLimit := request.Payload["limit"].(float64)
 		now := float64(time.Now().UnixMilli())
-		if !ok || !isEngine(engine) || !validID || !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`).MatchString(id) || !validSince || since < now-86400000 || since > now || !validLimit || limit < 1 || limit > 100 || limit != float64(int(limit)) || len(request.Payload) != 4 {
+		if !ok || !isEngine(engine) || !validID || !uuidLowerRegex.MatchString(id) || !validSince || since < now-86400000 || since > now || !validLimit || limit < 1 || limit > 100 || limit != float64(int(limit)) {
 			return errors.New("invalid managed connection log query")
 		}
 		return nil
 	case "telemetry.read":
-		if request.Payload["engine"] != "amneziawg" || len(request.Payload) != 1 {
+		if err := requireExactKeys(request.Payload, []string{"engine"}); err != nil || request.Payload["engine"] != "amneziawg" {
 			return errors.New("only managed AmneziaWG telemetry is allowed")
 		}
 		return nil
 	case "service.restart":
+		if err := requireExactKeys(request.Payload, []string{"service"}); err != nil {
+			return err
+		}
 		service, ok := request.Payload["service"].(string)
 		if !ok || !allowedServices[service] {
 			return errors.New("service is not allowed")
 		}
 	case "service.start", "service.stop":
+		if err := requireExactKeys(request.Payload, []string{"service"}); err != nil {
+			return err
+		}
 		service, ok := request.Payload["service"].(string)
 		if !ok || !allowedEngineServices[service] {
 			return errors.New("engine service is not allowed")
 		}
 	case "nginx.reload":
-		return nil
+		return requireExactKeys(request.Payload, nil)
 	case "setup.finalize":
+		if err := requireExactKeys(request.Payload, []string{"domain", "publicIp"}); err != nil {
+			return err
+		}
 		domain, ok := request.Payload["domain"].(string)
 		if !ok || !validDomain(domain) {
 			return errors.New("valid domain is required")
@@ -89,6 +119,9 @@ func Validate(request Request) error {
 		}
 		return nil
 	case "engine.update":
+		if err := requireExactKeys(request.Payload, []string{"engine", "version", "checksum"}); err != nil {
+			return err
+		}
 		engine, ok := request.Payload["engine"].(string)
 		if !ok || !isEngine(engine) {
 			return errors.New("engine is not allowed")
@@ -103,6 +136,9 @@ func Validate(request Request) error {
 		}
 		return nil
 	case "update.apply":
+		if err := requireExactKeys(request.Payload, []string{"version", "operationId", "bundle", "signature"}); err != nil {
+			return err
+		}
 		version, ok := request.Payload["version"].(string)
 		if !ok || !safeVersion(version) {
 			return errors.New("valid application version is required")
@@ -125,17 +161,32 @@ func Validate(request Request) error {
 		}
 		return nil
 	case "backup.export":
+		if err := requireExactKeys(request.Payload, []string{"output"}, "passphrase"); err != nil {
+			return err
+		}
 		if err := requirePath(request.Payload, "output", "/var/lib/outpost/backups"); err != nil {
 			return err
 		}
-		if passphrase, ok := request.Payload["passphrase"]; ok {
+		output := request.Payload["output"].(string)
+		encrypted := strings.HasSuffix(output, ".age")
+		plain := strings.HasSuffix(output, ".tar")
+		if !encrypted && !plain {
+			return errors.New("backup output must end with .age or .tar")
+		}
+		passphrase, hasPassphrase := request.Payload["passphrase"]
+		if encrypted {
 			value, valid := passphrase.(string)
-			if !valid || len(value) < 12 || len(value) > 200 {
+			if !hasPassphrase || !valid || len(value) < 12 || len(value) > 200 {
 				return errors.New("passphrase must contain 12 to 200 characters")
 			}
+		} else if hasPassphrase {
+			return errors.New("plain backup must not include a passphrase")
 		}
 		return nil
 	case "backup.restore":
+		if err := requireExactKeys(request.Payload, []string{"archive", "restoreId"}, "passphrase"); err != nil {
+			return err
+		}
 		if err := requirePath(request.Payload, "archive", "/var/lib/outpost/incoming"); err != nil {
 			return err
 		}
@@ -160,13 +211,19 @@ func Validate(request Request) error {
 		}
 		return nil
 	case "config.sync":
+		if err := requireExactKeys(request.Payload, []string{"engine", "source"}); err != nil {
+			return err
+		}
 		engine, ok := request.Payload["engine"].(string)
 		if !ok || !isEngine(engine) {
 			return errors.New("known engine is required")
 		}
 		return requirePath(request.Payload, "source", "/var/lib/outpost/runtime")
 	case "config.apply":
-		if err := requirePath(request.Payload, "source", "/var/lib/outpost"); err != nil {
+		if err := requireExactKeys(request.Payload, []string{"engine", "source", "target"}, "restart"); err != nil {
+			return err
+		}
+		if err := requirePath(request.Payload, "source", "/var/lib/outpost/runtime"); err != nil {
 			return err
 		}
 		if err := requirePath(request.Payload, "target", "/etc/outpost/engines"); err != nil {
@@ -186,13 +243,19 @@ func Validate(request Request) error {
 		}
 		return nil
 	case "xray.user.add":
+		if err := requireExactKeys(request.Payload, []string{"source", "rendered"}); err != nil {
+			return err
+		}
 		if err := requirePath(request.Payload, "source", "/var/lib/outpost/runtime"); err != nil {
 			return err
 		}
 		return requirePath(request.Payload, "rendered", "/var/lib/outpost/runtime")
 	case "xray.user.revoke":
+		if err := requireExactKeys(request.Payload, []string{"email", "rendered"}); err != nil {
+			return err
+		}
 		email, ok := request.Payload["email"].(string)
-		if !ok || len(email) < 10 || len(email) > 200 {
+		if !ok || !xrayEmailRegex.MatchString(email) {
 			return errors.New("valid email is required")
 		}
 		return requirePath(request.Payload, "rendered", "/var/lib/outpost/runtime")
@@ -278,20 +341,8 @@ func validDomain(value string) bool {
 }
 
 func validIPv4(value string) bool {
-	parts := strings.Split(value, ".")
-	if len(parts) != 4 {
-		return false
-	}
-	for _, part := range parts {
-		if len(part) == 0 || len(part) > 3 {
-			return false
-		}
-		number, err := strconv.Atoi(part)
-		if err != nil || number < 0 || number > 255 {
-			return false
-		}
-	}
-	return true
+	addr, err := netip.ParseAddr(value)
+	return err == nil && addr.Is4()
 }
 
 func requirePath(payload map[string]any, key, root string) error {
@@ -299,26 +350,44 @@ func requirePath(payload map[string]any, key, root string) error {
 	if !ok || value == "" {
 		return fmt.Errorf("%s path is required", key)
 	}
+	cleanRoot := filepath.Clean(root)
+	if rootInfo, rootStatErr := os.Lstat(cleanRoot); rootStatErr == nil && rootInfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s root must not be a symlink", key)
+	}
 	clean := filepath.Clean(value)
-	relative, err := filepath.Rel(root, clean)
+	relative, err := filepath.Rel(cleanRoot, clean)
 	if err != nil || relative == ".." || filepath.IsAbs(relative) || relative == "." || hasParentPrefix(relative) {
 		return fmt.Errorf("%s path is outside allowed root", key)
 	}
-	if info, statErr := os.Lstat(clean); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("%s path must not be a symlink", key)
-	}
-	return nil
-}
-
-func IsAllowedRoot(path string) bool {
-	clean := filepath.Clean(path)
-	for _, root := range allowedRoots {
-		relative, err := filepath.Rel(root, clean)
-		if err == nil && relative != ".." && !filepath.IsAbs(relative) && !hasParentPrefix(relative) {
-			return true
+	// Reject symlinks on any path component below root (prevents parent-directory symlink escapes).
+	prefix := cleanRoot
+	for _, segment := range strings.Split(relative, string(filepath.Separator)) {
+		prefix = filepath.Join(prefix, segment)
+		info, statErr := os.Lstat(prefix)
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				break
+			}
+			return fmt.Errorf("%s path could not be verified", key)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s path must not contain a symlink", key)
 		}
 	}
-	return false
+	if resolvedRoot, rootErr := filepath.EvalSymlinks(cleanRoot); rootErr == nil {
+		ancestor := clean
+		for ancestor != cleanRoot && ancestor != filepath.Dir(ancestor) {
+			if resolvedAncestor, err := filepath.EvalSymlinks(ancestor); err == nil {
+				rel, relErr := filepath.Rel(resolvedRoot, resolvedAncestor)
+				if relErr != nil || rel == ".." || filepath.IsAbs(rel) || hasParentPrefix(rel) {
+					return fmt.Errorf("%s path escapes allowed root", key)
+				}
+				break
+			}
+			ancestor = filepath.Dir(ancestor)
+		}
+	}
+	return nil
 }
 
 func hasParentPrefix(relative string) bool {

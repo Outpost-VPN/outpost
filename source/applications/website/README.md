@@ -9,9 +9,11 @@ works without client-side JavaScript.
 
 ## Development
 
+Dependencies are managed by the monorepo root `bun.lock`:
+
 ```bash
 bun install --frozen-lockfile
-bun run dev
+bun --cwd source/applications/website run dev
 ```
 
 The local site runs at <http://localhost:4173>.
@@ -19,7 +21,7 @@ The local site runs at <http://localhost:4173>.
 ## Verification
 
 ```bash
-bun run check
+bun --cwd source/applications/website run check
 ```
 
 The default output is `workspace/releases/builds/website/` relative to the repository root. Set `OUTPOST_WEBSITE_DIST` only to a disposable output directory: the build replaces it. English uses canonical unprefixed
@@ -28,10 +30,9 @@ URLs; Russian, Simplified Chinese, and Persian use `/ru/`, `/zh/`, and `/fa/`.
 ## Production deployment
 
 Local verification does not deploy. The generated site is ignored by Git.
-Before publishing, verify that the host builds from `source/applications/website/`
-and serves the configured output, rather than expecting a committed `dist/`.
-Do not run `bun run deploy` for verification: it stages changes across the
-shared repository and pushes to `main`.
+Cloudflare Pages builds from the repository root (`bun install --frozen-lockfile && bun --cwd source/applications/website run build`)
+and serves `workspace/releases/builds/website/` (or `OUTPOST_WEBSITE_DIST`), rather than expecting a committed `dist/`.
+Do not run `bun run deploy` for verification: it commits changes under `source/applications/website/` and pushes to `main`.
 
 ## License
 

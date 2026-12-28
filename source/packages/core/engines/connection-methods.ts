@@ -1,14 +1,16 @@
 import { engineIds, isEngine, type EngineId } from "@outpost/shared/engines";
 import { defaultMethods, methodInputSchema, engineCapabilities, managedEdge, methodNetworks, methodSettings, parsePortRange, singletonEngine, type ConnectionMethod, type MethodSettings } from "@outpost/shared/connection-methods";
 import { protocols } from "@outpost/shared/protocols";
+import { publicAddress } from "@outpost/diagnostics/probes";
+import { isIP } from "node:net";
 import type { OutpostDatabase } from "../db/database";
 import { config } from "../config";
 import { ServiceError } from "../errors";
 import { JournalService } from "../observability/journal";
-import {engineApi} from "./engine-api";
+import { engineApi } from "./engine-api";
 
 const paths = () => ({ xhttp: config.xhttpPath, grpc: config.grpcService });
-const reservedPorts = [8181, 8443, 10000, 10001, ...Object.values(engineApi).map((address) => Number(address.split(":")[1]))];
+const reservedPorts = () => [config.port, 8181, 8443, 10000, 10001, ...Object.values(engineApi).map((address) => Number(address.split(":")[1]))];
 const extraOptionKeys = [
   "obfs", "masqueradeUrl", "hopPorts", "minHopInterval", "maxHopInterval",
   "awgProfile", "fragment", "quic", "congestionController",
@@ -123,7 +125,8 @@ export class ConnectionMethodStore {
       Object.fromEntries(engineCapabilities[engine].map((protocol) => {
         const settings = methodSettings(engine, protocol, paths());
         if (!managedEdge({ engine }) && !singletonEngine(engine)) {
-          while (reservedPorts.includes(settings.port) || items.some((method) => method.settings.port === settings.port && methodNetworks(method).some((network) => protocols[protocol].networks.includes(network)))) settings.port++;
+          const reserved = reservedPorts();
+          while (reserved.includes(settings.port) || items.some((method) => method.settings.port === settings.port && methodNetworks(method).some((network) => protocols[protocol].networks.includes(network)))) settings.port++;
         }
         return [protocol, settings];
       })),
@@ -174,7 +177,8 @@ export class ConnectionMethodService extends ConnectionMethodStore {
     const expected = methodSettings(method.engine, method.protocol, paths());
     if (managedEdge(method) && (method.settings.port !== expected.port || method.settings.path !== expected.path)) throw new ServiceError(400, "This listener uses the managed HTTPS edge address and path", undefined, "method.managed_edge");
     if (!managedEdge(method) && method.settings.port < 1024 && !(method.engine === "hysteria" && method.settings.port === 443)) throw new ServiceError(400, "Use an unprivileged public port (1024–65535)", undefined, "method.invalid_port");
-    if (reservedPorts.includes(method.settings.port)) throw new ServiceError(409, "Port is reserved for an existing service", undefined, "method.reserved_port");
+    const reserved = reservedPorts();
+    if (reserved.includes(method.settings.port)) throw new ServiceError(409, "Port is reserved for an existing service", undefined, "method.reserved_port");
     if (method.protocol === "xhttp" && !/^\/[A-Za-z0-9_./-]+$/.test(method.settings.path ?? "")) throw new ServiceError(400, "Invalid XHTTP path", undefined, "method.invalid_xhttp_path");
     if (method.protocol === "grpc" && !/^[A-Za-z0-9_.-]+$/.test(method.settings.path ?? "")) throw new ServiceError(400, "Invalid gRPC service name", undefined, "method.invalid_grpc_path");
     if (method.settings.path && !["xhttp", "grpc"].includes(method.protocol)) throw new ServiceError(400, "This protocol has no transport path", undefined, "method.unused_path");
@@ -189,14 +193,17 @@ export class ConnectionMethodService extends ConnectionMethodStore {
       let validUrl = false;
       try {
         const parsed = new URL(masqueradeUrl);
-        validUrl = parsed.protocol === "https:" && !parsed.username && !parsed.password && Boolean(parsed.hostname);
+        const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+        const ipVersion = isIP(host);
+        const safeHost = ipVersion ? publicAddress(host) : (host !== "localhost" && !host.endsWith(".localhost") && !host.endsWith(".local") && !host.endsWith(".internal"));
+        validUrl = parsed.protocol === "https:" && !parsed.username && !parsed.password && Boolean(host) && safeHost;
       } catch { validUrl = false; }
-      if (!validUrl) throw new ServiceError(400, "Masquerade URL must be a valid https:// URL or 'local'", undefined, "method.invalid_masquerade");
+      if (!validUrl) throw new ServiceError(400, "Masquerade URL must be a valid public https:// URL or 'local'", undefined, "method.invalid_masquerade");
     }
     if (hopPorts) {
       const range = parsePortRange(hopPorts);
       if (!range) throw new ServiceError(400, "Port hopping range must look like 20000-29999 within 1024-65535 (max span 10000)", undefined, "method.invalid_hop_ports");
-      if (reservedPorts.some((port) => port >= range.start && port <= range.end)) throw new ServiceError(409, "Port hopping range overlaps a reserved port", undefined, "method.reserved_port");
+      if (reserved.some((port) => port >= range.start && port <= range.end)) throw new ServiceError(409, "Port hopping range overlaps a reserved port", undefined, "method.reserved_port");
       if (method.enabled && peers.some((item) => {
         if (!item.enabled || !methodNetworks(item).includes("udp")) return false;
         if (item.settings.port >= range.start && item.settings.port <= range.end) return true;
@@ -204,7 +211,7 @@ export class ConnectionMethodService extends ConnectionMethodStore {
         return Boolean(peerRange && range.start <= peerRange.end && peerRange.start <= range.end);
       })) throw new ServiceError(409, "Port hopping range overlaps another enabled UDP listener", undefined, "method.port_conflict");
     }
-    if (minHopInterval !== undefined && maxHopInterval !== undefined && minHopInterval > maxHopInterval) {
+    if (maxHopInterval !== undefined && (minHopInterval ?? 30) > maxHopInterval) {
       throw new ServiceError(400, "Minimum hop interval must not exceed maximum hop interval", undefined, "method.invalid_hop_interval");
     }
     if (awgProfile !== undefined && method.protocol !== "amneziawg") throw new ServiceError(400, "AmneziaWG profile applies only to AmneziaWG", undefined, "method.unused_option");
@@ -244,13 +251,23 @@ export class ConnectionMethodService extends ConnectionMethodStore {
         });
       })();
     } catch (error) {
-      if (engine) await this.apply(engine, before);
+      if (engine) {
+        try { await this.apply(engine, before); } catch {}
+      }
       throw error;
     }
     if (engine && this.natChanged(engine, before, next)) {
       // engine-nat-redirects reads persisted methods from SQLite; re-running
       // apply hits the FilesEqual path and refreshes iptables/NAT without restart.
-      await this.apply(engine, next);
+      try {
+        await this.apply(engine, next);
+      } catch (error) {
+        try {
+          this.replace(before);
+          await this.apply(engine, before);
+        } catch {}
+        throw error;
+      }
     }
   }
 

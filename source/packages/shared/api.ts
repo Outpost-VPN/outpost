@@ -4,6 +4,19 @@ export type ApiOptions = {
   timeoutMs?: number;
 };
 
+export class OutpostApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly code?: string,
+    readonly details?: unknown,
+    readonly requestId?: string,
+  ) {
+    super(`Outpost API ${status}: ${message}`);
+    this.name = "OutpostApiError";
+  }
+}
+
 export class OutpostApi {
   constructor(
     private options: ApiOptions,
@@ -14,7 +27,9 @@ export class OutpostApi {
     const headers = new Headers({ accept: "application/json" });
     if (body !== undefined) headers.set("content-type", "application/json");
     if (this.options.token) headers.set("authorization", `Bearer ${this.options.token}`);
-    const response = await this.fetcher(new Request(new URL(path, ensureSlash(this.options.url)), {
+    const base = new URL(ensureSlash(this.options.url));
+    const relativePath = base.pathname !== "/" ? path.replace(/^\/+/, "") : path;
+    const response = await this.fetcher(new Request(new URL(relativePath, base), {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -23,8 +38,8 @@ export class OutpostApi {
     const text = await response.text();
     const payload = text ? safeJson(text) : null;
     if (!response.ok) {
-      const message = errorMessage(payload, text, response.statusText);
-      throw new Error(`Outpost API ${response.status}: ${message}`);
+      const info = errorInfo(payload, text, response.statusText);
+      throw new OutpostApiError(response.status, info.message, info.code, info.details, info.requestId);
     }
     return payload as T;
   }
@@ -44,11 +59,24 @@ function safeJson(value: string): unknown {
   try { return JSON.parse(value); } catch { return value; }
 }
 
-function errorMessage(payload: unknown, text: string, statusText: string) {
+function errorInfo(payload: unknown, text: string, statusText: string) {
   if (payload && typeof payload === "object") {
-    const error = payload as { message?: unknown; error?: { message?: unknown } };
-    if (typeof error.message === "string" && error.message) return error.message;
-    if (typeof error.error?.message === "string" && error.error.message) return error.error.message;
+    const body = payload as {
+      message?: unknown;
+      code?: unknown;
+      details?: unknown;
+      requestId?: unknown;
+      error?: { message?: unknown; code?: unknown; details?: unknown; requestId?: unknown };
+    };
+    const nested = body.error && typeof body.error === "object" ? body.error : undefined;
+    const message = (typeof body.message === "string" && body.message)
+      || (typeof nested?.message === "string" && nested.message)
+      || text
+      || statusText;
+    const code = typeof body.code === "string" ? body.code : typeof nested?.code === "string" ? nested.code : undefined;
+    const details = body.details !== undefined ? body.details : nested?.details;
+    const requestId = typeof body.requestId === "string" ? body.requestId : typeof nested?.requestId === "string" ? nested.requestId : undefined;
+    return { message, code, details, requestId };
   }
-  return text || statusText;
+  return { message: text || statusText };
 }

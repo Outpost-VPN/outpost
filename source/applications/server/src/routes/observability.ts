@@ -51,7 +51,7 @@ export function registerObservabilityRoutes(
 
   router.get("/api/v1/dashboard", "owner", async (ctx) => {
     const recentOperations = localizePresentation(operations.list().slice(0, 5), ctx.language);
-    const systemState = localizePresentation(await system.state(), ctx.language);
+    const systemState = localizePresentation(await system.state(ctx.language, { includeTransportSecrets: true }), ctx.language);
     return json({
       revision: dashboardEvents.revision,
       auth: auth.state(),
@@ -121,10 +121,22 @@ function dashboardEventStream(dashboardEvents: DashboardEvents) {
   let unsubscribe = () => {};
   let timer: ReturnType<typeof setInterval> | undefined;
   const encoder = new TextEncoder();
+  const cleanup = () => {
+    unsubscribe();
+    unsubscribe = () => {};
+    if (timer) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+  };
   const stream = new ReadableStream({
     start: (controller) => {
       const push = (event: ReturnType<DashboardEvents["publish"]>) => {
-        controller.enqueue(encoder.encode(`id: ${event.revision}\nevent: snapshot\ndata: ${JSON.stringify(event)}\n\n`));
+        try {
+          controller.enqueue(encoder.encode(`id: ${event.revision}\nevent: snapshot\ndata: ${JSON.stringify(event)}\n\n`));
+        } catch {
+          cleanup();
+        }
       };
       unsubscribe = dashboardEvents.subscribe(push);
       controller.enqueue(
@@ -140,15 +152,11 @@ function dashboardEventStream(dashboardEvents: DashboardEvents) {
             ),
           );
         } catch {
-          unsubscribe();
-          if (timer) clearInterval(timer);
+          cleanup();
         }
       }, 15_000);
     },
-    cancel: () => {
-      unsubscribe();
-      if (timer) clearInterval(timer);
-    },
+    cancel: cleanup,
   });
   return new Response(stream, {
     headers: {

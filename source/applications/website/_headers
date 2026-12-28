@@ -11,3 +11,15 @@
 
 /assets/*
   Cache-Control: public, max-age=3600
+
+/og.png
+  Cache-Control: public, max-age=3600
+
+/favicon-v2.png
+  Cache-Control: public, max-age=86400
+
+/favicon-v2-32.png
+  Cache-Control: public, max-age=86400
+
+/apple-touch-icon.png
+  Cache-Control: public, max-age=86400

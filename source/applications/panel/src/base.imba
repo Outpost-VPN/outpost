@@ -28,6 +28,9 @@ global css html
 	--outpost-auth-start: blue1
 	--outpost-auth-end: blue2
 	--outpost-white: hsl(0deg, 0%, 100%)
+	--inline-dir: 1
+	--inline-start-side: left
+	--inline-end-side: right
 
 	box-sizing: border-box
 	min-height: 100%
@@ -44,31 +47,24 @@ global css html
 		min-height: 100vh
 		background: #FFFFFF
 
+	&[dir="rtl"]
+		--inline-dir: -1
+		--inline-start-side: right
+		--inline-end-side: left
+
 	&[dir="rtl"] body
 		direction: rtl
 
-	&[dir="rtl"] code, &[dir="rtl"] pre, &[dir="rtl"] samp, &[dir="rtl"] kbd, &[dir="rtl"] input[type="url"], &[dir="rtl"] .mono, &[dir="rtl"] .technical, &[dir="rtl"] .system-value, &[dir="rtl"] .profile-value, &[dir="rtl"] .dns-value, &[dir="rtl"] .cm-editor
+	&[dir="rtl"] code, &[dir="rtl"] pre, &[dir="rtl"] samp, &[dir="rtl"] kbd, &[dir="rtl"] input[type="url"], &[dir="rtl"] .mono, &[dir="rtl"] .technical, &[dir="rtl"] .cm-editor
 		direction: ltr
 		unicode-bidi: isolate
 		text-align: left
 
+	&[dir="rtl"] outpost-home-traffic .chart-dates span, &[dir="rtl"] outpost-home-traffic .chart-scale span
+		direction: rtl
+
 	&[dir="rtl"] .ph-arrow-right, &[dir="rtl"] .ph-arrow-left, &[dir="rtl"] .ph-caret-right, &[dir="rtl"] .ph-caret-left, &[dir="rtl"] .ph-arrow-square-out
 		transform: scaleX(-1)
-
-	@media(min-width: 621px)
-		&[dir="rtl"] outpost-sidebar
-			inset: 0 0 0 auto
-		&[dir="rtl"] outpost-shell > main@force
-			margin-left: 0
-			margin-right: 300px
-
-	@media(max-width: 900px)
-		&[dir="rtl"] outpost-shell > main@force
-			margin-right: 82px
-
-	@media(max-width: 620px)
-		&[dir="rtl"] outpost-shell > main@force
-			margin-right: 0
 
 	button, input, select, textarea
 		font: inherit
@@ -198,7 +194,8 @@ global css html
 
 	.outpost-modal-backdrop
 		pos: fixed
-		inset: 0
+		inset-block: 0
+		inset-inline: 0
 		z-index: 210
 		display: grid
 		place-items: center

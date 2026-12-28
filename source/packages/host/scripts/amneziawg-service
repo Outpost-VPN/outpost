@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 interface=outpost-awg
 root=/opt/outpost/engines/amneziawg/current
-snapshot=/etc/outpost/engines/amneziawg.json
+snapshot=${1:-/etc/outpost/engines/amneziawg.json}
 native=$(mktemp)
 child=
 cleanup() {

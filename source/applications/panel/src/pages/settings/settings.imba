@@ -64,8 +64,13 @@ tag outpost-settings-select
 		const menu = self.querySelector('.menu')
 		return unless trigger and menu
 		const rect = trigger.getBoundingClientRect!
-		const room = window.innerHeight - rect.bottom
-		above = room < menu.offsetHeight + 12 and rect.top > room
+		const container = self.closest('.outpost-modal-body')
+		const bounds = container ? container.getBoundingClientRect! : null
+		const bottomBound = bounds ? Math.min(window.innerHeight, bounds.bottom) : window.innerHeight
+		const topBound = bounds ? Math.max(0, bounds.top) : 0
+		const room = bottomBound - rect.bottom
+		const topRoom = rect.top - topBound
+		above = room < menu.offsetHeight + 12 and topRoom > room
 		imba.commit!
 
 	def close
@@ -105,21 +110,21 @@ tag outpost-settings-select
 	css self
 		d:block pos:relative miw:0
 		&.open zi:90
-		.trigger w:100% h:42px box-sizing:border-box d:grid gtc:minmax(0, 1fr) 14px ai:center g:8px p:0 12px bd:1px solid var(--outpost-line) rd:9px bgc:var(--outpost-white) c:var(--outpost-text) ta:left fs:13px fw:550 cursor:pointer tween:border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease
+		.trigger w:100% h:42px box-sizing:border-box d:grid gtc:minmax(0, 1fr) 14px ai:center g:8px p:0 12px bd:1px solid var(--outpost-line) rd:9px bgc:var(--outpost-white) c:var(--outpost-text) ta:start fs:13px fw:550 cursor:pointer tween:border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease
 		.trigger bc@hover:var(--outpost-brand) bgc@hover:var(--outpost-soft)
-		.trigger@disabled cur:default o:.62
+		.trigger@disabled cursor:default o:.62
 		.trigger@disabled bc@hover:var(--outpost-line) bgc@hover:var(--outpost-white)
 		.trigger > span of:hidden text-overflow:ellipsis white-space:nowrap
 		.trigger > outpost-icon c:var(--outpost-muted) fs:13px tween:transform 150ms ease
 		&.open .trigger bc:var(--outpost-brand) bxs:0 0 0 2px var(--outpost-auth-start)
 		&.open .trigger > outpost-icon transform:rotate(180deg)
-		.menu pos:absolute t:calc(100% + 6px) l:0 zi:80 w:100% miw:250px p:6px bd:1px solid var(--outpost-line) rd:11px bgc:var(--outpost-white) bxs:0 16px 36px black/15 ease:180ms cubic-bezier(.22,1,.36,1) o@off:0 y@off:-6px scale@off:.98 transform-origin:top left box-sizing:border-box
-		&.above .menu t:auto b:calc(100% + 6px) y@off:6px transform-origin:bottom left
+		.menu pos:absolute t:calc(100% + 6px) inset-inline-start:0 zi:80 w:100% miw:250px p:6px bd:1px solid var(--outpost-line) rd:11px bgc:var(--outpost-white) bxs:0 16px 36px black/15 ease:180ms cubic-bezier(.22,1,.36,1) o@off:0 y@off:-6px scale@off:.98 transform-origin:top var(--inline-start-side) box-sizing:border-box
+		&.above .menu t:auto b:calc(100% + 6px) y@off:6px transform-origin:bottom var(--inline-start-side)
 		.search h:38px d:grid gtc:18px minmax(0,1fr) ai:center g:7px px:9px mb:5px bd:1px solid var(--outpost-line) rd:8px bgc:var(--outpost-white) c:var(--outpost-muted)
 		.search outpost-icon fs:15px
 		.search input w:100% miw:0 p:0 bd:0 ol:none bgc:transparent c:var(--outpost-text) fs:12px
 		.options mah:244px ofy:auto d:grid g:2px
-		.option w:100% mih:38px d:grid gtc:minmax(0,1fr) 16px ai:center g:8px p:7px 9px bd:0 rd:7px bgc:var(--outpost-white) c:var(--outpost-text) ta:left fs:12px cur:pointer
+		.option w:100% mih:38px d:grid gtc:minmax(0,1fr) 16px ai:center g:8px p:7px 9px bd:0 rd:7px bgc:var(--outpost-white) c:var(--outpost-text) ta:start fs:12px cursor:pointer
 		.option bgc@hover:var(--outpost-soft)
 		.option.active bgc:var(--outpost-auth-start) c:var(--outpost-brand)
 		.option span of:hidden text-overflow:ellipsis white-space:nowrap
@@ -129,6 +134,7 @@ tag outpost-settings-select
 tag outpost-settings
 	store = null
 	busy = null
+	error = null
 	zones = []
 	draft = {period: '30d', language: 'en', timezone: 'UTC', channel: 'stable'}
 
@@ -162,7 +168,7 @@ tag outpost-settings
 	get working? do preparing? or applying?
 
 	get summary
-		return t(operation.message) if applying? and operation.message and operation.message.startsWith('operation.update_')
+		return t(operation.message) if applying? and operation.message
 		return t('settings.update.installing', {version: update.latest}) if applying?
 		return t('settings.update.preparing') if preparing?
 		return update.error if update.status == 'failed' and update.error
@@ -196,8 +202,11 @@ tag outpost-settings
 
 	def check
 		busy = 'check'
+		error = null
 		try
 			store.data.system.updates = await store.api('POST', '/api/v1/updates/check')
+		catch issue
+			error = issue.message
 		finally
 			busy = null
 			imba.commit!
@@ -208,8 +217,11 @@ tag outpost-settings
 	def period value
 		draft.period = value
 		busy = 'period'
+		error = null
 		try
 			await store.period(value)
+		catch issue
+			error = issue.message
 		finally
 			busy = null
 			imba.commit!
@@ -217,33 +229,45 @@ tag outpost-settings
 	def language value
 		const previous = currentLanguage!
 		draft.language = value
-		setLanguage(value)
+		error = null
+		await setLanguage(value)
 		store.title!
 		busy = 'language'
 		try
 			await store.mutate('PATCH', '/api/v1/me', {language: value})
 		catch issue
-			setLanguage(previous)
+			await setLanguage(previous)
+			store.title!
 			draft.language = previous
-			throw issue
+			error = issue.message
 		finally
 			busy = null
 			imba.commit!
 
 	def timezone value
+		const previous = draft.timezone
 		draft.timezone = value
 		busy = 'timezone'
+		error = null
 		try
 			await store.mutate('PATCH', '/api/v1/me', {timezone: value})
+		catch issue
+			draft.timezone = previous
+			error = issue.message
 		finally
 			busy = null
 			imba.commit!
 
 	def channel value
+		const previous = draft.channel
 		draft.channel = value
 		busy = 'channel'
+		error = null
 		try
 			await store.mutate('PATCH', '/api/v1/settings', {system: {updateChannel: value}})
+		catch issue
+			draft.channel = previous
+			error = issue.message
 		finally
 			busy = null
 			imba.commit!
@@ -253,6 +277,8 @@ tag outpost-settings
 			<small> t('Параметры')
 			<h1> t('Настройки панели')
 			<p> t('Подключение, интерфейс и обслуживание')
+		if error
+			<div.outpost-error role="alert" [mt:16px]> error
 		<div.settings-layout>
 			<section.outpost-card.system-strip>
 				<div.system-item.certificate .warning=(tls.status != 'valid')>
@@ -266,7 +292,7 @@ tag outpost-settings
 					<div.system-copy>
 						<small> t('Адрес панели')
 						<div.system-value>
-							<strong title=store.data.system.domain> store.data.system.domain
+							<strong.technical title=store.data.system.domain> store.data.system.domain
 						<span> "IPv4 {store.data.system.address or '—'} · HTTPS · TCP 443"
 				<div.system-item.version>
 					<span.system-mark>
@@ -276,7 +302,7 @@ tag outpost-settings
 					<div.system-copy>
 						<small> t('Версия панели')
 						<div.system-value>
-							<strong> store.data.system.version
+							<strong.technical> store.data.system.version
 							unless update.available or working?
 								<button.system-action type="button" disabled=busy @click=check>
 									<outpost-icon name="arrows-clockwise" .checking=(busy == 'check')>
@@ -361,13 +387,13 @@ tag outpost-settings
 		.settings-layout d:grid g:18px mt:24px
 		.system-strip d:grid gtc:minmax(0,.75fr) minmax(0,1.4fr) minmax(260px,.85fr) px:18px
 		.system-item mih:112px d:grid gtc:42px minmax(0,1fr) ai:center g:13px px:18px
-		.system-item + .system-item border-left:1px solid var(--outpost-line)
+		.system-item + .system-item border-inline-start:1px solid var(--outpost-line)
 		.system-item.address px:26px
 		.system-mark s:42px d:grid ja:center rd:10px bgc:var(--outpost-success-soft) c:var(--outpost-success) fs:20px
 		.system-item.warning .system-mark bgc:color-mix(in srgb, var(--outpost-warning) 10%, var(--outpost-white)) c:var(--outpost-warning)
 		.system-item.address .system-mark, .system-item.version .system-mark bgc:var(--outpost-auth-start) c:var(--outpost-brand)
 		.version .system-mark pos:relative
-		.version .system-mark .notice pos:absolute t:-3px r:-3px s:10px rd:full bd:2px solid var(--outpost-white) bgc:var(--outpost-danger)
+		.version .system-mark .notice pos:absolute t:-3px inset-inline-end:-3px s:10px rd:full bd:2px solid var(--outpost-white) bgc:var(--outpost-danger)
 		.system-copy miw:0
 		.system-copy > small, .system-copy > strong, .system-copy > span d:block
 		.system-copy > small c:var(--outpost-muted) fs:10px
@@ -411,24 +437,17 @@ tag outpost-settings
 		.step-copy > strong c:var(--outpost-text) fs:11px fw:700 lh:1.35
 		.step-copy > small mt:3px c:var(--outpost-muted) fs:9px fw:500 lh:1.4
 		.step-copy > small.domain-hint d:block
-		.dns-record pos:relative d:inline-flex mx:3px p:0 bd:0 border-bottom:1px dotted var(--outpost-brand) bgc:transparent c:var(--outpost-brand) ff:inherit fs:inherit fw:inherit lh:inherit cur:help
+		.dns-record pos:relative d:inline-flex mx:3px p:0 bd:0 border-bottom:1px dotted var(--outpost-brand) bgc:transparent c:var(--outpost-brand) ff:inherit fs:inherit fw:inherit lh:inherit cursor:pointer
 		.dns-record@hover c:var(--outpost-brand-dark)
 		.dns-record@focus-visible ol:2px solid var(--outpost-brand-soft) olo:2px rd:3px
-		.address-tooltip pos:absolute b:calc(100% + 7px) l:0 zi:10 w:max-content maw:220px p:6px 8px rd:6px bgc:var(--outpost-navy) c:white fs:9px fw:600 lh:1.3 white-space:normal overflow-wrap:anywhere o:0 pe:none transform:translateY(3px) tween:opacity 140ms ease, transform 140ms ease
+		.address-tooltip pos:absolute b:calc(100% + 7px) inset-inline-start:0 zi:10 w:max-content maw:220px p:6px 8px rd:6px bgc:var(--outpost-navy) c:white fs:9px fw:600 lh:1.3 white-space:normal overflow-wrap:anywhere o:0 pe:none transform:translateY(3px) tween:opacity 140ms ease, transform 140ms ease
 		.dns-record@hover .address-tooltip, .dns-record@focus-visible .address-tooltip o:1 transform:translateY(0)
 		.transfer-result d:grid gtc:24px minmax(0,1fr) ai:center g:8px mt:auto p:10px rd:9px bgc:var(--outpost-success-soft) c:var(--outpost-text) fs:10px fw:650 lh:1.4
 		.transfer-result outpost-icon s:24px d:grid ja:center rd:full bgc:white c:var(--outpost-success) fs:15px
 		@media(max-width: 1280px)
 			.system-strip gtc:1fr px:18px
 			.system-item px:0
-			.system-item + .system-item border-left:0 border-top:1px solid var(--outpost-line)
-			.content-grid gtc:1fr
-		@media(max-width: 900px)
-			.content-grid gtc:minmax(0,2.15fr) minmax(260px,.85fr)
-		@media(max-width: 820px)
-			.system-strip gtc:1fr px:18px
-			.system-item px:0
-			.system-item + .system-item border-left:0 border-top:1px solid var(--outpost-line)
+			.system-item + .system-item border-inline-start:0 border-top:1px solid var(--outpost-line)
 			.content-grid gtc:1fr
 		@media(max-width: 680px)
 			.settings-header h1 fs:31px
