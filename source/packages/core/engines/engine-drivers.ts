@@ -20,8 +20,8 @@ export interface EngineDriver {
 export function renderHysteriaTemplate(template: string): string {
   assertValidTemplate("hysteria", template);
   const rendered = template
-    .replace("{{OUTPOST_TLS_CERT}}", () => `/etc/letsencrypt/live/${config.domain}/fullchain.pem`)
-    .replace("{{OUTPOST_TLS_KEY}}", () => `/etc/letsencrypt/live/${config.domain}/privkey.pem`)
+    .replace("{{OUTPOST_TLS_CERT}}", () => "/run/credentials/hysteria-server.service/tls-fullchain.pem")
+    .replace("{{OUTPOST_TLS_KEY}}", () => "/run/credentials/hysteria-server.service/tls-privkey.pem")
     .replace("{{OUTPOST_AUTH_URL}}", () => "http://127.0.0.1:8181/internal/hysteria/auth")
     .replace("{{OUTPOST_STATS_LISTEN}}", () => engineApi.hysteria)
     .replace("{{OUTPOST_STATS_SECRET}}", () => config.hysteriaStatsSecret);

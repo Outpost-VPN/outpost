@@ -140,6 +140,7 @@ install -d -o root -g root -m 0755 /opt/outpost/releases /opt/outpost/engines
 install -d -o outpost -g outpost -m 0700 /var/lib/outpost /var/lib/outpost/incoming /var/lib/outpost/runtime
 install -d -o root -g root -m 0755 "$acme_webroot"
 install -d -o root -g outpost -m 0750 /etc/outpost /etc/outpost/engines
+install -d -o root -g root -m 0700 /etc/outpost/tls
 
 test ! -e "/opt/outpost/releases/$version" || { echo "Release $version already exists" >&2; exit 1; }
 cp -a "$release_dir" "/opt/outpost/releases/$version"
@@ -202,6 +203,9 @@ rm -f "$acme_webroot/.well-known/acme-challenge/outpost-probe"
   --webroot-path "$acme_webroot" \
   --cert-name "$public_ip" \
   --ip-address "$public_ip"
+
+install -o root -g root -m 0600 "/etc/letsencrypt/live/$public_ip/fullchain.pem" /etc/outpost/tls/fullchain.pem
+install -o root -g root -m 0600 "/etc/letsencrypt/live/$public_ip/privkey.pem" /etc/outpost/tls/privkey.pem
 
 sed -e "s|__PUBLIC_IP__|$public_ip|g" \
   /opt/outpost/current/infra/nginx/outpost-setup.conf.template >/etc/nginx/sites-available/outpost

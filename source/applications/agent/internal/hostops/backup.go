@@ -441,6 +441,9 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 	}
 	armed := false
 	hadDatabase := false
+	syncTLS := false
+	var tlsCertPrev, tlsKeyPrev []byte
+	var hadTLSMirror bool
 	var nginxWasActive, outpostWasActive, xrayWasActive, hysteriaWasActive, firewallWasEnabled bool
 
 	defer func() {
@@ -491,6 +494,9 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 			}
 		}
 		_ = AtomicCopyFile(filepath.Join(restoreTmp, "current.nginx.conf"), NginxSitePath, 0644, "root", "root")
+		if syncTLS {
+			_ = RestoreTLSMirror(ctx, tlsCertPrev, tlsKeyPrev, hadTLSMirror)
+		}
 		_ = ApplyEngineFirewall(ctx, "--all")
 		if !firewallWasEnabled {
 			_, _ = Systemctl(ctx, "disable", "outpost-firewall")
@@ -610,7 +616,11 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 	if err != nil {
 		return "", err
 	}
-	if !strings.Contains(string(hysteriaBytes), statsSecret) || !strings.Contains(string(hysteriaBytes), "/etc/letsencrypt/live/"+currentDomain+"/") {
+	hysteriaText := string(hysteriaBytes)
+	hasTLSCredential := strings.Contains(hysteriaText, "/run/credentials/hysteria-server.service/tls-")
+	hasTLSMirror := strings.Contains(hysteriaText, TLSMirrorDir+"/")
+	hasLetsEncrypt := strings.Contains(hysteriaText, "/etc/letsencrypt/live/")
+	if !strings.Contains(hysteriaText, statsSecret) || (!hasTLSCredential && !hasTLSMirror && !hasLetsEncrypt) {
 		return "", errors.New("Backup Hysteria config does not match environment")
 	}
 	if out, err := RunCmd(ctx, "/opt/outpost/engines/xray/current/xray", "run", "-test", "-config", filepath.Join(restoreTmp, "config", "engines", "xray.json")); err != nil {
@@ -700,6 +710,14 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 	if err := copyFileRaw(NginxSitePath, filepath.Join(restoreTmp, "current.nginx.conf"), 0644); err != nil {
 		return "", err
 	}
+	liveTLSDir := filepath.Join("/etc/letsencrypt/live", currentDomain)
+	syncTLS = FileExists(filepath.Join(liveTLSDir, "fullchain.pem")) && FileExists(filepath.Join(liveTLSDir, "privkey.pem"))
+	if syncTLS {
+		tlsCertPrev, tlsKeyPrev, hadTLSMirror, err = SnapshotTLSMirror(TLSMirrorDir)
+		if err != nil {
+			return "", err
+		}
+	}
 	armed = true
 
 	stopArgs := append([]string{"stop", "outpost", "hysteria-server", "xray", "nginx"}, optionalServices...)
@@ -750,6 +768,11 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 	}
 	if err := AtomicWriteBytes(NginxSitePath, []byte(renderedNginx), 0644, "root", "root"); err != nil {
 		return "", err
+	}
+	if syncTLS {
+		if err := SyncTLSMirror(ctx, currentDomain); err != nil {
+			return "", err
+		}
 	}
 
 	if _, err := Outpostctl(ctx, OutpostctlBin, ProdOutpostEnv(), "migrate"); err != nil {

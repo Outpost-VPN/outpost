@@ -121,6 +121,20 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 	}
 	hysteriaWasActive := IsServiceActive(ctx, "hysteria-server")
 	xrayWasActive := IsServiceActive(ctx, "xray")
+	currentDomain, domainErr := ReadEnvValue(EnvFile, "OUTPOST_DOMAIN")
+	syncTLS := false
+	var tlsCertPrev, tlsKeyPrev []byte
+	var hadTLSMirror bool
+	if domainErr == nil && (ValidDomain(currentDomain) || ValidIPv4(currentDomain)) {
+		liveDir := filepath.Join("/etc/letsencrypt/live", currentDomain)
+		if FileExists(filepath.Join(liveDir, "fullchain.pem")) && FileExists(filepath.Join(liveDir, "privkey.pem")) {
+			tlsCertPrev, tlsKeyPrev, hadTLSMirror, err = SnapshotTLSMirror(TLSMirrorDir)
+			if err != nil {
+				return "", err
+			}
+			syncTLS = true
+		}
+	}
 
 	if err := extractReleaseTarGz(stagedArchive, extractDir); err != nil {
 		return "", err
@@ -295,6 +309,9 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 		if hadRenewalHook {
 			_ = AtomicCopyFile(renewalHookPrevious, RenewalHookPath, 0755, "root", "root")
 		}
+		if syncTLS {
+			_ = RestoreTLSMirror(ctx, tlsCertPrev, tlsKeyPrev, hadTLSMirror)
+		}
 		_, _ = Systemctl(ctx, "daemon-reload")
 		_ = ApplyEngineFirewall(ctx, "--all")
 		for _, snap := range optionals {
@@ -321,6 +338,11 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 	}
 	if err := AtomicWriteBytes(EnvFile, nextEnvBytes, 0640, "root", "outpost"); err != nil {
 		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
+	}
+	if syncTLS {
+		if err := SyncTLSMirror(ctx, currentDomain); err != nil {
+			return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
+		}
 	}
 	nextUnitPaths, err := filepath.Glob(filepath.Join(next, "infra", "systemd", "*.service"))
 	if err != nil {

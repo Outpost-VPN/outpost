@@ -37,6 +37,30 @@ trafficStats:
   secret: {{OUTPOST_STATS_SECRET}}
 acl:
   inline:
+    - reject(all, udp/443)
+masquerade:
+  type: proxy
+  proxy:
+    url: https://news.ycombinator.com/
+    rewriteHost: true
+`.trim();
+
+const hysteriaPresetV3 = `${hysteriaPresetV2}\nspeedTest: true`;
+
+const hysteriaPresetV4 = `
+listen: :443
+tls:
+  cert: {{OUTPOST_TLS_CERT}}
+  key: {{OUTPOST_TLS_KEY}}
+auth:
+  type: http
+  http:
+    url: {{OUTPOST_AUTH_URL}}
+trafficStats:
+  listen: {{OUTPOST_STATS_LISTEN}}
+  secret: {{OUTPOST_STATS_SECRET}}
+acl:
+  inline:
     - reject(0.0.0.0/8)
     - reject(127.0.0.0/8)
     - reject(10.0.0.0/8)
@@ -54,9 +78,8 @@ masquerade:
   proxy:
     url: https://news.ycombinator.com/
     rewriteHost: true
+speedTest: true
 `.trim();
-
-const hysteriaPresetV3 = `${hysteriaPresetV2}\nspeedTest: true`;
 
 const xrayPresetV1 = JSON.stringify({
   log: { loglevel: "warning" },
@@ -168,7 +191,7 @@ export const defaultSingBoxTemplate = JSON.stringify({...JSON.parse(singBoxPrese
 export const defaultAmneziaTemplate = JSON.stringify({ server: "{{OUTPOST_AWG_SERVER}}", peers: "{{OUTPOST_AWG_PEERS}}" }, null, 2);
 
 const presets: Record<EngineName, ReadonlyMap<number, string>> = {
-  hysteria: new Map([[1, hysteriaPresetV1], [2, hysteriaPresetV2], [3, hysteriaPresetV3]]),
+  hysteria: new Map([[1, hysteriaPresetV1], [2, hysteriaPresetV2], [3, hysteriaPresetV3], [4, hysteriaPresetV4]]),
   xray: new Map([[1, xrayPresetV1], [2, xrayPresetV2]]),
   mihomo: new Map([[1, defaultMihomoTemplate]]),
   "sing-box": new Map([[1, singBoxPresetV1], [2, defaultSingBoxTemplate]]),
@@ -176,14 +199,14 @@ const presets: Record<EngineName, ReadonlyMap<number, string>> = {
 };
 
 export const currentEnginePresetVersions: Record<EngineName, number> = {
-  hysteria: 3,
+  hysteria: 4,
   xray: 2,
   mihomo: 1,
   "sing-box": 2,
   amneziawg: 1,
 };
 
-export const defaultHysteriaTemplate = hysteriaPresetV3;
+export const defaultHysteriaTemplate = hysteriaPresetV4;
 export const defaultXrayTemplate = xrayPresetV2;
 export const defaultEngineTemplates: Record<EngineName, string> = {
   hysteria: defaultHysteriaTemplate, xray: defaultXrayTemplate,

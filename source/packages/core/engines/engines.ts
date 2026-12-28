@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { engineIds, engines, engineFile, type EngineId } from "@outpost/shared/engines";
 import type { OutpostDatabase } from "../db/database";
@@ -194,6 +194,25 @@ export class EngineConfigService {
       const active = this.active(engine);
       const currentVersion = currentEnginePresetVersions[engine];
       if (active && active.preset_version >= currentVersion) {
+        if (needsLegacyTlsPathMigration(engine)) {
+          const applied = await this.apply(
+            engine,
+            active.template,
+            credentials,
+            actor,
+            "engine.config_applied",
+            undefined,
+            active.preset_version,
+            restart[engine] ?? !engines[engine].optional,
+          );
+          results[engine] = {
+            status: "migrated",
+            presetVersion: active.preset_version,
+            currentVersion,
+            activeVersion: applied.activeVersion,
+          };
+          continue;
+        }
         results[engine] = { status: "current", presetVersion: active.preset_version, currentVersion };
         continue;
       }
@@ -297,6 +316,14 @@ export class EngineConfigService {
     try { return renderEngineConfig(engine, template, credentials, this.db.methods.list()); }
     catch { return null; }
   }
+}
+
+function needsLegacyTlsPathMigration(engine: EngineId): boolean {
+  if (config.demo || (engine !== "hysteria" && engine !== "mihomo" && engine !== "sing-box")) return false;
+  const path = join(config.configDir, "engines", engineFile(engine));
+  if (!existsSync(path)) return false;
+  const content = readFileSync(path, "utf8");
+  return (content.includes("/etc/letsencrypt/live/") || content.includes("/etc/outpost-tls/")) && !content.includes("/run/credentials/");
 }
 
 function lineDiff(before: string | null, after: string) {

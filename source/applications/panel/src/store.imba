@@ -74,8 +74,9 @@ export class Store
 		window.addEventListener 'online', do self.resume!
 		window.addEventListener 'offline', do self.stop!
 		window.addEventListener 'keydown', do(event)
-			return unless dialog
+			return if event.defaultPrevented or !dialog
 			if event.key == 'Escape'
+				return if window.document.querySelector('outpost-settings-select.open, outpost-route-select.open')
 				event.preventDefault!
 				self.close!
 			elif event.key == 'Tab'

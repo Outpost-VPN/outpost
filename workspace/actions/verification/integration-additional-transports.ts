@@ -58,11 +58,16 @@ try {
   await command([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
     "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", certificate]);
   const fingerprint = createHash("sha256").update(new X509Certificate(readFileSync(certificate)).raw).digest("hex");
-  const tlsPaths = (text: string) => text.replace(/\/etc\/letsencrypt\/live\/[^/]+\/fullchain.pem/g, certificate).replace(/\/etc\/letsencrypt\/live\/[^/]+\/privkey.pem/g, key);
+  const tlsPaths = (text: string) =>
+    text
+      .replace(/\/run\/credentials\/[^/]+\/tls-fullchain\.pem|\/etc\/(?:outpost-tls|letsencrypt\/live\/[^/]+)\/fullchain\.pem/g, certificate)
+      .replace(/\/run\/credentials\/[^/]+\/tls-privkey\.pem|\/etc\/(?:outpost-tls|letsencrypt\/live\/[^/]+)\/privkey\.pem/g, key);
   const hysteriaServer = YAML.parse(tlsPaths(renderEngine("hysteria", defaultEngineTemplates.hysteria, [credential])));
   hysteriaServer.listen = `127.0.0.1:${hysteriaPort}`;
   hysteriaServer.auth.http.url = `http://127.0.0.1:${auth.port}/`;
   hysteriaServer.trafficStats.listen = `127.0.0.1:${statsPort}`;
+  // Permit just this test fixture before the production private-network policy.
+  hysteriaServer.acl.inline.unshift("direct(127.0.0.1/32)");
   const hysteriaPath = join(directory, "hysteria-server.yaml");
   writeFileSync(hysteriaPath, YAML.stringify(hysteriaServer), { mode: 0o600 });
   processes.launch([hysteria, "server", "--config", hysteriaPath]);

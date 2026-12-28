@@ -38,7 +38,7 @@ const record = "/var/tmp/outpost-release-smoke.json";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 type Profile = {path: string; agent: string; fingerprint?: string};
 
-async function profileFingerprint(profile: Profile) {
+async function profileFingerprint(profile: Profile, normalizeLegacy = false) {
   const {config} = await import(
     resolveModule(
       "source/packages/core/config.ts",
@@ -60,6 +60,33 @@ async function profileFingerprint(profile: Profile) {
   const value = contentType === "text/yaml" ? YAML.parse(body)
     : contentType === "application/json" ? JSON.parse(body)
     : body.split("\n").filter((line) => !line.startsWith("happ://routing/")).join("\n");
+  if (normalizeLegacy) {
+    if (contentType === "application/json" && value && typeof value === "object") {
+      if (value.dns && typeof value.dns === "object" && !Array.isArray(value.dns)) {
+        delete value.dns.rules;
+        delete value.dns.final;
+      }
+      if (Array.isArray(value.route?.rules)) {
+        let start = 0;
+        while (start < value.route.rules.length) {
+          const rule = value.route.rules[start];
+          const isSniff = rule && typeof rule === "object" && !Array.isArray(rule)
+            && Object.keys(rule).length === 1 && rule.action === "sniff";
+          const isHijack = rule && typeof rule === "object" && !Array.isArray(rule)
+            && Object.keys(rule).length === 2 && rule.protocol === "dns" && rule.action === "hijack-dns";
+          if (!isSniff && !isHijack) break;
+          start += 1;
+        }
+        if (start > 0) value.route.rules = value.route.rules.slice(start);
+      }
+    } else if (contentType === "text/yaml" && value && typeof value === "object" && Array.isArray(value.rules)) {
+      value.rules = value.rules.map((rule: unknown) =>
+        typeof rule === "string" && (rule.startsWith("IP-CIDR,") || rule.startsWith("IP-CIDR6,")) && rule.endsWith(",no-resolve")
+          ? rule.slice(0, -",no-resolve".length)
+          : rule,
+      );
+    }
+  }
   function canonical(item: any): any {
     if (Array.isArray(item)) return item.map(canonical);
     return item && typeof item === "object"
@@ -115,7 +142,7 @@ try {
     // makes journalctl emit a numeric MESSAGE array, as on the production VPS.
     mkdirSync("/etc/systemd/system/hysteria-server.service.d", {recursive: true, mode: 0o755});
     writeFileSync("/etc/systemd/system/hysteria-server.service.d/release-smoke-journal.conf",
-      "[Service]\nExecStartPost=/etc/outpost/release-smoke-journal\n", {mode: 0o644});
+      "[Service]\nExecStartPost=+/etc/systemd/system/hysteria-server.service.d/release-smoke-journal.sh\n", {mode: 0o644});
     const journalRows = [
       {level: "INFO", msg: "client connected"},
       {level: "WARN", msg: "TCP error", error: "stream 4 canceled by remote with error code 0"},
@@ -124,7 +151,7 @@ try {
       {level: "INFO", msg: "client disconnected", error: "timeout: no recent network activity"},
       {level: "ERROR", msg: "TCP error", error: "timeout: no recent network activity"},
     ];
-    writeFileSync("/etc/outpost/release-smoke-journal", "#!/bin/sh\n" + journalRows.map(({level, msg, error}) => {
+    writeFileSync("/etc/systemd/system/hysteria-server.service.d/release-smoke-journal.sh", "#!/bin/sh\n" + journalRows.map(({level, msg, error}) => {
       const fields = {id: journalConnectionId, addr: "release-smoke-private-session-%s", password: "release-smoke-private-credential", ...(error ? {error} : {})};
       return `printf '\\033[36m${level}\\033[0m\\t${msg} ${JSON.stringify(fields)}\\n' "$$"\n`;
     }).join(""), {mode: 0o700});
@@ -200,7 +227,7 @@ try {
       for (const item of advancedDefinitions) profiles.push({path: `${path}/advanced/${item.id}`, agent: ""});
       profiles.push({path: `${path}/routes`, agent: ""});
     }
-    for (const profile of profiles) profile.fingerprint = await profileFingerprint(profile);
+    for (const profile of profiles) profile.fingerprint = await profileFingerprint(profile, mode === "baseline");
     writeFileSync(record, JSON.stringify({...saved, profiles}), {mode: 0o600});
     console.log(`Recorded ${profiles.length} subscription responses from ${mode === "baseline" ? "the actual beta.4 server" : "the full restore source"}`);
   } else if (mode === "diagnostics") {
@@ -265,7 +292,7 @@ try {
     if (mode === "restored" && restoreIdentity() !== saved.restoreIdentity) throw new Error("Restored credentials, methods or routes changed");
     if (!saved.profiles?.length) throw new Error("Missing baseline subscription responses");
     for (const profile of saved.profiles as Profile[]) {
-      if (await profileFingerprint(profile) !== profile.fingerprint) {
+      if (await profileFingerprint(profile, mode === "verify") !== profile.fingerprint) {
         throw new Error(`Existing subscription changed: ${profile.path.replace(/\/s\/[^/]+/, "/s/<token>")} (${profile.agent || "no User-Agent"})`);
       }
     }
@@ -277,6 +304,21 @@ try {
         "src/server/config.ts",
       )
     );
+    if (mode === "verify") {
+      const singBox = await fetch(`http://127.0.0.1:8181${saved.path}`, {
+        headers: { host: config.domain, "user-agent": "sing-box/1.0" },
+      });
+      if (!singBox.ok) throw new Error(`sing-box subscription failed: HTTP ${singBox.status}`);
+      const singBoxBody = await singBox.json() as any;
+      const routeRules = Array.isArray(singBoxBody?.route?.rules) ? singBoxBody.route.rules : [];
+      const hasSniff = routeRules.some((rule: any) =>
+        rule && typeof rule === "object" && !Array.isArray(rule) && Object.keys(rule).length === 1 && rule.action === "sniff");
+      const hasHijack = routeRules.some((rule: any) =>
+        rule && typeof rule === "object" && !Array.isArray(rule) && Object.keys(rule).length === 2 && rule.protocol === "dns" && rule.action === "hijack-dns");
+      if (!singBoxBody?.dns?.final || !hasSniff || !hasHijack) {
+        throw new Error("Upgraded sing-box subscription is missing DNS leak protections (dns.final, sniff, hijack-dns)");
+      }
+    }
     const profile = await fetch(`http://127.0.0.1:8181${saved.path}`, {
       headers: { host: config.domain, "user-agent": "Clash/1.0" },
     });

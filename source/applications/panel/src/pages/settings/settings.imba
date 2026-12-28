@@ -64,8 +64,13 @@ tag outpost-settings-select
 		const menu = self.querySelector('.menu')
 		return unless trigger and menu
 		const rect = trigger.getBoundingClientRect!
-		const room = window.innerHeight - rect.bottom
-		above = room < menu.offsetHeight + 12 and rect.top > room
+		const container = self.closest('.outpost-modal-body')
+		const bounds = container ? container.getBoundingClientRect! : null
+		const bottomBound = bounds ? Math.min(window.innerHeight, bounds.bottom) : window.innerHeight
+		const topBound = bounds ? Math.max(0, bounds.top) : 0
+		const room = bottomBound - rect.bottom
+		const topRoom = rect.top - topBound
+		above = room < menu.offsetHeight + 12 and topRoom > room
 		imba.commit!
 
 	def close

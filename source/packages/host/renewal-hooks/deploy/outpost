@@ -9,6 +9,19 @@ if test -f "$env_file"; then
   setup_mode=$(sed -n 's/^OUTPOST_SETUP=//p' "$env_file")
   renewed_name=$(basename "${RENEWED_LINEAGE:-/}")
   if test "$setup_mode" = "0" && test -n "$domain" && test "$renewed_name" = "$domain"; then
+    live_dir="/etc/letsencrypt/live/$domain"
+    tls_dir=/etc/outpost/tls
+    install -d -o root -g root -m 0700 "$tls_dir"
+    tmp_cert=
+    tmp_key=
+    trap 'rm -f "${tmp_cert:-}" "${tmp_key:-}"' EXIT
+    tmp_cert=$(mktemp "$tls_dir/.fullchain.pem.XXXXXX")
+    tmp_key=$(mktemp "$tls_dir/.privkey.pem.XXXXXX")
+    install -o root -g root -m 0600 "$live_dir/fullchain.pem" "$tmp_cert"
+    install -o root -g root -m 0600 "$live_dir/privkey.pem" "$tmp_key"
+    mv -f "$tmp_cert" "$tls_dir/fullchain.pem"
+    mv -f "$tmp_key" "$tls_dir/privkey.pem"
+    trap - EXIT
     systemctl try-restart hysteria-server
     for service in outpost-mihomo outpost-sing-box; do
       if systemctl is-active --quiet "$service"; then systemctl try-restart "$service"; fi

@@ -1,6 +1,7 @@
 package hostops
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -310,6 +311,10 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 		}
 	}()
 
+	if restart != "validate-only" && (engine == "hysteria" || engine == "mihomo" || engine == "sing-box") {
+		_ = EnsureTLSMirrorFromEnv(ctx)
+	}
+
 	switch engine + ":" + targetPath {
 	case "xray:/etc/outpost/engines/xray.json":
 		service = "xray"
@@ -341,7 +346,18 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 	case "mihomo:/etc/outpost/engines/mihomo.yaml":
 		service = "outpost-mihomo"
 		if IsExecutable("/opt/outpost/engines/mihomo/current/mihomo") {
-			if out, err := RunCmd(ctx, "/opt/outpost/engines/mihomo/current/mihomo", "-t", "-f", effectiveSource, "-d", "/var/lib/outpost/mihomo"); err != nil {
+			mihomoHome, err := os.MkdirTemp("", "outpost-mihomo-test-*")
+			if err != nil {
+				return "", err
+			}
+			defer os.RemoveAll(mihomoHome)
+			validationSource, cleanupValidation, err := writeValidationConfigCopy(effectiveSource, "outpost-mihomo.service")
+			if err != nil {
+				return "", err
+			}
+			defer cleanupValidation()
+			safePaths := "SAFE_PATHS=" + TLSMirrorDir + ":/etc/outpost:/etc/letsencrypt"
+			if out, err := RunCmdEnv(ctx, []string{safePaths}, "", "/opt/outpost/engines/mihomo/current/mihomo", "-t", "-f", validationSource, "-d", mihomoHome); err != nil {
 				return out, err
 			}
 		} else if restart != "0" {
@@ -350,7 +366,12 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 	case "sing-box:/etc/outpost/engines/sing-box.json":
 		service = "outpost-sing-box"
 		if IsExecutable("/opt/outpost/engines/sing-box/current/sing-box") {
-			if out, err := RunCmd(ctx, "/opt/outpost/engines/sing-box/current/sing-box", "check", "-c", effectiveSource); err != nil {
+			validationSource, cleanupValidation, err := writeValidationConfigCopy(effectiveSource, "outpost-sing-box.service")
+			if err != nil {
+				return "", err
+			}
+			defer cleanupValidation()
+			if out, err := RunCmd(ctx, "/opt/outpost/engines/sing-box/current/sing-box", "check", "-c", validationSource); err != nil {
 				return out, err
 			}
 		} else if restart != "0" {
@@ -431,4 +452,38 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 		return "", errors.New("Engine did not become active; previous revision restored")
 	}
 	return "", nil
+}
+
+func credentialPrefixForService(serviceUnit string) string {
+	return "/run/credentials/" + serviceUnit + "/tls-"
+}
+
+func rewriteTLSCredentialPaths(config []byte, serviceUnit string) []byte {
+	return bytes.ReplaceAll(config, []byte(credentialPrefixForService(serviceUnit)), []byte(TLSMirrorDir+"/"))
+}
+
+func writeValidationConfigCopy(sourcePath, serviceUnit string) (string, func(), error) {
+	data, err := os.ReadFile(sourcePath)
+	if err != nil {
+		return "", func() {}, err
+	}
+	prefix := []byte(credentialPrefixForService(serviceUnit))
+	if !bytes.Contains(data, prefix) {
+		return sourcePath, func() {}, nil
+	}
+	dir, err := os.MkdirTemp("", "outpost-validate-*")
+	if err != nil {
+		return "", func() {}, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	if err := os.Chmod(dir, 0700); err != nil {
+		cleanup()
+		return "", func() {}, err
+	}
+	dst := filepath.Join(dir, filepath.Base(sourcePath))
+	if err := os.WriteFile(dst, rewriteTLSCredentialPaths(data, serviceUnit), 0600); err != nil {
+		cleanup()
+		return "", func() {}, err
+	}
+	return dst, cleanup, nil
 }

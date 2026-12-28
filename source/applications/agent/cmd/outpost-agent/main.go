@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -51,6 +52,15 @@ func main() {
 	if socket == "" {
 		socket = defaultSocket
 	}
+	allowedUIDs, err := resolveAllowedPeerUIDs(socket, hostops.LookupUserUID, runtime.GOOS == "linux")
+	if err != nil {
+		log.Fatal(err)
+	}
+	if hostops.FileExists(hostops.EnvFile) && os.Geteuid() == 0 {
+		if err := hostops.EnsureTLSMirrorFromEnv(context.Background()); err != nil {
+			log.Printf("tls mirror sync skipped: %v", err)
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(socket), 0750); err != nil {
 		log.Fatal(err)
 	}
@@ -63,6 +73,9 @@ func main() {
 		log.Fatal(err)
 	}
 	defer listener.Close()
+	verifier := func(conn net.Conn) error {
+		return verifyUnixPeer(conn, allowedUIDs)
+	}
 	log.Printf("outpost-agent listening on %s", socket)
 	for {
 		connection, err := listener.Accept()
@@ -70,8 +83,53 @@ func main() {
 			log.Printf("accept: %v", err)
 			continue
 		}
-		go handle(connection)
+		go handleConn(connection, verifier)
 	}
+}
+
+func resolveAllowedPeerUIDs(socket string, lookupUID func(string) (int, error), isLinux bool) ([]int, error) {
+	allowed := []int{0}
+	outpostUID, err := lookupUID("outpost")
+	if err != nil {
+		if isLinux && filepath.Clean(socket) == defaultSocket {
+			return nil, fmt.Errorf("lookup outpost user: %w", err)
+		}
+		if euid := os.Geteuid(); euid > 0 {
+			allowed = append(allowed, euid)
+		}
+		return allowed, nil
+	}
+	if outpostUID < 0 {
+		return nil, fmt.Errorf("invalid outpost uid: %d", outpostUID)
+	}
+	if outpostUID != 0 {
+		allowed = append(allowed, outpostUID)
+	}
+	return allowed, nil
+}
+
+func authorizePeerUID(uid int, allowed []int) error {
+	if uid < 0 {
+		return fmt.Errorf("unauthorized peer uid %d", uid)
+	}
+	for _, candidate := range allowed {
+		if candidate == uid {
+			return nil
+		}
+	}
+	return fmt.Errorf("unauthorized peer uid %d", uid)
+}
+
+func verifyUnixPeer(conn net.Conn, allowed []int) error {
+	unix, ok := conn.(*net.UnixConn)
+	if !ok || unix == nil {
+		return errors.New("expected unix socket connection")
+	}
+	uid, err := peerUID(unix)
+	if err != nil {
+		return err
+	}
+	return authorizePeerUID(uid, allowed)
 }
 
 func decodeRequest(line []byte) (policy.Request, error) {
@@ -89,7 +147,17 @@ func decodeRequest(line []byte) (policy.Request, error) {
 }
 
 func handle(connection net.Conn) {
+	handleConn(connection, nil)
+}
+
+func handleConn(connection net.Conn, verify func(net.Conn) error) {
 	defer connection.Close()
+	if verify != nil {
+		if err := verify(connection); err != nil {
+			write(connection, response{OK: false, Error: "unauthorized peer"})
+			return
+		}
+	}
 	if unix, ok := connection.(*net.UnixConn); ok {
 		_ = unix.SetReadBuffer(64 * 1024)
 	}
