@@ -131,7 +131,10 @@ if ! test -x /snap/bin/certbot; then
 else
   snap refresh certbot >/dev/null || true
 fi
-test -n "$certbot" && test -x "$certbot" || { echo "run-certbot helper not found" >&2; exit 1; }
+if test -z "$certbot" || ! test -x "$certbot"; then
+  echo "run-certbot helper not found" >&2
+  exit 1
+fi
 certbot_version=$($certbot --version | awk '{print $2}')
 dpkg --compare-versions "$certbot_version" ge 5.4 || { echo "Certbot 5.4 or newer is required" >&2; exit 1; }
 
