@@ -103,8 +103,8 @@ export class ApplicationUpdateService {
 
   async refresh(actor = "update-checker") {
     const current = this.state();
-    if (this.demo || this.preparing || current.status === "preparing" || current.ready) return current;
-    if (current.checkedAt && Date.now() - Date.parse(current.checkedAt) < config.updateCheckHours * 60 * 60 * 1_000) return current;
+    if (this.demo || this.preparing || current.ready) return current;
+    if (current.status !== "preparing" && current.checkedAt && Date.now() - Date.parse(current.checkedAt) < config.updateCheckHours * 60 * 60 * 1_000) return current;
     return this.check(actor);
   }
 
@@ -220,11 +220,7 @@ export class ApplicationUpdateService {
 
   private async fetchAsset(asset: ReleaseAsset, path: string, limit: number, timeout: number) {
     if (asset.size < 1 || asset.size > limit) throw new Error(`Некорректный размер ${asset.name}`);
-    const response = await this.fetcher(asset.browser_download_url, {
-      headers: { accept: "application/octet-stream", "user-agent": `Outpost/${this.current}` },
-      redirect: "follow",
-      signal: AbortSignal.timeout(timeout),
-    });
+    const response = await this.fetchHttps(asset.browser_download_url, timeout);
     if (!response.ok || !response.body) throw new Error(`Не удалось загрузить ${asset.name}: HTTP ${response.status}`);
     const file = await open(path, "wx", 0o600);
     let size = 0;
@@ -246,6 +242,27 @@ export class ApplicationUpdateService {
       await file.close();
     }
     if (size !== asset.size) throw new Error(`Размер ${asset.name} не совпадает с GitHub Release`);
+  }
+
+  private async fetchHttps(initialUrl: string, timeout: number) {
+    let url = initialUrl;
+    for (let hop = 0; hop < 5; hop++) {
+      const parsed = new URL(url);
+      if (parsed.protocol !== "https:") throw new Error("Загрузка обновлений разрешена только по HTTPS");
+      const response = await this.fetcher(url, {
+        headers: { accept: "application/octet-stream", "user-agent": `Outpost/${this.current}` },
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeout),
+      });
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get("location");
+        if (!location) throw new Error(`Некорректный редирект при загрузке: HTTP ${response.status}`);
+        url = new URL(location, parsed).toString();
+        continue;
+      }
+      return response;
+    }
+    throw new Error("Слишком много редиректов при загрузке обновления");
   }
 
   private stored(): StoredUpdate {
@@ -328,10 +345,12 @@ function emptyState(current: string, channel: UpdateChannel): ApplicationUpdateS
 }
 
 function demoState(current: string, channel: UpdateChannel): ApplicationUpdateState {
+  const parsed = parseVersion(current);
+  const latest = parsed ? `${parsed.major}.${parsed.minor}.${parsed.patch + 1}` : "99.0.1";
   return {
     ...emptyState(current, channel),
     status: "available",
-    latest: "0.1.1",
+    latest,
     available: true,
     checkedAt: now(),
     size: 84_720_495,

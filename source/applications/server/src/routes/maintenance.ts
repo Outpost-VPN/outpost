@@ -1,29 +1,56 @@
+import { z } from "zod";
 import type { Locale } from "@outpost/shared/i18n";
 import { config } from "@outpost/core/config";
+import type { OutpostDatabase } from "@outpost/core/db/database";
 import { ServiceError } from "@outpost/core/errors";
 import { actor, json, requireApiScope, type HttpRouter } from "../http-router";
 import { localizePresentation } from "@outpost/core/i18n";
 import type { MonitoringService } from "@outpost/core/observability/monitoring";
-import type { OperationService } from "@outpost/core/maintenance/operations";
+import type { OperationAction, OperationService } from "@outpost/core/maintenance/operations";
 import type { SystemService } from "@outpost/core/maintenance/system";
+
+const operationActions = [
+  "service.restart", "service.start", "service.stop", "engine.update",
+  "nginx.reload", "update.apply", "backup.export", "connection.rotate",
+] as const satisfies readonly OperationAction[];
+
+const previewBodySchema = z.object({
+  action: z.enum(operationActions),
+  payload: z.record(z.string(), z.unknown()).default({}),
+});
+
+const confirmBodySchema = z.object({
+  confirmationId: z.string().uuid(),
+  action: z.enum(operationActions),
+  payload: z.record(z.string(), z.unknown()).default({}),
+});
 
 export function registerMaintenanceRoutes(
   router: HttpRouter,
   deps: {
+    db: OutpostDatabase;
     system: SystemService;
     operations: OperationService;
     monitoring: MonitoringService;
   },
 ) {
-  const { system, operations, monitoring } = deps;
+  const { db, system, operations, monitoring } = deps;
 
   router.get("/healthz", "public", () => json({ ok: true, version: config.version }));
-  router.get("/readyz", "public", () => json({ ok: true, database: true }));
+  router.get("/readyz", "public", () => {
+    try {
+      const probe = db.raw.query<{ ok: number }, []>("SELECT 1 AS ok").get();
+      if (probe?.ok === 1) return json({ ok: true, database: true });
+    } catch {
+      // Fall through to 503 below.
+    }
+    return json({ ok: false, database: false }, 503);
+  });
 
   router.get("/api/v1/status", { scope: "status:read" }, () => json(system.status()));
   router.get("/api/v1/system", { scope: "system:read" }, async (ctx) => {
     await monitoring.refreshServices();
-    return json(localizePresentation(await system.state(), ctx.language));
+    return json(localizePresentation(await system.state(ctx.language, { includeTransportSecrets: !ctx.owner?.scopes }), ctx.language));
   });
 
   router.get("/api/v1/settings", { scope: "settings:read" }, () => json(system.settings()));
@@ -42,44 +69,62 @@ export function registerMaintenanceRoutes(
     json(localizePresentation(operations.get(ctx.params.id!, ctx.url.searchParams.get("includeSamples") === "true"), ctx.language)),
   );
   router.post("/api/v1/operations/preview", { scope: "operations:write" }, async (ctx) => {
-    const body = await ctx.json<{ action: Parameters<OperationService["preview"]>[0]; payload?: Record<string, unknown> }>();
+    const body = previewBodySchema.parse(await ctx.json());
     if (body.action === "connection.rotate") requireApiScope(ctx, "connections:rotate");
-    return json(localizePresentation(operations.preview(body.action, body.payload ?? {}, actor(ctx)), ctx.language), 201);
+    return json(localizePresentation(operations.preview(body.action, body.payload, actor(ctx)), ctx.language), 201);
   });
   router.post("/api/v1/operations/confirm", { scope: "operations:write" }, async (ctx) => {
-    const body = await ctx.json<{
-      confirmationId: string;
-      action: Parameters<OperationService["confirm"]>[1];
-      payload?: Record<string, unknown>;
-    }>();
+    const body = confirmBodySchema.parse(await ctx.json());
     if (body.action === "connection.rotate") requireApiScope(ctx, "connections:rotate");
     return json(
-      localizePresentation(operations.confirm(body.confirmationId, body.action, body.payload ?? {}, actor(ctx)), ctx.language),
+      localizePresentation(operations.confirm(body.confirmationId, body.action, body.payload, actor(ctx)), ctx.language),
       202,
     );
   });
 
-  router.get("/api/v1/backups/:name", { scope: "backups:read" }, (ctx) => backupDownload(ctx.params.name!));
+  router.get("/api/v1/backups/:name", { scope: "backups:read", strict: true }, (ctx) => backupDownload(ctx.params.name!));
 }
 
 function operationEvents(operations: OperationService, language: Locale) {
   let unsubscribe = () => {};
-  let timer: ReturnType<typeof setInterval>;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const encoder = new TextEncoder();
+  const cleanup = () => {
+    unsubscribe();
+    unsubscribe = () => {};
+    if (timer) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+  };
   const stream = new ReadableStream({
     start: (controller) => {
-      const push = (event: unknown) =>
-        controller.enqueue(`event: operation\ndata: ${JSON.stringify(localizePresentation(event, language))}\n\n`);
+      const push = (event: unknown) => {
+        try {
+          controller.enqueue(encoder.encode(`event: operation\ndata: ${JSON.stringify(localizePresentation(event, language))}\n\n`));
+        } catch {
+          cleanup();
+        }
+      };
       unsubscribe = operations.subscribe(push);
-      controller.enqueue(`event: ready\ndata: {}\n\n`);
-      timer = setInterval(() => controller.enqueue(": keepalive\n\n"), 15_000);
+      controller.enqueue(encoder.encode(`event: ready\ndata: {}\n\n`));
+      timer = setInterval(() => {
+        try {
+          controller.enqueue(encoder.encode(": keepalive\n\n"));
+        } catch {
+          cleanup();
+        }
+      }, 15_000);
     },
-    cancel: () => {
-      unsubscribe();
-      clearInterval(timer);
-    },
+    cancel: cleanup,
   });
   return new Response(stream, {
-    headers: { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" },
+    headers: {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    },
   });
 }
 

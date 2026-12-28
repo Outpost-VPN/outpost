@@ -51,6 +51,12 @@ const catalog: Record<string, Entry> = {
     "zh-CN": "API 令牌没有所需的权限范围。",
     fa: "توکن API مجوز لازم را ندارد.",
   },
+  "auth.forbidden": {
+    ru: "Нельзя выдать токен с правами шире собственных",
+    en: "Cannot issue a token with broader scopes than your own.",
+    "zh-CN": "无法签发权限范围超出自身权限的令牌。",
+    fa: "نمی‌توان توکنی با مجوزهای گسترده‌تر از مجوزهای خود صادر کرد.",
+  },
   "auth.owner_required": {
     ru: "Действие доступно только владельцу панели",
     en: "This action is available only to the panel owner.",
@@ -465,6 +471,36 @@ const catalog: Record<string, Entry> = {
     "zh-CN": "此协议不使用传输路径",
     fa: "این پروتکل مسیر انتقال ندارد",
   },
+  "method.unused_option": {
+    ru: "Выбранный параметр не поддерживается этим способом подключения",
+    en: "The selected option is not supported by this connection method",
+    "zh-CN": "此连接方式不支持所选选项",
+    fa: "گزینهٔ انتخاب‌شده در این روش اتصال پشتیبانی نمی‌شود",
+  },
+  "method.invalid_masquerade": {
+    ru: "Укажите публичный HTTPS-адрес маскировки без учётных данных",
+    en: "Enter a public HTTPS masquerade URL without credentials",
+    "zh-CN": "请输入不含凭据的公网 HTTPS 伪装地址",
+    fa: "یک نشانی عمومی HTTPS بدون اطلاعات کاربری برای پوشش وارد کنید",
+  },
+  "method.invalid_hop_ports": {
+    ru: "Укажите диапазон портов от 1024 до 65535 (шириной до 10 000)",
+    en: "Specify a port range between 1024 and 65535 (up to 10,000 ports)",
+    "zh-CN": "请指定 1024–65535 范围内的端口段（最多 10,000 个端口）",
+    fa: "بازهٔ درگاه را بین ۱۰۲۴ تا ۶۵۵۳۵ (حداکثر ۱۰٬۰۰۰ درگاه) وارد کنید",
+  },
+  "method.invalid_hop_interval": {
+    ru: "Минимальный интервал смены портов не может превышать максимальный",
+    en: "Minimum hop interval cannot exceed the maximum interval",
+    "zh-CN": "最小端口跳跃间隔不能大于最大间隔",
+    fa: "حداقل بازهٔ جابه‌جایی درگاه نمی‌تواند از حداکثر آن بیشتر باشد",
+  },
+  "method.invalid_wrapper_dest": {
+    ru: "Укажите домен для TLS-обёртки, например example.com",
+    en: "Enter a destination domain for the TLS wrapper, such as example.com",
+    "zh-CN": "请输入 TLS 包装器的目标域名，例如 example.com",
+    fa: "یک دامنهٔ مقصد برای پوشش TLS وارد کنید، مانند example.com",
+  },
   "method.port_conflict": {
     ru: "Другой способ подключения уже использует этот порт и транспорт",
     en: "Another connection method already uses this port and network",
@@ -646,6 +682,12 @@ const catalog: Record<string, Entry> = {
     en: "Enter a GeoSite/GeoIP code without a prefix, such as google or ru.",
     "zh-CN": "请输入不带前缀的 GeoSite/GeoIP 代码，例如 google 或 ru。",
     fa: "کد GeoSite/GeoIP را بدون پیشوند وارد کنید، مانند google یا ru.",
+  },
+  "route.subscription_url_invalid": {
+    ru: "Укажите HTTPS-адрес подписки на правила",
+    en: "Enter an HTTPS route subscription URL.",
+    "zh-CN": "请输入 HTTPS 路由订阅地址。",
+    fa: "یک نشانی HTTPS برای اشتراک قوانین وارد کنید.",
   },
   "ruleset.geosite_unprepared": {
     ru: "GeoSite-категория {code} не подготовлена на сервере",
@@ -1137,6 +1179,36 @@ const catalog: Record<string, Entry> = {
     "zh-CN": "使用此连接的所有设备都需要重新连接",
     fa: "همهٔ دستگاه‌های استفاده‌کننده از این اتصال باید دوباره متصل شوند",
   },
+  "operation.update_interrupted": {
+    ru: "Обновление было прервано",
+    en: "The update was interrupted.",
+    "zh-CN": "更新已中断。",
+    fa: "به‌روزرسانی متوقف شد.",
+  },
+  "connection.sync_interrupted": {
+    ru: "Процесс остановился во время синхронизации",
+    en: "The process stopped during synchronization.",
+    "zh-CN": "同步过程中进程停止。",
+    fa: "فرایند در حین همگام‌سازی متوقف شد.",
+  },
+  "operation.diagnostic_running": {
+    ru: "Выполняется диагностика",
+    en: "Diagnostic running",
+    "zh-CN": "正在运行诊断",
+    fa: "در حال اجرای عیب‌یابی",
+  },
+  "operation.diagnostic_completed": {
+    ru: "Диагностика завершена",
+    en: "Diagnostic completed",
+    "zh-CN": "诊断已完成",
+    fa: "عیب‌یابی کامل شد",
+  },
+  "operation.diagnostic_cancelled": {
+    ru: "Диагностика отменена",
+    en: "Diagnostic cancelled",
+    "zh-CN": "诊断已取消",
+    fa: "عیب‌یابی لغو شد",
+  },
 };
 
 const textToCode = new Map<string, string>();
@@ -1190,7 +1262,6 @@ export function localize(
 }
 
 export function publicErrorCode(code: string): string {
-  if (code === "method.invalid_xhttp_path" || code === "method.invalid_grpc_path") return "method.invalid_path";
   return code;
 }
 
@@ -1228,7 +1299,11 @@ function walkPresentation(value: unknown, language: Locale, translateScalar: boo
 function walkObjectEntries(record: Record<string, unknown>, language: Locale): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(record)) {
-    const localizable = ["title", "message", "description", "changes", "error"].includes(key);
+    if (key === "events" && Array.isArray(item)) {
+      result[key] = item;
+      continue;
+    }
+    const localizable = ["title", "message", "description", "changes", "error", "lastError"].includes(key);
     result[key] = walkPresentation(item, language, localizable);
   }
   return result;

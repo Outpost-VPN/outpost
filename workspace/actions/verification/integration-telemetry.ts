@@ -22,6 +22,9 @@ const credentials = [1, 2].map((serial) => ({connectionId: `user-${serial}`, ser
 const methods: ConnectionMethod[] = [];
 for (const engine of ["mihomo", "sing-box"] as const) {
   for (const protocol of engineCapabilities[engine]) {
+    // Experimental Sudoku uses a single shared listener key in Mihomo and does
+    // not support per-user traffic attribution.
+    if (protocol === "sudoku") continue;
     methods.push({id: `${engine}-${protocol}`, engine, protocol, name: `${engine} ${protocol}`, enabled: true, updatedAt: 0,
       settings: {...methodSettings(engine, protocol), port: (await freePorts(1))[0]!}});
   }

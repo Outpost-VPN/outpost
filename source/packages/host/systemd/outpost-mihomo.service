@@ -1,7 +1,7 @@
 [Unit]
 Wants=outpost-firewall.service
 After=outpost-firewall.service
-Description=Outpost AnyTLS and TrustTunnel (Mihomo)
+Description=Outpost Mihomo
 After=network-online.target outpost.service
 Wants=network-online.target
 ConditionPathExists=/opt/outpost/engines/mihomo/current/mihomo

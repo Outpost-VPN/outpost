@@ -1,5 +1,5 @@
 import { copies, type Article } from "./content.ts";
-import { href, install, locales, origin, pages, postinstall, repository, type Locale, type Page } from "./config.ts";
+import { docPages, href, install, locales, origin, pages, postinstall, repository, type Locale, type Page } from "./config.ts";
 import { landing } from "./landing.ts";
 
 const dimensions: Record<string, [number, number]> = {
@@ -17,11 +17,17 @@ const dimensions: Record<string, [number, number]> = {
 
 export function renderPage(locale: Locale, page: Page): string {
 	const copy = copies[locale.id];
-	const url = `${origin}${href(locale.id, page.id)}`;	const pageTitle = page.id === "home" ? copy.meta.title : `${copy.docs[page.id].title} — Outpost VPN`;
+	const url = `${origin}${href(locale.id, page.id)}`;
+	const pageTitle = page.id === "home" ? copy.meta.title : `${copy.docs[page.id].title} — Outpost VPN`;
 	const description = page.id === "home" ? copy.meta.description : copy.docs[page.id].description;
+	const ogImage = `${origin}/og.png`;
 	const alternate = locales.map((item) =>
 		`<link rel="alternate" hreflang="${item.lang}" href="${origin}${href(item.id, page.id)}">`,
 	).join("\n\t\t");
+	const ogLocaleAlternates = locales
+		.filter((item) => item.id !== locale.id)
+		.map((item) => `<meta property="og:locale:alternate" content="${item.ogLocale}">`)
+		.join("\n\t\t");
 	const structured = page.id === "home" ? `\n\t\t<script type="application/ld+json">${JSON.stringify({
 		"@context": "https://schema.org",
 		"@type": "SoftwareApplication",
@@ -29,8 +35,8 @@ export function renderPage(locale: Locale, page: Page): string {
 		applicationCategory: "SecurityApplication",
 		operatingSystem: "Ubuntu 24.04 amd64",
 		isAccessibleForFree: true,
-		license: `${repository}/blob/main/LICENSE`,
-		url: origin,
+		license: `${repository}/blob/main/source/applications/server/LICENSE`,
+		url: `${origin}/`,
 		codeRepository: repository,
 	})}</script>` : "";
 
@@ -40,15 +46,25 @@ export function renderPage(locale: Locale, page: Page): string {
 		<meta charset="utf-8">
 		<meta name="viewport" content="width=device-width, initial-scale=1">
 		<meta name="color-scheme" content="light">
-		<meta name="theme-color" content="#0b52d6">
+		<meta name="theme-color" content="#0752d6">
 		<meta name="description" content="${attr(description)}">
 		<meta property="og:type" content="website">
-		<meta property="og:site_name" content="Outpost">
+		<meta property="og:site_name" content="Outpost VPN">
+		<meta property="og:locale" content="${locale.ogLocale}">
+		${ogLocaleAlternates}
 		<meta property="og:title" content="${attr(pageTitle)}">
 		<meta property="og:description" content="${attr(description)}">
 		<meta property="og:url" content="${url}">
-		<meta property="og:image" content="${origin}/og.svg">
+		<meta property="og:image" content="${ogImage}">
+		<meta property="og:image:type" content="image/png">
+		<meta property="og:image:width" content="1200">
+		<meta property="og:image:height" content="630">
+		<meta property="og:image:alt" content="${attr(pageTitle)}">
 		<meta name="twitter:card" content="summary_large_image">
+		<meta name="twitter:title" content="${attr(pageTitle)}">
+		<meta name="twitter:description" content="${attr(description)}">
+		<meta name="twitter:image" content="${ogImage}">
+		<meta name="twitter:image:alt" content="${attr(pageTitle)}">
 		<link rel="canonical" href="${url}">
 		${alternate}
 		<link rel="alternate" hreflang="x-default" href="${origin}${href("en", page.id)}">
@@ -72,21 +88,54 @@ export function renderPage(locale: Locale, page: Page): string {
 export function renderNotFound(): string {
 	const locale = locales[0]!;
 	const copy = copies.en;
-	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><link rel="icon" href="/favicon-v2.png" type="image/png" sizes="512x512"><link rel="icon" href="/favicon-v2-32.png" type="image/png" sizes="32x32"><link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180"><link rel="stylesheet" href="/assets/site.css"><title>${html(copy.notfound.title)} — Outpost VPN</title></head><body class="docs-page">${header(locale, "home")}<main class="not-found"><p class="eyebrow">404</p><h1>${html(copy.notfound.title)}</h1><p>${html(copy.notfound.text)}</p><a class="button" href="/">${html(copy.notfound.action)}</a></main>${footer(locale)}</body></html>`;
+	return `<!doctype html>
+<html lang="${locale.lang}" dir="${locale.dir}">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<meta name="color-scheme" content="light">
+		<meta name="theme-color" content="#0752d6">
+		<meta name="robots" content="noindex">
+		<meta name="description" content="${attr(copy.notfound.text)}">
+		<link rel="icon" href="/favicon-v2.png" type="image/png" sizes="512x512">
+		<link rel="icon" href="/favicon-v2-32.png" type="image/png" sizes="32x32">
+		<link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
+		<link rel="manifest" href="/manifest.webmanifest">
+		<link rel="stylesheet" href="/assets/site.css">
+		<title>${html(copy.notfound.title)} — Outpost VPN</title>
+		<script type="module" src="/assets/site.js"></script>
+	</head>
+	<body class="docs-page">
+		${header(locale, "home")}
+		<main class="not-found"><p class="eyebrow">404</p><h1>${html(copy.notfound.title)}</h1><p>${html(copy.notfound.text)}</p><a class="button" href="/">${html(copy.notfound.action)}</a></main>
+		${footer(locale)}
+	</body>
+</html>
+`;
 }
+
+const uiStrings: Record<Locale["id"], { postinstallLabel: string }> = {
+	en: { postinstallLabel: "Post-install script URL · Latest signed release" },
+	ru: { postinstallLabel: "URL скрипта установки · Последний подписанный релиз" },
+	zh: { postinstallLabel: "安装脚本 URL · 最新签名版本" },
+	fa: { postinstallLabel: "نشانی اسکریپت نصب · آخرین نسخهٔ امضاشده" },
+};
 
 function header(locale: Locale, pageId: Page["id"]): string {
 	const copy = copies[locale.id];
 	const home = href(locale.id, "home");
 	const docsActive = pages.find((page) => page.id === pageId)?.docs === true;
 	const docsState = docsActive ? " class=\"is-active\" aria-current=\"true\"" : "";
+	const mobileLangs = locales.map((item) =>
+		`<a lang="${item.lang}" dir="${item.dir}" href="${href(item.id, pageId)}"${item.id === locale.id ? " aria-current=\"page\"" : ""}><span class="language-flag" aria-hidden="true">${item.flag}</span><span>${html(item.short)}</span></a>`,
+	).join("");
 	return `<header class="site-header">
-		<div class="header-identity"><a class="brand" href="${home}" aria-label="Outpost VPN — ${attr(copy.common.home)}"><img src="/assets/images/outpost-mark.png" width="512" height="512" alt=""><span>Outpost VPN</span></a><span class="beta-badge">Beta</span></div>
+		<div class="header-identity"><a class="brand" href="${home}" aria-label="Outpost VPN — ${attr(copy.common.home)}"><img src="/assets/images/outpost-mark.png" width="512" height="512" alt=""><span>Outpost VPN</span></a></div>
 		<nav class="desktop-nav" aria-label="${attr(copy.nav.menu)}">
 			<a href="${href(locale.id, "how")}"${docsState}>${html(copy.nav.docs)}</a><a href="${repository}">${html(copy.nav.github)}</a>
 		</nav>
 		<div class="header-actions">${language(locale, pageId)}<a class="button button-small" href="${href(locale.id, "install")}">${html(copy.nav.install)}</a></div>
-		<details class="mobile-menu"><summary>${html(copy.nav.menu)}</summary><nav><a href="${href(locale.id, "how")}"${docsState}>${html(copy.nav.docs)}</a><a href="${repository}">${html(copy.nav.github)}</a></nav></details>
+		<details class="mobile-menu"><summary>${html(copy.nav.menu)}</summary><nav><a href="${href(locale.id, "how")}"${docsState}>${html(copy.nav.docs)}</a><a href="${repository}">${html(copy.nav.github)}</a><a class="mobile-install" href="${href(locale.id, "install")}">${html(copy.nav.install)}</a><div class="mobile-languages" aria-label="${attr(copy.common.language)}">${mobileLangs}</div></nav></details>
 	</header>`;
 }
 
@@ -105,7 +154,7 @@ function home(locale: Locale): string {
 
 		<section class="chapter chapter-blue install" id="works" aria-labelledby="install-title">
 			<div class="section-heading"><p class="eyebrow">${html(l.install.eyebrow)}</p><h2 id="install-title">${titleLines(l.install.title)}</h2></div>
-			<div class="install-setup"><p class="lead">${html(l.install.text)}</p><div class="install-url"><span>Post-install script URL · Latest signed release</span><div><code>${html(postinstall)}</code><button type="button" data-copy="${attr(postinstall)}" data-copy-label="${attr(copy.common.copy)}" data-copied-label="${attr(copy.common.copied)}">${html(copy.common.copy)}</button></div></div></div>
+			<div class="install-setup"><p class="lead">${html(l.install.text)}</p><div class="install-url"><span>${html(uiStrings[locale.id].postinstallLabel)}</span><div><code dir="ltr">${html(postinstall)}</code><button type="button" data-copy="${attr(postinstall)}" data-copy-label="${attr(copy.common.copy)}" data-copied-label="${attr(copy.common.copied)}">${html(copy.common.copy)}</button></div></div></div>
 			<div class="install-flow"><div class="wide-visual">${image("install-flow.webp", "", true)}</div><ol class="step-grid">${l.install.steps.map((step, index) => `<li><span class="step-number">0${index + 1}</span><div><h3>${html(step.title)}</h3><p>${html(step.text)}</p>${index === 0 ? `<span class="step-requirement">${html(l.install.requirement)}</span>` : ""}</div></li>`).join("")}</ol></div>
 		</section>
 
@@ -136,8 +185,9 @@ function home(locale: Locale): string {
 	</main>`;
 }
 
-function article(locale: Locale, data: Article, pageId: Page["id"]): string {	const copy = copies[locale.id];
-	return `<main class="article-shell"><aside class="docs-nav">${["how", "install", "connect", "routing", "operations", "security", "troubleshooting"].map((id) => `<a href="${href(locale.id, id as Page["id"])}"${pageId === id ? " aria-current=\"page\"" : ""}>${html(copy.docs[id as keyof typeof copy.docs].title)}</a>`).join("")}</aside><article class="article"><p class="eyebrow">${html(data.eyebrow)}</p><h1>${html(data.title)}</h1><p class="article-lead">${html(data.description)}</p>${data.sections.map((section) => `<section><h2>${html(section.title)}</h2>${section.text.map((text) => `<p>${html(text)}</p>`).join("")}${section.bullets ? `<ul>${section.bullets.map((item) => `<li>${html(item)}</li>`).join("")}</ul>` : ""}${section.commands?.map((id) => command(snippet(id), copy.common.copy, copy.common.copied)).join("") ?? ""}${section.note ? `<aside class="note">${html(section.note)}</aside>` : ""}</section>`).join("")}</article></main>`;
+function article(locale: Locale, data: Article, pageId: Page["id"]): string {
+	const copy = copies[locale.id];
+	return `<main class="article-shell"><aside class="docs-nav">${docPages.map((page) => `<a href="${href(locale.id, page.id)}"${pageId === page.id ? " aria-current=\"page\"" : ""}>${html(copy.docs[page.id as keyof typeof copy.docs].title)}</a>`).join("")}</aside><article class="article"><p class="eyebrow">${html(data.eyebrow)}</p><h1>${html(data.title)}</h1><p class="article-lead">${html(data.description)}</p>${data.sections.map((section) => `<section><h2>${html(section.title)}</h2>${section.text.map((text) => `<p>${html(text)}</p>`).join("")}${section.bullets ? `<ul>${section.bullets.map((item) => `<li>${html(item)}</li>`).join("")}</ul>` : ""}${section.commands?.map((id) => command(snippet(id), copy.common.copy, copy.common.copied)).join("") ?? ""}${section.note ? `<aside class="note">${html(section.note)}</aside>` : ""}</section>`).join("")}</article></main>`;
 }
 
 function snippet(id: "postinstall" | "ssh" | "install"): string {
@@ -147,7 +197,7 @@ function snippet(id: "postinstall" | "ssh" | "install"): string {
 }
 
 function command(value: string, copyLabel: string, copiedLabel: string): string {
-	return `<div class="command"><code>${html(value)}</code><button type="button" data-copy="${attr(value)}" data-copy-label="${attr(copyLabel)}" data-copied-label="${attr(copiedLabel)}">${html(copyLabel)}</button></div>`;
+	return `<div class="command"><code dir="ltr">${html(value)}</code><button type="button" data-copy="${attr(value)}" data-copy-label="${attr(copyLabel)}" data-copied-label="${attr(copiedLabel)}">${html(copyLabel)}</button></div>`;
 }
 
 function footer(locale: Locale): string {
@@ -165,7 +215,7 @@ function dashboard(locale: Locale): string {
 }
 
 function titleLines(value: string): string {
-	const parts = value.split(/(?<=[.!?؟。])\s+/u);
+	const parts = value.split(/(?<=[.!?؟])\s+|(?<=。)\s*/u).filter(Boolean);
 	return parts.map((part) => `<span>${html(part)}</span>`).join(" ");
 }
 

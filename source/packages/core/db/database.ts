@@ -195,8 +195,13 @@ export class OutpostDatabase {
   }
 
   close() {
-    this.raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    this.raw.close();
+    try {
+      this.raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } catch {
+      // Avoid skipping raw.close() when another connection holds a WAL lock.
+    } finally {
+      this.raw.close();
+    }
   }
 }
 

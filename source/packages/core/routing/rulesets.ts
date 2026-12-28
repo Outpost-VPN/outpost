@@ -208,8 +208,15 @@ export class RuleSetService {
       writeFileSync(join(staged, "manifest.json"), JSON.stringify(manifest, null, 2), { mode: 0o600 });
 
       const target = join(config.rulesetDir, manifest.version);
-      if (existsSync(target)) rmSync(target, { recursive: true, force: true });
-      renameSync(staged, target);
+      const backup = existsSync(target) ? join(config.rulesetDir, `.backup-${manifest.version}-${crypto.randomUUID()}`) : null;
+      if (backup) renameSync(target, backup);
+      try {
+        renameSync(staged, target);
+      } catch (error) {
+        if (backup && existsSync(backup) && !existsSync(target)) renameSync(backup, target);
+        throw error;
+      }
+      if (backup) rmSync(backup, { recursive: true, force: true });
       const state: RulesetState = {
         status: "ready",
         activeVersion: manifest.version,
@@ -319,7 +326,7 @@ export class RuleSetService {
 function parseManifest(value: unknown): RulesetManifest {
   if (!value || typeof value !== "object") throw new Error("Некорректный индекс наборов");
   const manifest = value as Partial<RulesetManifest>;
-  if (!manifest.version || !/^[a-zA-Z0-9._-]{1,80}$/.test(manifest.version)) throw new Error("Некорректная версия наборов");
+  if (!manifest.version || manifest.version === "." || manifest.version === ".." || !/^[a-zA-Z0-9._-]{1,80}$/.test(manifest.version)) throw new Error("Некорректная версия наборов");
   if (!manifest.bundle || !/^https:\/\//.test(manifest.bundle.url) || !/^[a-f0-9]{64}$/.test(manifest.bundle.sha256)) {
     throw new Error("Некорректное описание архива наборов");
   }

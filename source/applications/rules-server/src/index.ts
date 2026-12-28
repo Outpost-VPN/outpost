@@ -1,3 +1,4 @@
+import pkg from "../package.json";
 import { RulesAuth } from "./auth";
 import { RulesDatabase } from "./db";
 import { seedRulesDemo } from "./demo";
@@ -50,7 +51,7 @@ if (args[0] === "create-feed-token" && args[1]) {
 const server = Bun.serve({
   hostname: hostname || "127.0.0.1",
   port,
-  fetch: createRulesHandler(auth, rules, { origin, demo, version: "2.1.2" }),
+  fetch: createRulesHandler(auth, rules, { origin, demo, version: pkg.version }),
 });
 console.info(`Outpost Rules Server listening on ${server.url.origin} (public origin: ${origin})`);
 if (!demo && !auth.owner()) {
@@ -59,8 +60,8 @@ if (!demo && !auth.owner()) {
 
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.on(signal, () => {
-    db.close();
     server.stop(true);
+    db.close();
     process.exit(0);
   });
 }

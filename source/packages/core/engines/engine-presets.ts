@@ -37,6 +37,17 @@ trafficStats:
   secret: {{OUTPOST_STATS_SECRET}}
 acl:
   inline:
+    - reject(0.0.0.0/8)
+    - reject(127.0.0.0/8)
+    - reject(10.0.0.0/8)
+    - reject(172.16.0.0/12)
+    - reject(192.168.0.0/16)
+    - reject(169.254.0.0/16)
+    - reject(100.64.0.0/10)
+    - reject(::/128)
+    - reject(::1/128)
+    - reject(fc00::/7)
+    - reject(fe80::/10)
     - reject(all, udp/443)
 masquerade:
   type: proxy
@@ -77,7 +88,7 @@ const xrayPresetV1 = JSON.stringify({
 }, null, 2);
 
 const xrayPresetV2 = JSON.stringify({
-  log: { loglevel: "warning" },
+  log: { loglevel: "warning", access: "none" },
   stats: "{{OUTPOST_STATS}}",
   policy: {
     levels: { "0": { statsUserUplink: true, statsUserDownlink: true } },
@@ -107,8 +118,15 @@ const xrayPresetV2 = JSON.stringify({
     { protocol: "blackhole", tag: "block" },
   ],
   routing: {
-    domainStrategy: "AsIs",
-    rules: [{ type: "field", network: "udp", port: 443, outboundTag: "block" }],
+    domainStrategy: "IPIfNonMatch",
+    rules: [
+      {
+        type: "field",
+        ip: ["0.0.0.0/8", "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "::/128", "::1/128", "fc00::/7", "fe80::/10"],
+        outboundTag: "block",
+      },
+      { type: "field", network: "udp", port: 443, outboundTag: "block" },
+    ],
   },
 }, null, 2);
 
@@ -120,10 +138,17 @@ external-controller: ${engineApi.mihomo}
 secret: "{{OUTPOST_CONTROLLER_SECRET}}"
 listeners: "{{OUTPOST_LISTENERS}}"
 rules:
-  - IP-CIDR,127.0.0.0/8,REJECT,no-resolve
-  - IP-CIDR,10.0.0.0/8,REJECT,no-resolve
-  - IP-CIDR,172.16.0.0/12,REJECT,no-resolve
-  - IP-CIDR,192.168.0.0/16,REJECT,no-resolve
+  - IP-CIDR,0.0.0.0/8,REJECT
+  - IP-CIDR,127.0.0.0/8,REJECT
+  - IP-CIDR,10.0.0.0/8,REJECT
+  - IP-CIDR,172.16.0.0/12,REJECT
+  - IP-CIDR,192.168.0.0/16,REJECT
+  - IP-CIDR,169.254.0.0/16,REJECT
+  - IP-CIDR,100.64.0.0/10,REJECT
+  - IP-CIDR6,::/128,REJECT
+  - IP-CIDR6,::1/128,REJECT
+  - IP-CIDR6,fc00::/7,REJECT
+  - IP-CIDR6,fe80::/10,REJECT
   - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
   - MATCH,DIRECT
 `.trim();

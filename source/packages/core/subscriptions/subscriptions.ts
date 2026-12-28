@@ -141,6 +141,8 @@ export const singBoxRenderer: SubscriptionRenderer = {
     const rules = context.routes.filter(enabled);
     const sets = singBoxSets(rules);
     const transports = subscriptionMethods(context, "sing-box").map((method) => singBoxOutbound(method, clientEndpoint(context)));
+    const finalAction = catchAll(rules);
+    const dnsRules = singBoxDnsRules(rules);
     const profile = {
       log: { level: "warn", timestamp: true },
       dns: {
@@ -148,6 +150,8 @@ export const singBoxRenderer: SubscriptionRenderer = {
           { type: "local", tag: "local" },
           { type: "https", tag: "remote", server: "1.1.1.1", server_port: 443, path: "/dns-query", detour: "proxy" },
         ],
+        ...(dnsRules.length ? { rules: dnsRules } : {}),
+        final: finalAction === "direct" ? "local" : "remote",
         strategy: "prefer_ipv4",
       },
       inbounds: [{ type: "tun", tag: "tun-in", address: network.ipv6 ? ["172.19.0.1/30", "fdfe:dcba:9876::1/126"] : ["172.19.0.1/30"], auto_route: true, strict_route: true }],
@@ -168,11 +172,14 @@ export const singBoxRenderer: SubscriptionRenderer = {
         default_domain_resolver: "local",
         rule_set: sets,
         rules: [
+          { action: "sniff" },
+          { protocol: "dns", action: "hijack-dns" },
           ...rules.filter((rule) => !isCatchAll(rule)).map(singBoxRule),
           ...(!network.ipv6 ? [SING_BOX_IPV6_REJECT_RULE] : []),
           ...(network.blockQuic ? [SING_BOX_QUIC_REJECT_RULE] : []),
+          ...(finalAction === "block" ? [{ action: "reject" }] : []),
         ],
-        final: catchAll(rules),
+        final: finalAction === "block" ? "direct" : finalAction,
       },
     };
     return output(`${JSON.stringify(profile, null, 2)}\n`, "application/json; charset=utf-8");
@@ -315,7 +322,19 @@ function mihomoRule(rule: ClientRouteRule) {
   } as const;
   const value = rule.matcher === "SUFFIX" ? rule.value.replace(/^\./, "") : rule.value;
   const type = rule.matcher === "IP_CIDR" && value.includes(":") ? "IP-CIDR6" : types[rule.matcher];
-  return `${type},${value},${target}`;
+  return rule.matcher === "IP_CIDR" ? `${type},${value},${target},no-resolve` : `${type},${value},${target}`;
+}
+
+function singBoxDnsRules(rules: ClientRouteRule[]): Array<Record<string, unknown>> {
+  return rules.flatMap<Record<string, unknown>>((rule) => {
+    if (isCatchAll(rule) || rule.matcher === "IP_CIDR" || rule.matcher === "GEOIP") return [];
+    const match = rule.matcher === "DOMAIN" ? { domain: [rule.value] }
+      : rule.matcher === "SUFFIX" ? { domain_suffix: [rule.value.replace(/^\./, "")] }
+        : rule.matcher === "DOMAIN_KEYWORD" ? { domain_keyword: [rule.value] }
+          : { domain_regex: [rule.value] };
+    if (rule.action === "BLOCK") return [{ ...match, action: "reject" }];
+    return [{ ...match, server: rule.action === "DIRECT" ? "local" : "remote" }];
+  });
 }
 
 function singBoxSets(rules: ClientRouteRule[]) {

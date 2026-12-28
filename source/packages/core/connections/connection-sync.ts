@@ -189,16 +189,19 @@ export class ConnectionSyncService {
     const current = this.job(job.id);
     return this.withLock("engine-snapshot", async () => {
       try {
+        if (this.job(current.id).status !== "running") return false;
         if (current.kind === "activate") await this.engines.add(connectionId, current.generation);
         if (current.kind === "rotate") await this.engines.rotate(connectionId, current.previous_generation!, current.generation);
         if (current.kind === "suspend") await this.engines.revoke(connectionId, current.generation);
         if (current.kind === "resume") await this.engines.add(connectionId, current.generation);
         if (current.kind === "revoke") {
-          const active = this.db.raw.query<{ generation: number }, string>(`
+          const credential = this.db.raw.query<{ generation: number }, string>(`
             SELECT generation FROM credentials
-            WHERE connection_id = ? AND state = 'active' LIMIT 1
+            WHERE connection_id = ? AND state != 'revoked'
+            ORDER BY CASE state WHEN 'active' THEN 0 ELSE 1 END, generation DESC
+            LIMIT 1
           `).get(connectionId);
-          if (active) await this.engines.revoke(connectionId, active.generation);
+          if (credential) await this.engines.revoke(connectionId, credential.generation);
         }
         const latest = this.job(current.id);
         if (latest.status !== "running") return false;

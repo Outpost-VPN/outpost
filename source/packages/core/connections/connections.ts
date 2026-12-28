@@ -237,6 +237,7 @@ export class ConnectionService {
         UPDATE connections SET status = 'archiving', subscription_token_hash = NULL,
           archived_at = ?, updated_at = ? WHERE id = ?
       `).run(timestamp, timestamp, id);
+      this.db.raw.query("DELETE FROM connection_presence WHERE connection_id = ?").run(id);
       this.createJob(id, connection.generation, null, "revoke", actor);
     })();
     const auditId = this.db.audit({ actor, action: "connections.archive", resource: "connection", resourceId: id, before: connection });
@@ -423,7 +424,7 @@ export class ConnectionService {
 
   subscription(connectionId: string) {
     const connection = this.get(connectionId);
-    if (connection.status !== "active") return null;
+    if (connection.status !== "active" || connection.suspended_at || connection.archived_at) return null;
     const token = this.token(connection.id, connection.generation);
     this.db.raw.query("UPDATE connections SET subscription_token_hash = ? WHERE id = ?")
       .run(hashToken(token), connectionId);
@@ -492,7 +493,7 @@ export class ConnectionService {
       };
     }
     const statuses = expected.map((engine) => engines[engine]?.status ?? "unknown");
-    const status: PresenceStatus = connection.suspended_at
+    const status: PresenceStatus = connection.suspended_at || connection.archived_at
       ? "offline"
       : statuses.includes("online")
       ? "online"

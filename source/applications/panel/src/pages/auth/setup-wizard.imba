@@ -32,6 +32,9 @@ tag outpost-setup
 		load! unless preview
 
 	def load
+		loading = true
+		message = null
+		imba.commit!
 		try
 			const state = await store.api('GET', '/api/v1/setup')
 			status = state.status
@@ -72,6 +75,7 @@ tag outpost-setup
 	def move next, vector
 		direction = vector
 		step = next
+		message = null
 
 	def advance
 		move 1, 1 if source
@@ -80,8 +84,11 @@ tag outpost-setup
 		move Math.max(0, step - 1), -1
 
 	def copy
-		await window.navigator.clipboard.writeText(server)
-		copied = true
+		try
+			await window.navigator.clipboard.writeText(server)
+			copied = true
+		catch issue
+			message = issue.message
 		imba.commit!
 
 	def clean
@@ -300,15 +307,15 @@ tag outpost-setup
 		.configured-step .configured-icon s:52px d:grid ja:center mb:22px rd:14px bgc:var(--outpost-warning-soft) c:var(--outpost-warning) fs:28px
 		.configured-warning d:grid g:8px mt:26px p:17px rd:12px bgc:var(--outpost-warning-soft) c:var(--outpost-text) fs:13px lh:1.55
 		.configured-warning span c:var(--outpost-muted)
-		.step@enter o:0; transform:translateX(36px)
-		.step@leave pos:absolute t:0 l:0 o:0; transform:translateX(-36px)
-		.auth-panel.backwards .step@enter transform:translateX(-36px)
-		.auth-panel.backwards .step@leave transform:translateX(36px)
+		.step@enter o:0; transform:translateX(calc(36px * var(--inline-dir, 1)))
+		.step@leave pos:absolute t:0 inset-inline-start:0 o:0; transform:translateX(calc(-36px * var(--inline-dir, 1)))
+		.auth-panel.backwards .step@enter transform:translateX(calc(-36px * var(--inline-dir, 1)))
+		.auth-panel.backwards .step@leave transform:translateX(calc(36px * var(--inline-dir, 1)))
 		.panel-badge d:block mb:24px c:var(--outpost-brand) fs:12px fw:750 ls:.08em tt:uppercase
 		h1 c:var(--outpost-navy) fs:36px lh:1.15 ls:-.025em
 		.step > p mt:14px c:var(--outpost-muted) fs:16px lh:1.6
 		.sources d:grid gtc:1fr 1fr g:12px mt:28px
-		.source pos:relative d:grid gtc:46px 1fr ai:start g:13px mih:178px p:19px 42px 18px 18px bd:1px solid var(--outpost-line) rd:15px bgc:white cursor:pointer tween:border-color 160ms ease, background-color 160ms ease
+		.source pos:relative d:grid gtc:46px 1fr ai:start g:13px mih:178px padding-block:19px 18px padding-inline:18px 42px bd:1px solid var(--outpost-line) rd:15px bgc:white cursor:pointer tween:border-color 160ms ease, background-color 160ms ease
 		.source@hover border-color:#B8D0F9 bgc:var(--outpost-soft)
 		.source.selected bd:1px solid var(--outpost-brand) bgc:var(--outpost-auth-start)
 		.source input pos:absolute o:0 pe:none
@@ -318,7 +325,7 @@ tag outpost-setup
 		.source strong c:var(--outpost-text) fs:15px
 		.source small mih:31px mt:5px c:var(--outpost-brand) fs:11px fw:700 lh:1.4
 		.source p mih:50px mt:11px c:var(--outpost-muted) fs:11px lh:1.5
-		.choice-mark pos:absolute r:14px t:14px s:21px d:grid ja:center rd:full bgc:var(--outpost-brand) c:white fs:12px o:0 transform:scale(.72) tween:opacity 160ms ease, transform 160ms ease
+		.choice-mark pos:absolute inset-inline-end:14px t:14px s:21px d:grid ja:center rd:full bgc:var(--outpost-brand) c:white fs:12px o:0 transform:scale(.72) tween:opacity 160ms ease, transform 160ms ease
 		.source.selected .choice-mark o:1 transform:scale(1)
 		.choice-step > .outpost-button mt:25px
 		.free-box mt:18px p:15px rd:13px bgc:var(--outpost-soft)
@@ -326,13 +333,13 @@ tag outpost-setup
 		.guide strong c:var(--outpost-text) fs:12px
 		.guide small c:var(--outpost-muted) fs:10px
 		.catalog d:grid gtc:repeat(3, 1fr) g:8px mt:10px
-		.catalog a pos:relative d:block p:10px 28px 9px 10px bd:1px solid var(--outpost-line) rd:9px bgc:white tween:border-color 160ms ease, transform 160ms ease
+		.catalog a pos:relative d:block padding-block:10px 9px padding-inline:10px 28px bd:1px solid var(--outpost-line) rd:9px bgc:white tween:border-color 160ms ease, transform 160ms ease
 		.catalog a@hover border-color:#B8D0F9; transform:translateY(-1px)
 		.catalog a > span d:flex ai:center g:5px
 		.catalog strong c:var(--outpost-text) fs:11px
 		.catalog small d:block mt:4px c:var(--outpost-muted) fs:9px
 		.catalog em p:2px 4px rd:full bgc:var(--outpost-auth-start) c:var(--outpost-brand) fs:7px fw:800 font-style:normal tt:uppercase
-		.catalog outpost-icon pos:absolute r:8px t:11px c:var(--outpost-brand) fs:12px
+		.catalog outpost-icon pos:absolute inset-inline-end:8px t:11px c:var(--outpost-brand) fs:12px
 		.server-ip d:flex ai:center g:9px mt:11px pt:11px border-top:1px solid var(--outpost-line) c:var(--outpost-muted) fs:10px
 		.server-ip span fl:1
 		.server-ip strong c:var(--outpost-text) fs:12px
@@ -361,7 +368,7 @@ tag outpost-setup
 		.copy-value@hover bgc:var(--outpost-auth-start)
 		.provider mt:12px c:var(--outpost-muted) fs:11px lh:1.5
 		.netlify mt:14px bd:1px solid var(--outpost-line) rd:12px bgc:white of:hidden
-		.netlify-head w:100% d:grid gtc:28px 1fr 18px ai:center g:9px p:12px 14px bd:0 bgc:white cursor:pointer c:var(--outpost-text) fs:12px fw:650 ta:left
+		.netlify-head w:100% d:grid gtc:28px 1fr 18px ai:center g:9px p:12px 14px bd:0 bgc:white cursor:pointer c:var(--outpost-text) fs:12px fw:650 ta:start
 		.netlify-head > outpost-icon@first-child s:28px d:grid ja:center rd:8px bgc:var(--outpost-auth-start) c:var(--outpost-brand) fs:15px
 		.netlify .chevron c:var(--outpost-muted) fs:14px tween:transform 160ms ease
 		.netlify.expanded .chevron transform:rotate(180deg)
@@ -379,7 +386,7 @@ tag outpost-setup
 		.ready-list .address mt:3px pt:13px border-top:1px solid var(--outpost-line)
 		.ready-list .address outpost-icon c:var(--outpost-brand)
 		.ready-list strong fs:13px
-		.bootstrap d:grid gtc:16px auto ai:center jc:center g:8px mt:17px c:var(--outpost-muted) fs:12px lh:1.45 ta:left
+		.bootstrap d:grid gtc:16px auto ai:center jc:center g:8px mt:17px c:var(--outpost-muted) fs:12px lh:1.45 ta:start
 		.bootstrap outpost-icon c:var(--outpost-success) fs:15px
 		@media(max-width: 560px)
 			.auth-panel, .step mih:560px

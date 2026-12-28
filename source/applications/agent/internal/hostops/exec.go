@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/user"
@@ -21,6 +22,7 @@ import (
 
 const (
 	OptRoot          = "/opt/outpost"
+	StagingDir       = "/opt/outpost/.staging"
 	CurrentLink      = "/opt/outpost/current"
 	ReleasesDir      = "/opt/outpost/releases"
 	EnginesRoot      = "/opt/outpost/engines"
@@ -37,6 +39,7 @@ const (
 	RunDir           = "/run/outpost"
 	RestoreLockPath  = "/run/outpost/restore.lock"
 	SystemdDir       = "/etc/systemd/system"
+	RenewalHookPath  = "/etc/letsencrypt/renewal-hooks/deploy/outpost"
 	NginxSitePath    = "/etc/nginx/sites-available/outpost"
 	AcmeWebroot      = "/var/www/outpost-acme"
 	ReleasePublicKey = "/opt/outpost/current/infra/release/minisign.pub"
@@ -240,7 +243,7 @@ func ReadEnvValue(path, key string) (string, error) {
 }
 
 func ValidDomain(value string) bool {
-	if !domainRegex.MatchString(value) {
+	if len(value) > 253 || ValidIPv4(value) || !domainRegex.MatchString(value) {
 		return false
 	}
 	idx := strings.LastIndexByte(value, '.')
@@ -256,20 +259,8 @@ func ValidDomain(value string) bool {
 }
 
 func ValidIPv4(value string) bool {
-	parts := strings.Split(value, ".")
-	if len(parts) != 4 {
-		return false
-	}
-	for _, part := range parts {
-		if len(part) == 0 || len(part) > 3 {
-			return false
-		}
-		n, err := strconv.Atoi(part)
-		if err != nil || n < 0 || n > 255 {
-			return false
-		}
-	}
-	return true
+	addr, err := netip.ParseAddr(value)
+	return err == nil && addr.Is4()
 }
 
 func ValidVersion(value string) bool     { return versionRegex.MatchString(value) }
@@ -280,22 +271,82 @@ func ValidXHTTPPath(value string) bool   { return xhttpPathRegex.MatchString(val
 func ValidGRPCService(value string) bool { return grpcServiceRegex.MatchString(value) }
 func ValidStatsSecret(value string) bool { return statsSecretRegex.MatchString(value) }
 
+func EnsureRootStagingDir() error {
+	return EnsureDir(StagingDir, 0700, "root", "root")
+}
+
+func CreateRootTempDir(prefix string) (string, error) {
+	if err := EnsureRootStagingDir(); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(StagingDir, prefix)
+	if err != nil {
+		return "", err
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
+}
+
+func ProdOutpostEnv() []string {
+	return []string{
+		"OUTPOST_ENV=production",
+		"OUTPOST_DATA_DIR=" + DataDir,
+		"OUTPOST_DATABASE=" + DatabasePath,
+	}
+}
+
 func IsInsideDir(root, candidate string) bool {
 	cleanRoot := filepath.Clean(root)
-	if resolvedRoot, err := filepath.EvalSymlinks(cleanRoot); err == nil {
-		cleanRoot = resolvedRoot
-	}
-	clean := filepath.Clean(candidate)
-	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-		clean = resolved
-	} else if resolvedParent, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
-		clean = filepath.Join(resolvedParent, filepath.Base(clean))
-	}
-	rel, err := filepath.Rel(cleanRoot, clean)
-	if err != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) {
+	if rootInfo, rootStatErr := os.Lstat(cleanRoot); rootStatErr == nil && rootInfo.Mode()&os.ModeSymlink != 0 {
 		return false
 	}
-	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	clean := filepath.Clean(candidate)
+	lexicalRel, err := filepath.Rel(cleanRoot, clean)
+	if err != nil || lexicalRel == "." || lexicalRel == ".." || filepath.IsAbs(lexicalRel) || strings.HasPrefix(lexicalRel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	// Reject any symlink component below root, even if deeper descendants do not exist yet.
+	prefix := cleanRoot
+	for _, segment := range strings.Split(lexicalRel, string(filepath.Separator)) {
+		prefix = filepath.Join(prefix, segment)
+		info, statErr := os.Lstat(prefix)
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				break
+			}
+			return false
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+	}
+	resolvedRoot := cleanRoot
+	if resolved, err := filepath.EvalSymlinks(cleanRoot); err == nil {
+		resolvedRoot = resolved
+	}
+	// Walk upward to nearest existing ancestor and verify real containment.
+	ancestor := clean
+	var tail []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(ancestor); err == nil {
+			parts := append([]string{resolved}, tail...)
+			resolvedCandidate := filepath.Join(parts...)
+			rel, relErr := filepath.Rel(resolvedRoot, resolvedCandidate)
+			if relErr != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) {
+				return false
+			}
+			return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+		}
+		parent := filepath.Dir(ancestor)
+		if parent == ancestor {
+			return false
+		}
+		tail = append([]string{filepath.Base(ancestor)}, tail...)
+		ancestor = parent
+	}
 }
 
 func RequireRegularFile(path string) error {
@@ -382,19 +433,21 @@ func AtomicWriteBytes(target string, data []byte, mode fs.FileMode, ownerUser, o
 	return nil
 }
 
+const maxCopiedFileBytes = 4 << 30
+
 func AtomicCopyFile(src, dst string, mode fs.FileMode, ownerUser, ownerGroup string) error {
-	info, err := os.Lstat(src)
-	if err != nil {
-		return err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return fmt.Errorf("source must be a regular file: %s", src)
-	}
-	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("source must be a regular file: %s", src)
+	}
 	dir := filepath.Dir(dst)
 	tmp, err := os.CreateTemp(dir, ".outpost-tmp-*")
 	if err != nil {
@@ -405,9 +458,14 @@ func AtomicCopyFile(src, dst string, mode fs.FileMode, ownerUser, ownerGroup str
 		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
 	}
-	if _, err := io.Copy(tmp, in); err != nil {
+	copied, err := io.Copy(tmp, io.LimitReader(in, maxCopiedFileBytes+1))
+	if err != nil {
 		cleanup()
 		return err
+	}
+	if copied > maxCopiedFileBytes {
+		cleanup()
+		return fmt.Errorf("source exceeds maximum allowed size: %s", src)
 	}
 	if err := tmp.Chmod(mode); err != nil {
 		cleanup()
@@ -487,18 +545,32 @@ func CopyDir(src, dst string) error {
 }
 
 func copyFileRaw(src, dst string, mode fs.FileMode) error {
-	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("source must be a regular file: %s", src)
+	}
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	copied, err := io.Copy(out, io.LimitReader(in, maxCopiedFileBytes+1))
+	if err != nil {
 		_ = out.Close()
+		_ = os.Remove(dst)
 		return err
+	}
+	if copied > maxCopiedFileBytes {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return fmt.Errorf("source exceeds maximum allowed size: %s", src)
 	}
 	return out.Close()
 }
@@ -507,12 +579,23 @@ func EnsureDir(path string, mode fs.FileMode, ownerUser, ownerGroup string) erro
 	if err := os.MkdirAll(path, mode); err != nil {
 		return err
 	}
-	if err := os.Chmod(path, mode); err != nil {
+	dirFile, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer dirFile.Close()
+	info, err := dirFile.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("expected directory: %s", path)
+	}
+	if err := dirFile.Chmod(mode); err != nil {
 		return err
 	}
 	if ownerUser != "" || ownerGroup != "" {
 		uid, gid := -1, -1
-		var err error
 		if ownerUser != "" {
 			if ownerUser == "root" {
 				uid = 0
@@ -527,7 +610,7 @@ func EnsureDir(path string, mode fs.FileMode, ownerUser, ownerGroup string) erro
 				return err
 			}
 		}
-		if err := os.Chown(path, uid, gid); err != nil {
+		if err := dirFile.Chown(uid, gid); err != nil {
 			return err
 		}
 	}

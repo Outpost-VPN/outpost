@@ -10,6 +10,7 @@ import { ServiceError } from "@outpost/core/errors";
 import { contentResponse, type HttpRouter, type RequestContext } from "../http-router";
 import type { SystemService } from "@outpost/core/maintenance/system";
 import type { RouteService } from "@outpost/core/routing/routes";
+import type { RouteSubscriptionService } from "@outpost/core/routing/route-subscription";
 import type { RuleSetService } from "@outpost/core/routing/rulesets";
 import {
   advancedDefinition,
@@ -26,13 +27,14 @@ export function registerSubscriptionRoutes(
     db: OutpostDatabase;
     connections: ConnectionService;
     routes: RouteService;
+    routeSubscription: RouteSubscriptionService;
     rulesets: RuleSetService;
     methods: ConnectionMethodService;
     system: SystemService;
     methodAvailability: () => { methods: ConnectionMethod[]; installed: EngineId[] };
   },
 ) {
-  const { db, connections, routes, rulesets, methods, system, methodAvailability } = deps;
+  const { db, connections, routes, routeSubscription, rulesets, methods, system, methodAvailability } = deps;
 
   const renderProfile = async (
     ctx: RequestContext,
@@ -62,9 +64,10 @@ export function registerSubscriptionRoutes(
       linkClient: client.appId === "happ" ? "happ" : "incy",
       network: system.networkSettings(),
     });
+    const stashQuery = client.clientProfile === "mihomo-modern" ? "?profile=modern" : "";
     const body =
       client.appId === "stash"
-        ? `#SUBSCRIBED ${config.origin}/s/${token}/apps/stash\n${rendered.body}`
+        ? `#SUBSCRIBED ${config.origin}/s/${token}/apps/stash${stashQuery}\n${rendered.body}`
         : rendered.body;
     const response = await contentResponse(ctx.request, body, rendered.contentType, head, rendered.headers);
     if (!head && response.status === 200) connections.markFetched(connection.id);
@@ -126,8 +129,8 @@ export function registerSubscriptionRoutes(
     connections.bySubscriptionToken(token);
     const rendered = renderLinkRoutes(rulesets.materialize(routes.published()), system.networkSettings());
     const version = db.setting("active_route_version", 0);
-    const sub = routes.state().subscription as { enabled?: boolean; remoteVersion?: number | null } | undefined;
-    const headerVersion = sub?.enabled && sub.remoteVersion ? `${version}+sub${sub.remoteVersion}` : String(version);
+    const sub = routeSubscription.summary();
+    const headerVersion = sub.enabled && sub.remoteVersion ? `${version}+sub${sub.remoteVersion}` : String(version);
     return contentResponse(ctx.request, rendered.body, rendered.contentType, head, {
       "x-routes-version": headerVersion,
     });

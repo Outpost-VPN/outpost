@@ -25,20 +25,24 @@ if (cliArgs.length > 0 && cliArgs[0] !== "serve") {
 
   console.info(`Outpost ${config.version} слушает ${server.url.origin}${config.adminPath}/`);
 
-  const trafficTimer = setInterval(() => void app.collectTraffic(), 5_000);
-  const monitoringTimer = setInterval(() => void app.collectMonitoring(), 60_000);
-  const resourcesTimer = setInterval(() => void app.monitoring.resources.sample(), 5_000);
-  const connectionSyncTimer = setInterval(() => void app.syncConnections(), 5_000);
-  const rulesetTimer = setInterval(() => void app.refreshRulesets(), config.rulesetCheckHours * 60 * 60 * 1_000);
-  const routeSubscriptionTimer = setInterval(() => void app.refreshRouteSubscription(), 5 * 60 * 1_000);
-  const updateTimer = setInterval(() => void app.checkUpdates(), config.updateCheckHours * 60 * 60 * 1_000);
-  void app.collectTraffic();
-  void app.collectMonitoring();
-  void app.syncConnections();
+  const runBackground = (task: () => Promise<unknown>) => {
+    void task().catch(() => undefined);
+  };
+  const trafficTimer = setInterval(() => runBackground(() => app.collectTraffic()), 5_000);
+  const monitoringTimer = setInterval(() => runBackground(() => app.collectMonitoring()), 60_000);
+  const resourcesTimer = setInterval(() => runBackground(() => app.monitoring.resources.sample()), 5_000);
+  const connectionSyncTimer = setInterval(() => runBackground(() => app.syncConnections()), 5_000);
+  const rulesetTimer = setInterval(() => runBackground(() => app.refreshRulesets()), config.rulesetCheckHours * 60 * 60 * 1_000);
+  const routeSubscriptionTimer = setInterval(() => runBackground(() => app.refreshRouteSubscription()), 5 * 60 * 1_000);
+  const updateTimer = setInterval(() => runBackground(() => app.checkUpdates()), config.updateCheckHours * 60 * 60 * 1_000);
+  runBackground(() => app.collectTraffic());
+  runBackground(() => app.collectMonitoring());
+  runBackground(() => app.syncConnections());
   if (config.production && !config.setup) {
-    void app.refreshRulesets();
-    void app.refreshRouteSubscription();
-    void app.checkUpdates();
+    void app.refreshRulesets()
+      .catch(() => undefined)
+      .finally(() => runBackground(() => app.refreshRouteSubscription()));
+    runBackground(() => app.checkUpdates());
   }
 
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
@@ -50,8 +54,8 @@ if (cliArgs.length > 0 && cliArgs[0] !== "serve") {
       clearInterval(rulesetTimer);
       clearInterval(routeSubscriptionTimer);
       clearInterval(updateTimer);
-      db.close();
       server.stop(true);
+      db.close();
       process.exit(0);
     });
   }

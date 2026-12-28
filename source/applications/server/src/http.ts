@@ -220,6 +220,7 @@ export class HttpApplication {
       activeCredentials: () => this.connections.activeCredentials(),
     });
     registerMaintenanceRoutes(this.router, {
+      db: this.db,
       system: this.system,
       operations: this.operations,
       monitoring: this.monitoring,
@@ -242,6 +243,7 @@ export class HttpApplication {
       db: this.db,
       connections: this.connections,
       routes: this.routes,
+      routeSubscription: this.routeSubscription,
       rulesets: this.rulesets,
       methods: this.methods,
       system: this.system,

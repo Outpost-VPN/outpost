@@ -8,7 +8,7 @@ import { settingsPatchSchema } from "@outpost/shared/settings";
 import { routeSubscriptionConfigSchema } from "@outpost/shared/route-subscription";
 import {diagnosticSchema, eventQuerySchema, trafficQuerySchema, queryString} from "@outpost/shared/diagnostics";
 
-type Result = { content: Array<{ type: "text"; text: string }> };
+type Result = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
 
 export function createMcpServer(api: OutpostApi) {
   const server = new McpServer({ name: "outpost", version });
@@ -28,13 +28,13 @@ export function createMcpServer(api: OutpostApi) {
 
   server.registerTool("outpost_status", {
     title: "Состояние Outpost",
-    description: "Читает минимальное состояние панели, служб и TLS без персональных данных и настроек.",
+    description: "Читает минимальное состояние панели, служб и TLS без персональных данных и настроек. Требует status:read.",
     annotations: { readOnlyHint: true },
   }, async () => result(await api.get("/api/v1/status")));
 
   server.registerTool("traffic_get", {
     title: "Трафик",
-    description: "Показывает агрегированный трафик по подключениям.",
+    description: "Показывает агрегированный трафик по подключениям. Требует traffic:read.",
     inputSchema: { period: z.enum(["24h", "7d", "30d", "all"]).default("30d"), ...trafficQuerySchema.shape },
     annotations: { readOnlyHint: true },
   }, async (input) => result(await api.get(`/api/v1/traffic?${queryString(input)}`)));
@@ -70,18 +70,19 @@ export function createMcpServer(api: OutpostApi) {
 
   server.registerTool("connections_list", {
     title: "Подключения",
-    description: "Возвращает подключения без credentials и секретных ссылок.",
+    description: "Возвращает подключения без credentials и секретных ссылок. Требует connections:read.",
     annotations: { readOnlyHint: true },
   }, async () => result(await api.get("/api/v1/connections")));
 
   server.registerTool("connection_create", {
     title: "Создать подключение",
-    description: "Создаёт подключение, credentials и задачу активации.",
+    description: "Создаёт подключение, credentials и задачу активации. Требует connections:write (секретная ссылка возвращается только при наличии connections:secret).",
     inputSchema: {
       name: z.string().trim().min(1).max(80),
       color: z.enum(["blue", "green", "peach", "violet", "slate"]).default("blue"),
       avatar: z.string().regex(/^avatar-(?:person|group|current|\d{1,3})$/).default("avatar-person"),
     },
+    annotations: { destructiveHint: false, idempotentHint: false },
   }, async (input) => result(await api.post("/api/v1/connections", input)));
 
   server.registerTool("connection_subscription", {
@@ -95,8 +96,9 @@ export function createMcpServer(api: OutpostApi) {
 
   server.registerTool("connection_rotate", {
     title: "Подготовить перевыпуск подключения",
-    description: "Создаёт preview перевыпуска без изменения подключения. Для выполнения передайте тот же action и payload в operation_confirm с тем же API-токеном.",
+    description: "Создаёт preview перевыпуска без изменения подключения. Требует operations:write и connections:rotate. Для выполнения передайте тот же action и payload в operation_confirm с тем же API-токеном.",
     inputSchema: { connection_id: z.string().uuid() },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
   }, async ({ connection_id }) => result(await api.post("/api/v1/operations/preview", {
     action: "connection.rotate",
     payload: { connectionId: connection_id },
@@ -104,25 +106,27 @@ export function createMcpServer(api: OutpostApi) {
 
   server.registerTool("routes_get", {
     title: "Маршруты",
-    description: "Читает draft, опубликованную ревизию и признак несохранённых изменений.",
+    description: "Читает draft, опубликованную ревизию и признак несохранённых изменений. Требует routes:read.",
     annotations: { readOnlyHint: true },
   }, async () => result(await api.get("/api/v1/routes")));
 
   server.registerTool("route_add", {
     title: "Добавить правило",
-    description: "Добавляет правило в draft. Для доставки клиентам требуется routes_publish.",
+    description: "Добавляет правило в draft. Для доставки клиентам требуется routes_publish. Требует routes:write.",
     inputSchema: {
       action: z.enum(["DIRECT", "PROXY", "BLOCK"]),
       matcher: z.enum(["DOMAIN", "SUFFIX", "IP_CIDR", "GEOSITE", "GEOIP"]),
       value: z.string().min(1).max(255),
       enabled: z.boolean().default(true),
     },
+    annotations: { destructiveHint: false, idempotentHint: false },
   }, async (input) => result(await api.post("/api/v1/routes", input)));
 
   server.registerTool("routes_publish", {
     title: "Опубликовать маршруты",
-    description: "Создаёт immutable revision и обновляет подписки без переимпорта.",
+    description: "Создаёт immutable revision и обновляет подписки без переимпорта. Требует routes:write.",
     inputSchema: { note: z.string().max(500).default("") },
+    annotations: { destructiveHint: false, idempotentHint: false },
   }, async ({ note }) => result(await api.post("/api/v1/routes/publish", { note })));
 
   server.registerTool("routes_subscription_get", {
@@ -133,7 +137,7 @@ export function createMcpServer(api: OutpostApi) {
 
   server.registerTool("routes_subscription_update", {
     title: "Настроить подписку на правила",
-    description: "Включает/выключает и настраивает подписку на центральный сервер правил (URL, Bearer-токен чтения, интервал опроса в минутах). Если token не передан, прежний сохраняется. Требует routes:write.",
+    description: "Включает/выключает и настраивает подписку на центральный сервер правил (URL, Bearer-токен чтения, интервал опроса в минутах). Если URL не менялся и token не передан, прежний токен сохраняется; при смене URL прежний токен очищается. Требует routes:write.",
     inputSchema: routeSubscriptionConfigSchema.shape,
     annotations: { destructiveHint: false, idempotentHint: true },
   }, async (input) => result(await api.put("/api/v1/routes/subscription", input)));
@@ -142,21 +146,24 @@ export function createMcpServer(api: OutpostApi) {
     title: "Обновить правила из подписки",
     description: "Принудительно запрашивает актуальную ревизию правил с сервера правил и применяет её после валидации. Требует routes:write.",
     annotations: { destructiveHint: false, idempotentHint: true },
-  }, async () => result(await api.post("/api/v1/routes/subscription/refresh")));
+  }, async () => {
+    const data = await api.post<{ status?: string }>("/api/v1/routes/subscription/refresh");
+    return result(data, data.status === "error");
+  });
 
   server.registerTool("operation_preview", {
     title: "Предпросмотр опасной операции",
-    description: "Возвращает immutable preview и confirmation ID, привязанный к текущему API-токену. Ничего не применяет. Для connection.rotate передайте payload { connectionId: UUID }.",
+    description: "Возвращает immutable preview и confirmation ID, привязанный к текущему API-токену. Требует operations:write (и connections:rotate для connection.rotate). Ничего не применяет. Для connection.rotate передайте payload { connectionId: UUID }.",
     inputSchema: {
       action: z.enum(["service.restart", "service.start", "service.stop", "engine.update", "nginx.reload", "update.apply", "backup.export", "connection.rotate"]),
       payload: z.record(z.string(), z.unknown()).default({}),
     },
-    annotations: { readOnlyHint: true },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
   }, async ({ action, payload }) => result(await api.post("/api/v1/operations/preview", { action, payload })));
 
   server.registerTool("operation_confirm", {
     title: "Подтвердить опасную операцию",
-    description: "Применяет ровно тот preview, которому соответствует confirmation ID и payload. Требует тот же API-токен, которым создан preview.",
+    description: "Применяет ровно тот preview, которому соответствует confirmation ID и payload. Требует operations:write (и connections:rotate для connection.rotate) и тот же API-токен, которым создан preview.",
     inputSchema: {
       confirmation_id: z.string().uuid(),
       action: z.enum(["service.restart", "service.start", "service.stop", "engine.update", "nginx.reload", "update.apply", "backup.export", "connection.rotate"]),
@@ -178,7 +185,7 @@ export function createMcpServer(api: OutpostApi) {
     title: "Проверить версии движков",
     description: "Проверяет официальные версии и проверяемые файлы независимых обновлений. Передайте engine для одного движка. Требует engines:write; ничего не устанавливает. AWG использует отдельную подписанную сборку движка.",
     inputSchema: {engine: z.enum(engineIds as [string, ...string[]]).optional()},
-    annotations: {readOnlyHint: true},
+    annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: true},
   }, async ({engine}) => result(await api.post(engine ? `/api/v1/engines/${engine}/check` : "/api/v1/engines/check")));
 
   server.registerTool("methods_get", {
@@ -205,6 +212,9 @@ export function createMcpServer(api: OutpostApi) {
   return server;
 }
 
-function result(value: unknown): Result {
-  return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }] };
+function result(value: unknown, isError = false): Result {
+  return {
+    content: [{ type: "text", text: JSON.stringify(value, null, 2) }],
+    ...(isError ? { isError: true } : {}),
+  };
 }

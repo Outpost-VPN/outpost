@@ -1,5 +1,6 @@
 import {language, languages, setLanguage, t} from '../../locales/i18n.imba'
 import {webauthn} from '../../context.imba'
+import {adminBase} from '../../store.imba'
 import './setup-wizard.imba'
 import './onboarding.imba'
 
@@ -7,7 +8,7 @@ tag outpost-language-switcher
 	store = null
 
 	def choose value
-		setLanguage(value)
+		await setLanguage(value)
 		const url = new URL(window.location.href)
 		url.searchParams.set('lang', value)
 		window.history.replaceState({}, '', url)
@@ -18,12 +19,12 @@ tag outpost-language-switcher
 			<button type="button" lang=item.id .active=(language! == item.id) aria-pressed=(language! == item.id) @click=(do choose(item.id))> item.label
 
 	css self
-		pos:fixed t:18px r:22px zi:100 d:flex g:4px p:4px rd:10px bgc:white/88 bdf:blur(8px) bxs:0 8px 24px black/8 direction:ltr
+		pos:fixed t:18px inset-inline-end:22px zi:100 d:flex g:4px p:4px rd:10px bgc:white/88 bdf:blur(8px) bxs:0 8px 24px black/8 direction:ltr
 		button p:7px 9px bd:0 rd:7px bgc:transparent c:var(--outpost-muted) fs:11px fw:650 white-space:nowrap
 		button@hover bgc:var(--outpost-soft) c:var(--outpost-brand)
 		button.active bgc:var(--outpost-auth-start) c:var(--outpost-brand)
 		@media(max-width: 560px)
-			t:12px r:12px l:12px jc:center
+			t:12px inset-inline:12px jc:center
 			button p:6px 7px fs:10px
 
 tag outpost-auth-shell
@@ -61,9 +62,12 @@ tag outpost-auth-shell
 		}
 
 	def copy
-		const root = window.location.pathname.split('/').filter(Boolean)[0] or 'admin'
-		await window.navigator.clipboard.writeText("{window.location.origin}/{root}/")
-		copied = true
+		try
+			const root = window.location.pathname.split('/').filter(Boolean)[0] or 'admin'
+			await window.navigator.clipboard.writeText("{window.location.origin}/{root}/")
+			copied = true
+		catch
+			copied = false
 		imba.commit!
 
 	<self .preflight=(mode == 'preflight')>
@@ -107,7 +111,7 @@ tag outpost-auth-shell
 			.host small, .host span d:block
 			.host small mb:3px fs:10px fw:750 ls:.06em tt:uppercase
 			.host span fs:13px
-			.host .copy s:36px d:grid ja:center ml:auto bd:1px solid var(--outpost-line) rd:10px bgc:white c:var(--outpost-brand)
+			.host .copy s:36px d:grid ja:center margin-inline-start:auto bd:1px solid var(--outpost-line) rd:10px bgc:white c:var(--outpost-brand)
 			.host .copy outpost-icon c:inherit fs:17px
 			.host .copy@hover bgc:var(--outpost-auth-start)
 		main d:grid place-items:center p:clamp(28px, 6vw, 84px)
@@ -127,8 +131,8 @@ tag outpost-login
 	def mount
 		return if new URLSearchParams(window.location.search).has('lang')
 		try
-			const state = await store.api('GET', '/api/v1/auth/state')
-			setLanguage(state.owner.language) if state.owner and state.owner.language
+			const state = await store.api('GET', '/api/v1/auth/state', undefined, {redirectOn401: false})
+			await setLanguage(state.owner.language) if state.owner and state.owner.language
 			store.title!
 		catch
 			null
@@ -137,10 +141,11 @@ tag outpost-login
 		busy = true
 		message = null
 		try
-			const start = await store.api('POST', '/api/v1/auth/login/options', {})
+			const start = await store.api('POST', '/api/v1/auth/login/options', {}, {redirectOn401: false})
 			const credential = await window.navigator.credentials.get({publicKey: webauthn.decode(start.options)})
+			throw new Error(t('Вход отменён')) unless credential
 			const remote = credential.authenticatorAttachment == 'cross-platform'
-			await store.api('POST', '/api/v1/auth/login/verify', {challengeId: start.challengeId, response: webauthn.json(credential)})
+			await store.api('POST', '/api/v1/auth/login/verify', {challengeId: start.challengeId, response: webauthn.json(credential)}, {redirectOn401: false})
 			store.goto('/')
 			await store.load!
 			if remote
@@ -205,11 +210,11 @@ tag outpost-invite
 		try
 			const token = new URLSearchParams(window.location.search).get('token')
 			throw new Error(t('invite.invalid')) unless token
-			const start = await store.api('POST', '/api/v1/auth/register/options', {inviteToken: token})
+			const start = await store.api('POST', '/api/v1/auth/register/options', {inviteToken: token}, {redirectOn401: false})
 			const credential = await window.navigator.credentials.create({publicKey: webauthn.decode(start.options)})
 			throw new Error(t('invite.cancelled')) unless credential
-			await store.api('POST', '/api/v1/auth/register/verify', {challengeId: start.challengeId, response: webauthn.json(credential)})
-			window.history.replaceState({}, '', '/admin/invite')
+			await store.api('POST', '/api/v1/auth/register/verify', {challengeId: start.challengeId, response: webauthn.json(credential)}, {redirectOn401: false})
+			window.history.replaceState({}, '', "{adminBase!}/invite")
 			store.goto('/')
 			await store.load!
 		catch issue
@@ -229,7 +234,7 @@ tag outpost-invite
 				<button.outpost-button type="button" disabled=busy @click=join>
 					<outpost-icon name=(busy ? 'spinner-gap' : 'fingerprint')>
 					<span> busy ? t('invite.working') : t('invite.accept')
-				<a href="/admin/login"> t('invite.login')
+				<a href="{adminBase!}/login"> t('invite.login')
 
 	css self
 		.invite-panel maw:480px

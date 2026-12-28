@@ -26,12 +26,16 @@ def normalize value
 	return 'ru' if text == 'ru' or text.startsWith('ru-')
 	return 'en' if text == 'en' or text.startsWith('en-')
 	return 'fa' if text == 'fa' or text.startsWith('fa-')
-	return 'zh-CN' if ['zh', 'zh-cn', 'zh-sg', 'zh-hans'].includes(text)
+	return 'zh-CN' if ['zh', 'zh-cn', 'zh-sg', 'zh-hans'].includes(text) or text.startsWith('zh-hans-')
 	null
 
 def cached
 	const item = window.document.cookie.split(';').map(do(part) part.trim!).find(do(part) part.startsWith('outpost_language='))
-	item ? window.decodeURIComponent(item.split('=').slice(1).join('=')) : null
+	return null unless item
+	try
+		window.decodeURIComponent(item.split('=').slice(1).join('='))
+	catch
+		null
 
 def initial
 	const params = new URLSearchParams(window.location.search)
@@ -44,15 +48,20 @@ def initial
 	'en'
 
 let current = initial!
+let switchSeq = 0
 
 def ensureLocale id
 	return Promise.resolve(dictionaries[id]) if dictionaries[id]
 	return pending[id] if pending[id]
 	const loader = loaders[id] or loaders.en
-	pending[id] = Promise.resolve(loader!).then do(loaded)
+	pending[id] = Promise.resolve!.then(do loader!).then(do(loaded)
 		dictionaries[id] = loaded
 		delete pending[id]
 		loaded
+	).catch(do(error)
+		delete pending[id]
+		throw error
+	)
 
 def apply
 	const selected = languages.find(do(item) item.id == current) or languages[1]
@@ -80,6 +89,7 @@ export def intl
 
 export def setLanguage value, persist = true
 	const next = normalize(value) or 'en'
+	const seq = ++switchSeq
 	if persist
 		window.document.cookie = "outpost_language={window.encodeURIComponent(next)}; Path=/; SameSite=Lax; Max-Age=31536000"
 	if dictionaries[next]
@@ -87,12 +97,17 @@ export def setLanguage value, persist = true
 		apply!
 		imba.commit!
 		imba.scheduler.tick! unless imba.scheduler.syncing$
-		return next
-	ensureLocale(next).then do
-		current = next
-		apply!
-		imba.commit!
-		imba.scheduler.tick! unless imba.scheduler.syncing$
+		return Promise.resolve(next)
+	try
+		await ensureLocale('en') if next != 'ru' and next != 'en'
+		await ensureLocale(next)
+	catch
+		return current
+	return current if seq != switchSeq
+	current = next
+	apply!
+	imba.commit!
+	imba.scheduler.tick! unless imba.scheduler.syncing$
 	next
 
 export def t key, params = null

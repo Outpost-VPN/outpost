@@ -1,4 +1,4 @@
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ConnectionCredential } from "../models";
 import type { OutpostDatabase } from "../db/database";
@@ -51,8 +51,12 @@ export class EngineRuntimeService {
     }
     const source = join(this.runtimeDir, `xray-add-${connectionId}-${generation}.json`);
     writeFileSync(source, JSON.stringify(renderXrayUserAdd(credential), null, 2), { mode: 0o640 });
-    const rendered = this.renderRecovery({ include: { id: connectionId, generation } });
-    await this.runner({ action: "xray.user.add", payload: { source, rendered } });
+    try {
+      const rendered = this.renderRecovery({ include: { id: connectionId, generation } });
+      await this.runner({ action: "xray.user.add", payload: { source, rendered } });
+    } finally {
+      rmSync(source, { force: true });
+    }
     return this.syncOptional({ include: { id: connectionId, generation } });
   }
 

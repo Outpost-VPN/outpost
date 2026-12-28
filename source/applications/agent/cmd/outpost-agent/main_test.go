@@ -52,3 +52,15 @@ func TestXrayUserUpdateSucceeded(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeRequestStrictJSON(t *testing.T) {
+	if _, err := decodeRequest([]byte(`{"action":"nginx.reload","payload":{}}`)); err != nil {
+		t.Fatalf("valid request rejected: %v", err)
+	}
+	if _, err := decodeRequest([]byte(`{"action":"nginx.reload","payload":{},"extra":1}`)); err == nil {
+		t.Fatal("unknown top-level field accepted")
+	}
+	if _, err := decodeRequest([]byte(`{"action":"nginx.reload","payload":{}}{"action":"nginx.reload"}`)); err == nil {
+		t.Fatal("trailing JSON accepted")
+	}
+}

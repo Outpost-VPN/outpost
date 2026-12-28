@@ -5,7 +5,7 @@ import {createServer, connect} from "node:net";
 import YAML from "yaml";
 import {OutpostApi} from "@outpost/shared/api";
 import {diagnosticReportSchema, type DiagnosticProfile, type DiagnosticRequest, type DiagnosticStage, type DiagnosticReport} from "@outpost/shared/diagnostics";
-import {command, resolveTarget, runProbes} from "./probes";
+import {command, DiagnosticFailure, resolveTarget, runProbes} from "./probes";
 import relaySource from "./udp_relay.py" with {type: "text"};
 
 type RunnerOptions = {interface: string; mihomo?: string; singBox?: string; hysteria?: string; python?: string; curl?: string; dnsServer?: string; onProgress?: (report: DiagnosticReport) => Promise<void>};
@@ -96,7 +96,7 @@ async function hysteriaSpeed(profile: DiagnosticProfile, request: DiagnosticRequ
       let timer: ReturnType<typeof setTimeout> | undefined;
       let port: number;
       try {port = await Promise.race([read(), new Promise<never>((_, reject) => {timer = setTimeout(() => reject(new Error("UDP relay startup timeout")), 3000);})]);}
-      finally {clearTimeout(timer); reader.releaseLock();}
+      finally {clearTimeout(timer); await reader.cancel().catch(() => {}); reader.releaseLock();}
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid UDP relay port");
       selected.config.server = `127.0.0.1:${port}`;
     } else if (process.platform === "linux") selected.config.quic = {sockopts: {bindInterface: options.interface}};
@@ -137,16 +137,32 @@ export async function runClient(request: DiagnosticRequest, profiles: Diagnostic
   for (const profile of profiles) {
     signal.throwIfAborted();
     const at = Date.now();
-    try {
-      if (request.kind === "transport-speed") {
-        for (let attempt = 1; attempt <= request.repeat; attempt++) {
-          const sampledAt = Date.now(), result = await hysteriaSpeed(profile, request, options, signal);
-          await record({type: "transport-speed", methodId: profile.methodId, attempt, sampledAt, elapsedMs: Date.now() - sampledAt, ...result, metrics: {...result.metrics, measurementPath: "client-to-vpn-server"}});
+    if (request.kind === "transport-speed") {
+      for (let attempt = 1; attempt <= request.repeat; attempt++) {
+        signal.throwIfAborted();
+        const sampledAt = Date.now();
+        let stageResult: Pick<DiagnosticStage, "ok" | "code" | "metrics">;
+        try {
+          stageResult = await hysteriaSpeed(profile, request, options, signal);
+        } catch (error) {
+          signal.throwIfAborted();
+          stageResult = {ok: false, code: error instanceof DiagnosticFailure ? error.code : "native_client_unavailable", metrics: {}};
         }
-      } else await tunnel(profile, request, options, signal, socksPort => runProbes({...request, kind: "speed"}, signal, record, {...options, socksPort, methodId: profile.methodId}));
-    } catch {
+        await record({type: "transport-speed", methodId: profile.methodId, attempt, sampledAt, elapsedMs: Date.now() - sampledAt, ...stageResult, metrics: {...stageResult.metrics, measurementPath: "client-to-vpn-server"}});
+      }
+      continue;
+    }
+    let progressError: unknown = null;
+    const safeRecord = async (stage: DiagnosticStage) => {
+      try { await record(stage); } catch (error) { progressError = error; throw error; }
+    };
+    try {
+      await tunnel(profile, request, options, signal, socksPort => runProbes({...request, kind: "speed"}, signal, safeRecord, {...options, socksPort, methodId: profile.methodId}));
+    } catch (error) {
+      if (progressError) throw progressError;
       signal.throwIfAborted();
-      await record({type: "client", methodId: profile.methodId, sampledAt: at, elapsedMs: Date.now() - at, ok: false, code: "native_client_unavailable", metrics: {}});
+      const code = error instanceof DiagnosticFailure ? error.code : "native_client_unavailable";
+      await record({type: "client", methodId: profile.methodId, sampledAt: at, elapsedMs: Date.now() - at, ok: false, code, metrics: {}});
     }
   }
   return diagnosticReportSchema.parse(result());

@@ -19,20 +19,22 @@ mkdirSync(output, { recursive: true });
 try {
   const hysteria = await release(engines.hysteria.repository, engines.hysteria.tag);
   const hysteriaAsset = asset(hysteria, exact(`hysteria-${platform}-${architecture}`));
-  writeFileSync(join(output, "hysteria"), await verified(hysteriaAsset));
+  writeFileSync(join(output, "hysteria"), await verified(hysteriaAsset, platform === "linux" && architecture === "amd64" ? engines.hysteria.sha256 : undefined));
   chmodSync(join(output, "hysteria"), 0o755);
 
   const mihomo = await release("MetaCubeX/mihomo", engines.mihomo.tag);
-  const mihomoName = `mihomo-${platform}-${architecture}-v${engines.mihomo.version}.gz`;
+  const mihomoName = platform === "linux" && architecture === "amd64"
+    ? `mihomo-linux-amd64-v1-v${engines.mihomo.version}.gz`
+    : `mihomo-${platform}-${architecture}-v${engines.mihomo.version}.gz`;
   const mihomoAsset = asset(mihomo, exact(mihomoName));
-  const mihomoArchive = await verified(mihomoAsset);
+  const mihomoArchive = await verified(mihomoAsset, platform === "linux" && architecture === "amd64" ? engines.mihomo.sha256 : undefined);
   writeFileSync(join(output, "mihomo"), gunzipSync(mihomoArchive));
 
   const singBox = await release("SagerNet/sing-box", engines["sing-box"].tag);
   const singName = `sing-box-${engines["sing-box"].version}-${platform}-${architecture}.tar.gz`;
   const singAsset = asset(singBox, exact(singName));
   const singArchive = join(temporary, singAsset.name);
-  writeFileSync(singArchive, await verified(singAsset));
+  writeFileSync(singArchive, await verified(singAsset, platform === "linux" && architecture === "amd64" ? engines["sing-box"].sha256 : undefined));
   const singExtracted = join(temporary, "sing-box");
   mkdirSync(singExtracted);
   await command(["tar", "-xzf", singArchive, "-C", singExtracted]);
@@ -45,7 +47,7 @@ try {
     : architecture === "arm64" ? "Xray-linux-arm64-v8a.zip" : "Xray-linux-64.zip";
   const xrayAsset = asset(xray, exact(xrayName));
   const xrayArchive = join(temporary, xrayAsset.name);
-  writeFileSync(xrayArchive, await verified(xrayAsset));
+  writeFileSync(xrayArchive, await verified(xrayAsset, platform === "linux" && architecture === "amd64" ? engines.xray.sha256 : undefined));
   const xrayExtracted = join(temporary, "xray");
   mkdirSync(xrayExtracted);
   await command(["unzip", "-q", xrayArchive, "-d", xrayExtracted]);
@@ -81,9 +83,13 @@ function exact(value: string) {
   return new RegExp(`^${value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
 }
 
-async function verified(asset: Asset) {
+async function verified(asset: Asset, pinnedSha256?: string) {
   if (!asset.digest?.startsWith("sha256:")) throw new Error(`GitHub did not provide a SHA-256 digest for ${asset.name}`);
-  return verifiedDownload(asset.browser_download_url, asset.digest.slice(7));
+  const expected = asset.digest.slice(7);
+  if (pinnedSha256 && expected !== pinnedSha256) {
+    throw new Error(`Pinned SHA-256 mismatch for ${asset.name}: expected ${pinnedSha256}, got ${expected}`);
+  }
+  return verifiedDownload(asset.browser_download_url, expected);
 }
 
 function find(directory: string, name: string): string {

@@ -195,8 +195,10 @@ export class JournalService {
     const limit = Math.max(1, Math.min(100, Math.trunc(query.limit ?? 50)));
     const clauses: string[] = [];
     const values: SqlValue[] = [];
-    if (query.from) {clauses.push("events.occurred_at >= ?"); values.push(query.from);}
-    if (query.to) {clauses.push("events.occurred_at <= ?"); values.push(query.to);}
+    const normalizedFrom = normalizeTimestamp(query.from);
+    const normalizedTo = normalizeTimestamp(query.to);
+    if (normalizedFrom) {clauses.push("events.occurred_at >= ?"); values.push(normalizedFrom);}
+    if (normalizedTo) {clauses.push("events.occurred_at <= ?"); values.push(normalizedTo);}
     if (query.engine) {clauses.push("(events.source = ? OR (events.subject_type = 'engine' AND events.subject_id = ?))"); values.push(query.engine, query.engine);}
     if (query.connectionId) {clauses.push("events.subject_type = 'connection' AND events.subject_id = ?"); values.push(query.connectionId);}
     const categories = Array.isArray(query.category) ? query.category : query.category ? [query.category] : [];
@@ -209,9 +211,9 @@ export class JournalService {
     if (scope === "changes") clauses.push("events.kind = 'change'");
 
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
-    const term = query.q?.trim().toLocaleLowerCase("ru") ?? "";
-    const actorCache = new Map<string, string>();
     const language = query.language ?? "ru";
+    const term = query.q?.trim().toLocaleLowerCase(language) ?? "";
+    const actorCache = new Map<string, string>();
     if (!term && !query.before) {
       const total = this.db.raw.query<{ count: number }, SqlValue[]>(`
         SELECT COUNT(*) AS count FROM events ${where}
@@ -242,7 +244,7 @@ export class JournalService {
     `).all(...values).map((row) => this.render(row, language, actorCache));
 
     const searched: JournalEvent[] = term
-      ? rows.filter((event) => searchable(event).toLocaleLowerCase("ru").includes(term))
+      ? rows.filter((event) => searchable(event).toLocaleLowerCase(language).includes(term))
       : rows;
     const beforeIndex = query.before ? searched.findIndex((event) => event.id === query.before) : -1;
     const available = beforeIndex >= 0 ? searched.slice(beforeIndex + 1) : searched;
@@ -254,8 +256,8 @@ export class JournalService {
     };
   }
 
-  latest(limit = 8): JournalEvent[] {
-    return this.list({ limit }).events;
+  latest(limit = 8, language: Locale = "ru"): JournalEvent[] {
+    return this.list({ limit, language }).events;
   }
 
   private render(row: EventRow, language: Locale, actorCache?: Map<string, string>): JournalEvent {
@@ -270,7 +272,7 @@ export class JournalService {
     const fallbackDescription = definition.description ? value(definition.description, data) : "";
     const presented = journalPresentation(row.type, data, language, fallbackTitle, fallbackDescription);
     const subject = row.subject_type && row.subject_id
-      ? { type: row.subject_type, id: row.subject_id, label: subjectLabel(data, row.subject_type, row.subject_id) }
+      ? { type: row.subject_type, id: row.subject_id, label: subjectLabel(data, row.subject_type, row.subject_id, language) }
       : null;
     const changes = row.before_json || row.after_json
       ? { before: sanitize(parse(row.before_json)), after: sanitize(parse(row.after_json)) }
@@ -403,23 +405,38 @@ function actorLabel(db: OutpostDatabase, actor: string) {
     monitor: "Мониторинг",
     telemetry: "Телеметрия",
     demo: "Демо-режим",
+    connection: "Подключение",
+    "ruleset-updater": "Обновление наборов правил",
+    "update-checker": "Проверка обновлений",
+    "system:route-subscription": "Подписка на правила",
   };
   if (labels[actor]) return labels[actor];
+  if (actor.startsWith("system:")) return "Система";
   const owner = db.raw.query<{ id: string }, string>("SELECT id FROM owners WHERE id = ?").get(actor);
   if (owner) return "Владелец";
-  const token = db.raw.query<{ name: string }, string>("SELECT name FROM api_tokens WHERE id = ?").get(actor);
+  const tokenId = actor.startsWith("token:") ? actor.slice(6) : actor;
+  const token = db.raw.query<{ name: string }, string>("SELECT name FROM api_tokens WHERE id = ?").get(tokenId);
   if (token) return `API-токен «${token.name}»`;
   return "Неизвестный источник";
 }
 
-function subjectLabel(data: EventData, type: string, id: string) {
+function subjectLabel(data: EventData, type: string, id: string, language: Locale = "ru") {
   if (type === "engine") return engineLabel(data.engine ?? id);
   if (type === "service") return serviceLabel(data.service ?? id);
-  if (type === "route_revision") return `Ревизия №${number(data.version ?? data.newVersion)}`;
-  if (type === "owner") return "Владелец";
+  if (type === "route_revision") {
+    const rev = number(data.version ?? data.newVersion);
+    if (language === "en") return `Revision #${rev}`;
+    if (language === "zh-CN") return `修订版 #${rev}`;
+    if (language === "fa") return `نسخهٔ #${rev}`;
+    return `Ревизия №${rev}`;
+  }
+  if (type === "owner") return journalActor("Владелец", language);
   for (const key of ["connectionName", "name", "service", "engine"]) {
     if (typeof data[key] === "string" && data[key]) return String(data[key]);
   }
+  if (language === "en") return "Event subject";
+  if (language === "zh-CN") return "事件对象";
+  if (language === "fa") return "موضوع رویداد";
   return "Объект события";
 }
 
@@ -461,7 +478,14 @@ function versionDescription(data: EventData) {
 
 function backupDescription(data: EventData) {
   const size = typeof data.size === "number" ? `${Math.max(1, Math.round(data.size / 1024))} КБ` : "";
-  return ["Зашифрованный архив", size].filter(Boolean).join(" · ");
+  const label = data.encrypted === false ? "Незашифрованный архив" : "Зашифрованный архив";
+  return [label, size].filter(Boolean).join(" · ");
+}
+
+function normalizeTimestamp(value?: string) {
+  if (!value) return undefined;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : value;
 }
 
 function userAgentDescription(data: EventData) {

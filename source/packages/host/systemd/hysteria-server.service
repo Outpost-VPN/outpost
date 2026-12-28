@@ -16,6 +16,7 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes
 ProtectSystem=strict
+InaccessiblePaths=/var/lib/outpost
 ReadOnlyPaths=/etc/outpost /etc/letsencrypt /opt/outpost/engines
 
 [Install]

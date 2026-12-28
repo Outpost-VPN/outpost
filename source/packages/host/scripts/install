@@ -4,7 +4,10 @@ set -euo pipefail
 release_archive=${1:-}
 release_signature=${2:-"${release_archive}.minisig"}
 release_public_key="RWQIi2TPWGnwEuL3XnEdwUYwcd194z3YYWM3sDdZNMhfEPf5xsFAk1FY"
-certbot="$(cd "$(dirname "$0")" && pwd)/run-certbot"
+certbot=
+if test -n "${BASH_SOURCE[0]:-}" && test -x "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/run-certbot"; then
+  certbot="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/run-certbot"
+fi
 acme_webroot=/var/www/outpost-acme
 release_tmp=
 version=
@@ -29,8 +32,8 @@ install_certbot_snap() {
 
 rollback_install() {
   echo "Installation failed; rolling back Outpost files and services" >&2
-  systemctl disable --now outpost outpost-agent xray hysteria-server outpost-firewall >/dev/null 2>&1 || true
-  if test -n "$public_ip" && test -x "$certbot"; then
+  systemctl disable --now outpost outpost-agent xray hysteria-server outpost-mihomo outpost-sing-box outpost-amneziawg outpost-firewall >/dev/null 2>&1 || true
+  if test -n "$public_ip" && test -n "$certbot" && test -x "$certbot"; then
     "$certbot" delete --non-interactive --cert-name "$public_ip" >/dev/null 2>&1 || true
   fi
   systemctl stop nginx >/dev/null 2>&1 || true
@@ -43,6 +46,7 @@ rollback_install() {
   if test -x /opt/outpost/current/infra/scripts/engine-firewall; then /opt/outpost/current/infra/scripts/engine-firewall --clear >/dev/null 2>&1 || true; fi
   rm -f /etc/systemd/system/outpost-firewall.service
   rm -f /etc/systemd/system/xray.service /etc/systemd/system/hysteria-server.service
+  rm -f /etc/systemd/system/outpost-mihomo.service /etc/systemd/system/outpost-sing-box.service /etc/systemd/system/outpost-amneziawg.service
   rm -rf /opt/outpost /etc/outpost /var/lib/outpost "$acme_webroot"
   if test "$ufw_was_active" -eq 0; then
     ufw --force disable >/dev/null 2>&1 || true
@@ -86,27 +90,18 @@ public_ip=$(curl -4fsS --max-time 10 https://api.ipify.org)
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -Fx "Status: active" >/dev/null; then
   ufw_was_active=1
 fi
-if test -e /opt/outpost/current || test -e /etc/outpost/outpost.env; then
+if test -e /opt/outpost/current || test -e /etc/outpost/outpost.env || test -e /var/lib/outpost/outpost.sqlite; then
   echo "An existing Outpost installation was found" >&2
   exit 1
 fi
-rollback_armed=1
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y --no-install-recommends nginx snapd ufw unzip curl ca-certificates age sqlite3 minisign openssl iproute2 iptables iputils-ping
-systemctl enable --now snapd.socket
-snap wait system seed.loaded
-snap install core >/dev/null 2>&1 || snap refresh core >/dev/null
-if ! test -x /snap/bin/certbot; then
-  install_certbot_snap
-else
-  snap refresh certbot >/dev/null || true
+if ! command -v minisign >/dev/null 2>&1; then
+  apt-get install -y --no-install-recommends minisign
 fi
-certbot_version=$($certbot --version | awk '{print $2}')
-dpkg --compare-versions "$certbot_version" ge 5.4 || { echo "Certbot 5.4 or newer is required" >&2; exit 1; }
 
-# Verify the detached signature before parsing or extracting any archive entry.
+# Verify the detached signature before installing services or extracting any archive entry.
 minisign -Vm "$release_archive" -x "$release_signature" -P "$release_public_key"
 
 release_tmp=$(mktemp -d)
@@ -122,6 +117,23 @@ if test -z "$version" || test "$(basename "$release_dir")" != "outpost-$version"
   exit 1
 fi
 (cd "$release_dir" && sha256sum -c SHA256SUMS)
+rollback_armed=1
+if test -z "$certbot" && test -x "$release_dir/infra/scripts/run-certbot"; then
+  certbot="$release_dir/infra/scripts/run-certbot"
+fi
+
+apt-get install -y --no-install-recommends nginx snapd ufw unzip curl ca-certificates age sqlite3 minisign openssl iproute2 iptables iputils-ping
+systemctl enable --now snapd.socket
+snap wait system seed.loaded
+snap install core >/dev/null 2>&1 || snap refresh core >/dev/null
+if ! test -x /snap/bin/certbot; then
+  install_certbot_snap
+else
+  snap refresh certbot >/dev/null || true
+fi
+test -n "$certbot" && test -x "$certbot" || { echo "run-certbot helper not found" >&2; exit 1; }
+certbot_version=$($certbot --version | awk '{print $2}')
+dpkg --compare-versions "$certbot_version" ge 5.4 || { echo "Certbot 5.4 or newer is required" >&2; exit 1; }
 
 id outpost >/dev/null 2>&1 || useradd --system --home /var/lib/outpost --shell /usr/sbin/nologin outpost
 install -d -o root -g root -m 0755 /opt/outpost/releases /opt/outpost/engines

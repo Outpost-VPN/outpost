@@ -1,4 +1,5 @@
 const buttons = document.querySelectorAll("[data-copy]");
+const timers = new WeakMap();
 
 for (const button of buttons) {
 	button.addEventListener("click", async () => {
@@ -7,13 +8,21 @@ for (const button of buttons) {
 		try {
 			await navigator.clipboard.writeText(value);
 			button.textContent = button.dataset.copiedLabel || "Copied";
-			setTimeout(() => { button.textContent = button.dataset.copyLabel || "Copy"; }, 1600);
+			const previous = timers.get(button);
+			if (previous) clearTimeout(previous);
+			timers.set(button, setTimeout(() => {
+				button.textContent = button.dataset.copyLabel || "Copy";
+				timers.delete(button);
+			}, 1600));
 		} catch {
+			const target = button.previousElementSibling;
 			const selection = window.getSelection();
-			const range = document.createRange();
-			range.selectNode(button.previousElementSibling);
-			selection.removeAllRanges();
-			selection.addRange(range);
+			if (target && selection) {
+				const range = document.createRange();
+				range.selectNode(target);
+				selection.removeAllRanges();
+				selection.addRange(range);
+			}
 		}
 	});
 }

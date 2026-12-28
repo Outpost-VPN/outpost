@@ -1,4 +1,7 @@
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import { z } from "zod";
+import { publicAddress } from "@outpost/diagnostics/probes";
 import {
   isValidSubscriptionUrl,
   routeFeedSchema,
@@ -7,16 +10,19 @@ import {
   type RouteSubscriptionStatus,
   type RouteSubscriptionSummary,
 } from "@outpost/shared/route-subscription";
+import { config } from "../config";
 import type { OutpostDatabase } from "../db/database";
 import { now } from "../db/database";
 import { ServiceError } from "../errors";
 import type { RouteRule } from "../models";
 import { JournalService } from "../observability/journal";
+import { decryptSecret, encryptSecret, type SecretBox } from "../security";
 
 type StoredConfig = {
   enabled: boolean;
   url: string;
   token: string;
+  tokenEncrypted?: SecretBox;
   intervalMinutes: number;
 };
 
@@ -69,7 +75,10 @@ export interface RouteSubscriptionState extends RouteSubscriptionSummary {
 
 export class RouteSubscriptionService {
   private readonly fetcher: typeof globalThis.fetch;
+  private readonly customFetch: boolean;
   private refreshing: Promise<RouteSubscriptionState> | null = null;
+  private generation = 0;
+  private controller: AbortController | null = null;
 
   constructor(
     private db: OutpostDatabase,
@@ -77,11 +86,21 @@ export class RouteSubscriptionService {
     private rulesets: RuleSetValidator | undefined,
     private deps: Dependencies,
   ) {
+    this.customFetch = Boolean(deps.fetch);
     this.fetcher = deps.fetch ?? globalThis.fetch;
   }
 
   config(): StoredConfig {
-    return { ...emptyConfig, ...this.db.setting<Partial<StoredConfig>>(configKey, {}) };
+    const raw = { ...emptyConfig, ...this.db.setting<Partial<StoredConfig>>(configKey, {}) };
+    let token = raw.token;
+    if (raw.tokenEncrypted) {
+      try {
+        token = decryptSecret(raw.tokenEncrypted);
+      } catch {
+        token = "";
+      }
+    }
+    return { enabled: raw.enabled, url: raw.url, token, intervalMinutes: raw.intervalMinutes };
   }
 
   cache(): StoredCache {
@@ -128,24 +147,36 @@ export class RouteSubscriptionService {
     const parsed = routeSubscriptionConfigSchema.parse(input);
     const prev = this.config();
     const urlChanged = parsed.url !== prev.url;
-    const token = parsed.token === undefined ? prev.token : parsed.token;
+    const token = parsed.token !== undefined ? parsed.token : urlChanged ? "" : prev.token;
     const next: StoredConfig = {
       enabled: parsed.enabled,
       url: parsed.url,
       token,
       intervalMinutes: parsed.intervalMinutes,
     };
-    this.db.setSetting(configKey, next);
-    if (urlChanged) {
-      this.db.setSetting(cacheKey, emptyCache);
-    }
-    this.db.audit({
-      actor,
-      action: "routes.subscription_update",
-      resource: "route_subscription",
-      before: { enabled: prev.enabled, url: prev.url, hasToken: Boolean(prev.token), intervalMinutes: prev.intervalMinutes },
-      after: { enabled: next.enabled, url: next.url, hasToken: Boolean(next.token), intervalMinutes: next.intervalMinutes },
-    });
+    this.generation += 1;
+    this.controller?.abort();
+    this.controller = null;
+    this.refreshing = null;
+    this.db.raw.transaction(() => {
+      this.db.setSetting(configKey, {
+        enabled: next.enabled,
+        url: next.url,
+        token: "",
+        ...(next.token ? { tokenEncrypted: encryptSecret(next.token) } : {}),
+        intervalMinutes: next.intervalMinutes,
+      });
+      if (urlChanged) {
+        this.db.setSetting(cacheKey, emptyCache);
+      }
+      this.db.audit({
+        actor,
+        action: "routes.subscription_update",
+        resource: "route_subscription",
+        before: { enabled: prev.enabled, url: prev.url, hasToken: Boolean(prev.token), intervalMinutes: prev.intervalMinutes },
+        after: { enabled: next.enabled, url: next.url, hasToken: Boolean(next.token), intervalMinutes: next.intervalMinutes },
+      });
+    })();
     if (next.enabled && next.url && (urlChanged || !prev.enabled || parsed.token !== undefined)) {
       return this.refresh(true, actor);
     }
@@ -166,10 +197,15 @@ export class RouteSubscriptionService {
       }
     }
     if (this.refreshing) return this.refreshing;
-    this.refreshing = this.pull(cfg, cached, actor).finally(() => {
-      this.refreshing = null;
+    const gen = this.generation;
+    const controller = new AbortController();
+    this.controller = controller;
+    const task = this.pull(cfg, cached, actor, gen, controller.signal).finally(() => {
+      if (this.refreshing === task) this.refreshing = null;
+      if (this.controller === controller) this.controller = null;
     });
-    return this.refreshing;
+    this.refreshing = task;
+    return task;
   }
 
   merge(localRules: RouteRule[]): RouteRule[] {
@@ -194,17 +230,26 @@ export class RouteSubscriptionService {
     }));
   }
 
-  private async pull(cfg: StoredConfig, cached: StoredCache, actor: string): Promise<RouteSubscriptionState> {
+  private async pull(
+    cfg: StoredConfig,
+    cached: StoredCache,
+    actor: string,
+    generation: number,
+    abortSignal: AbortSignal,
+  ): Promise<RouteSubscriptionState> {
     const checkedAt = now();
     const headers: Record<string, string> = { accept: "application/json" };
     if (cfg.token) headers.authorization = `Bearer ${cfg.token}`;
     if (cached.etag) headers["if-none-match"] = cached.etag;
 
     try {
+      await assertSafeFeedUrl(cfg.url, this.customFetch);
       const response = await this.fetcher(cfg.url, {
         headers,
-        signal: AbortSignal.timeout(15_000),
+        redirect: "error",
+        signal: AbortSignal.any([abortSignal, AbortSignal.timeout(15_000)]),
       });
+      if (generation !== this.generation) return this.state();
       if (response.status === 304) {
         this.db.setSetting(cacheKey, { ...cached, status: cached.rules.length ? "ready" : cached.status, checkedAt, lastError: null });
         return this.state();
@@ -212,9 +257,12 @@ export class RouteSubscriptionService {
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
-      const payload = routeFeedSchema.parse(await response.json());
+      const rawJson = await readBoundedJson(response, 4 * 1024 * 1024);
+      if (generation !== this.generation) return this.state();
+      const payload = routeFeedSchema.parse(rawJson);
       const normalized = this.deps.validate(payload.rules);
       this.rulesets?.assert(normalized);
+      if (generation !== this.generation) return this.state();
       const etag = response.headers.get("etag");
       const nextCache: StoredCache = {
         status: "ready",
@@ -242,6 +290,7 @@ export class RouteSubscriptionService {
       }
       return this.state();
     } catch (error) {
+      if (generation !== this.generation) return this.state();
       const message = error instanceof z.ZodError
         ? "Некорректный формат ответа сервера правил"
         : error instanceof Error
@@ -289,4 +338,62 @@ function identity(rule: Pick<RouteRule, "matcher" | "value">) {
   let value = rule.value.trim().toLowerCase();
   if (rule.matcher === "SUFFIX" && value !== "*") value = value.replace(/^\./, "");
   return `${rule.matcher}\u0000${value}`;
+}
+
+async function assertSafeFeedUrl(rawUrl: string, customFetch: boolean) {
+  const parsed = new URL(rawUrl);
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const allowLocal = !config.production || config.demo;
+  const isLoopbackName = host === "localhost" || host === "127.0.0.1" || host === "::1";
+  if (parsed.protocol === "http:") {
+    if (!allowLocal || !isLoopbackName) throw new Error("Адрес сервера правил должен использовать HTTPS");
+    return;
+  }
+  if (parsed.protocol !== "https:") throw new Error("Адрес сервера правил должен использовать HTTPS");
+  if (isLoopbackName) {
+    if (!allowLocal) throw new Error("Внутренние адреса не допускаются для подписки на правила");
+    return;
+  }
+  if (host.endsWith(".local") || host.endsWith(".internal")) {
+    throw new Error("Внутренние адреса не допускаются для подписки на правила");
+  }
+  if (isIP(host)) {
+    if (!publicAddress(host)) throw new Error("Внутренние адреса не допускаются для подписки на правила");
+    return;
+  }
+  if (customFetch) return;
+  const resolved = await lookup(host, { all: true });
+  if (!resolved.length || resolved.some((entry) => !publicAddress(entry.address))) {
+    throw new Error("Адрес сервера правил указывает на недопустимый IP");
+  }
+}
+
+async function readBoundedJson(response: Response, maxBytes: number): Promise<unknown> {
+  const contentLength = Number(response.headers.get("content-length") ?? "");
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw new Error("Размер ответа сервера правил превышает 4 МБ");
+  }
+  if (!response.body) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, "utf8") > maxBytes) throw new Error("Размер ответа сервера правил превышает 4 МБ");
+    return JSON.parse(text);
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error("Размер ответа сервера правил превышает 4 МБ");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }

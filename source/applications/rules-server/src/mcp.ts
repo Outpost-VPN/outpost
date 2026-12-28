@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { feedRouteRuleSchema } from "@outpost/shared/route-subscription";
+import pkg from "../package.json";
 import type { ApiScope, Principal, RulesAuth } from "./auth";
 import { RulesError, type RulesStore } from "./rules";
 
@@ -19,9 +20,9 @@ function requireScope(principal: Principal, scope: ApiScope) {
 
 export async function handleRulesMcp(request: Request, auth: RulesAuth, rules: RulesStore, origin: string): Promise<Response> {
   const expected = new URL(origin);
-  const host = request.headers.get("host") ?? new URL(request.url).host;
+  const host = (request.headers.get("host") ?? new URL(request.url).host).toLowerCase();
   const reqOrigin = request.headers.get("origin");
-  if (host !== expected.host || (reqOrigin !== null && reqOrigin !== expected.origin)) {
+  if (host !== expected.host.toLowerCase() || (reqOrigin !== null && reqOrigin.toLowerCase() !== expected.origin.toLowerCase())) {
     return fail(403, "Invalid MCP host or origin.");
   }
   const bearer = /^Bearer ([^\s]+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
@@ -32,15 +33,28 @@ export async function handleRulesMcp(request: Request, auth: RulesAuth, rules: R
   if (request.method !== "POST") {
     return fail(405, "Use POST for MCP requests.", { allow: "POST" });
   }
+  const contentType = (request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
+  if (contentType !== "application/json") {
+    return fail(415, "Expected application/json body.");
+  }
+  const maxBodyBytes = 4 * 1024 * 1024;
+  const declaredLength = Number(request.headers.get("content-length") ?? "");
+  if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
+    return fail(413, "MCP request body is too large.");
+  }
 
   let body: unknown;
   try {
-    body = await request.json();
+    const rawText = await request.text();
+    if (Buffer.byteLength(rawText, "utf8") > maxBodyBytes) {
+      return fail(413, "MCP request body is too large.");
+    }
+    body = JSON.parse(rawText);
   } catch {
     return fail(400, "Expected JSON-RPC body.");
   }
 
-  const server = new McpServer({ name: "outpost-rules", version: "2.1.2" });
+  const server = new McpServer({ name: "outpost-rules", version: pkg.version });
   const actor = principal.actor;
 
   server.registerTool("rules_get", {
@@ -73,6 +87,7 @@ export async function handleRulesMcp(request: Request, auth: RulesAuth, rules: R
   server.registerTool("rule_add", {
     title: "Добавить правило",
     description: "Добавляет правило в черновик (можно указать визуальную группу group). Для доставки на серверы Outpost выполните rules_publish. Требует rules:write.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     inputSchema: {
       ...feedRouteRuleSchema.shape,
       group: z.string().trim().max(80).optional(),
@@ -85,6 +100,7 @@ export async function handleRulesMcp(request: Request, auth: RulesAuth, rules: R
   server.registerTool("rule_update", {
     title: "Изменить правило",
     description: "Частично обновляет правило в черновике по его id (включая визуальную группу group). Требует rules:write.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     inputSchema: {
       id: z.string().uuid(),
       action: z.enum(["DIRECT", "PROXY", "BLOCK"]).optional(),
@@ -101,6 +117,7 @@ export async function handleRulesMcp(request: Request, auth: RulesAuth, rules: R
   server.registerTool("rule_delete", {
     title: "Удалить правило",
     description: "Удаляет правило из черновика по его id. Требует rules:write.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     inputSchema: { id: z.string().uuid() },
   }, async ({ id }) => {
     requireScope(principal, "rules:write");
@@ -110,6 +127,7 @@ export async function handleRulesMcp(request: Request, auth: RulesAuth, rules: R
   server.registerTool("rules_reorder", {
     title: "Изменить порядок правил",
     description: "Задаёт полный порядок id всех правил в черновике. Требует rules:write.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     inputSchema: { ids: z.array(z.string().uuid()) },
   }, async ({ ids }) => {
     requireScope(principal, "rules:write");
@@ -119,6 +137,7 @@ export async function handleRulesMcp(request: Request, auth: RulesAuth, rules: R
   server.registerTool("rules_import", {
     title: "Импортировать список правил",
     description: "Добавляет или заменяет черновик списком правил. Системные локальные сети и catch-all пропускаются. Требует rules:write.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     inputSchema: {
       mode: z.enum(["replace", "append"]).default("append"),
       rules: z.array(feedRouteRuleSchema.extend({ group: z.string().trim().max(80).optional() })).max(10_000),
@@ -131,6 +150,7 @@ export async function handleRulesMcp(request: Request, auth: RulesAuth, rules: R
   server.registerTool("rules_publish", {
     title: "Опубликовать ревизию",
     description: "Создаёт новую неизменяемую ревизию правил для всех подписанных серверов Outpost. Требует rules:write.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     inputSchema: { note: z.string().max(500).default("") },
   }, async ({ note }) => {
     requireScope(principal, "rules:write");
@@ -140,6 +160,7 @@ export async function handleRulesMcp(request: Request, auth: RulesAuth, rules: R
   server.registerTool("rules_discard", {
     title: "Отменить черновик",
     description: "Сбрасывает черновик к последней опубликованной ревизии. Требует rules:write.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
   }, async () => {
     requireScope(principal, "rules:write");
     return ok(rules.discard(actor));
@@ -148,6 +169,7 @@ export async function handleRulesMcp(request: Request, auth: RulesAuth, rules: R
   server.registerTool("rules_rollback", {
     title: "Откатить к ревизии",
     description: "Публикует новую ревизию на основе выбранной старой версии. Требует rules:write.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     inputSchema: { version: z.number().int().min(1) },
   }, async ({ version }) => {
     requireScope(principal, "rules:write");
@@ -169,6 +191,8 @@ export async function handleRulesMcp(request: Request, auth: RulesAuth, rules: R
     const response = await transport.handleRequest(request, { parsedBody: body });
     response.headers.set("cache-control", "no-store");
     return response;
+  } catch {
+    return fail(500, "MCP request failed.");
   } finally {
     await server.close();
   }

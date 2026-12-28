@@ -14,6 +14,7 @@ const sources: typeof pinnedSources = process.env.OUTPOST_AMNEZIA_SOURCES_FILE
   : pinnedSources;
 const output = resolve(process.env.OUTPOST_AMNEZIA_OUTPUT ?? join(monorepoRoot, "workspace/releases/builds/dist/engines/amneziawg"));
 const directory = mkdtempSync(join(tmpdir(), "outpost-amnezia-build-"));
+rmSync(output, { recursive: true, force: true });
 mkdirSync(output, { recursive: true });
 try {
   for (const source of sources) {

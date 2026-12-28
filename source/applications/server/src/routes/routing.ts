@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { ServiceError } from "@outpost/core/errors";
 import { actor, json, type HttpRouter } from "../http-router";
 import type { RouteService } from "@outpost/core/routing/routes";
 import type { RouteSubscriptionService } from "@outpost/core/routing/route-subscription";
@@ -22,17 +24,21 @@ export function registerRoutingRoutes(
     json(routes.remove(ctx.params.id!, actor(ctx))),
   );
   router.post("/api/v1/routes/reorder", { scope: "routes:write" }, async (ctx) => {
-    const body = await ctx.json<{ ids: string[] }>();
+    const body = z.object({ ids: z.array(z.string().min(1)) }).parse(await ctx.json());
     return json(routes.reorder(body.ids, actor(ctx)));
   });
   router.post("/api/v1/routes/publish", { scope: "routes:write" }, async (ctx) => {
-    const body = await ctx.json<{ note?: string }>();
+    const body = z.object({ note: z.string().max(500).optional() }).parse(await ctx.json());
     return json(routes.publish(body.note ?? "", actor(ctx)));
   });
   router.post("/api/v1/routes/discard", { scope: "routes:write" }, (ctx) => json(routes.discard(actor(ctx))));
-  router.post("/api/v1/routes/rollback/:version", { scope: "routes:write" }, (ctx) =>
-    json(routes.rollback(Number(ctx.params.version), actor(ctx))),
-  );
+  router.post("/api/v1/routes/rollback/:version", { scope: "routes:write" }, (ctx) => {
+    const version = Number(ctx.params.version);
+    if (!Number.isSafeInteger(version) || version < 1) {
+      throw new ServiceError(400, "Ревизия маршрутов не найдена", undefined, "route.revision_not_found");
+    }
+    return json(routes.rollback(version, actor(ctx)));
+  });
   router.get("/api/v1/routes/subscription", { scope: "routes:read" }, () => json(routeSubscription.state()));
   router.put("/api/v1/routes/subscription", { scope: "routes:write" }, async (ctx) =>
     json(await routeSubscription.configure(await ctx.json(), actor(ctx))),

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import pkg from "../package.json";
 import { apiScopes, type ApiScope, type Principal, type RulesAuth } from "./auth";
 import { handleRulesMcp } from "./mcp";
 import { RulesError, type RulesStore } from "./rules";
@@ -17,13 +18,48 @@ function getCookie(request: Request, name: string) {
   const header = request.headers.get("cookie") ?? "";
   for (const part of header.split(";")) {
     const [k, ...v] = part.trim().split("=");
-    if (k === name) return decodeURIComponent(v.join("="));
+    if (k === name) {
+      try {
+        return decodeURIComponent(v.join("="));
+      } catch {
+        return undefined;
+      }
+    }
   }
   return undefined;
 }
 
+function decodeParam(value: string) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    throw new RulesError(400, "Некорректный параметр пути");
+  }
+}
+
+async function readJson(request: Request, maxBytes = 256 * 1024): Promise<unknown> {
+  const length = Number(request.headers.get("content-length") ?? "");
+  if (Number.isFinite(length) && length > maxBytes) throw new RulesError(413, "Запрос слишком большой");
+  const text = await request.text();
+  if (Buffer.byteLength(text, "utf8") > maxBytes) throw new RulesError(413, "Запрос слишком большой");
+  if (!text.trim()) throw new RulesError(400, "Ожидался корректный JSON");
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new RulesError(400, "Ожидался корректный JSON");
+  }
+}
+
 function json(data: unknown, status = 200, headers?: HeadersInit) {
-  return Response.json(data, { status, headers: { "cache-control": "no-store", ...headers } });
+  return Response.json(data, {
+    status,
+    headers: {
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      ...headers,
+    },
+  });
 }
 
 function requirePrincipal(principal: Principal | null, scope?: ApiScope, sessionOnly = false): Principal {
@@ -34,22 +70,23 @@ function requirePrincipal(principal: Principal | null, scope?: ApiScope, session
 }
 
 export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: RulesHandlerOptions) {
-  const basePath = (opts.basePath ?? "").replace(/\/+$/, "");
+  const rawBase = (opts.basePath ?? "").replace(/\/+$/, "");
+  const basePath = rawBase && !rawBase.startsWith("/") ? `/${rawBase}` : rawBase;
   const secureCookie = opts.origin.startsWith("https://");
-  const version = opts.version ?? "2.1.2";
+  const version = opts.version ?? pkg.version;
 
   const cookiePath = basePath || "/";
   const sessionCookieHeader = (token: string) =>
-    `${cookieName}=${encodeURIComponent(token)}; Path=${cookiePath}; HttpOnly; SameSite=Lax; Max-Age=${30 * 86400}${secureCookie ? "; Secure" : ""}`;
+    `${cookieName}=${encodeURIComponent(token)}; Path=${cookiePath}; HttpOnly; SameSite=Strict; Max-Age=${30 * 86400}${secureCookie ? "; Secure" : ""}`;
   const clearCookieHeader = () =>
-    `${cookieName}=; Path=${cookiePath}; HttpOnly; SameSite=Lax; Max-Age=0${secureCookie ? "; Secure" : ""}`;
+    `${cookieName}=; Path=${cookiePath}; HttpOnly; SameSite=Strict; Max-Age=0${secureCookie ? "; Secure" : ""}`;
 
   return async function handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
     let path = url.pathname;
     if (basePath) {
       if (path === basePath) {
-        return Response.redirect(`${url.origin}${basePath}/${url.search}`, 302);
+        return new Response(null, { status: 302, headers: { location: `${basePath}/${url.search}` } });
       }
       if (!path.startsWith(`${basePath}/`)) return json({ error: "Not found" }, 404);
       path = path.slice(basePath.length);
@@ -78,11 +115,11 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
         return json({ ...auth.state(), demo: Boolean(opts.demo), version, authenticated: Boolean(principal?.kind === "session") });
       }
       if (path === "/api/auth/register/options" && method === "POST") {
-        const body = z.object({ claimToken: z.string().optional(), inviteToken: z.string().optional(), label: z.string().optional() }).parse(await request.json());
+        const body = z.object({ claimToken: z.string().optional(), inviteToken: z.string().optional(), label: z.string().optional() }).parse(await readJson(request));
         return json(await auth.registrationOptions(body, principal));
       }
       if (path === "/api/auth/register/verify" && method === "POST") {
-        const body = z.object({ challengeId: z.string().uuid(), response: z.any() }).parse(await request.json());
+        const body = z.object({ challengeId: z.string().uuid(), response: z.any() }).parse(await readJson(request));
         const res = await auth.verifyRegistration(body.challengeId, body.response, request.headers.get("user-agent") ?? undefined);
         return json({ ok: true }, 200, { "set-cookie": sessionCookieHeader(res.sessionToken) });
       }
@@ -90,7 +127,7 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
         return json(await auth.loginOptions());
       }
       if (path === "/api/auth/login/verify" && method === "POST") {
-        const body = z.object({ challengeId: z.string().uuid(), response: z.any() }).parse(await request.json());
+        const body = z.object({ challengeId: z.string().uuid(), response: z.any() }).parse(await readJson(request));
         const res = await auth.verifyLogin(body.challengeId, body.response, request.headers.get("user-agent") ?? undefined);
         return json({ ok: true }, 200, { "set-cookie": sessionCookieHeader(res.sessionToken) });
       }
@@ -105,11 +142,11 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
       }
       if (path.startsWith("/api/auth/passkeys/") && method === "DELETE") {
         requirePrincipal(principal, undefined, true);
-        return json(auth.deletePasskey(decodeURIComponent(path.slice("/api/auth/passkeys/".length))));
+        return json(auth.deletePasskey(decodeParam(path.slice("/api/auth/passkeys/".length))));
       }
       if (path === "/api/auth/invites" && method === "POST") {
         requirePrincipal(principal, undefined, true);
-        const body = z.object({ label: z.string() }).parse(await request.json());
+        const body = z.object({ label: z.string() }).parse(await readJson(request));
         return json(auth.createInvite(body.label), 201);
       }
       if (path === "/api/auth/tokens" && method === "GET") {
@@ -118,11 +155,11 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
       }
       if (path === "/api/auth/tokens" && method === "POST") {
         requirePrincipal(principal, undefined, true);
-        return json(auth.createApiToken(await request.json()), 201);
+        return json(auth.createApiToken(await readJson(request)), 201);
       }
       if (path.startsWith("/api/auth/tokens/") && method === "DELETE") {
         requirePrincipal(principal, undefined, true);
-        return json(auth.revokeApiToken(path.slice("/api/auth/tokens/".length)));
+        return json(auth.revokeApiToken(decodeParam(path.slice("/api/auth/tokens/".length))));
       }
 
       if (path === "/api/rules" && method === "GET") {
@@ -139,16 +176,16 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
       }
       if (path === "/api/rules" && method === "POST") {
         const p = requirePrincipal(principal, "rules:write");
-        return json(rules.add(await request.json(), p.actor), 201);
+        return json(rules.add(await readJson(request), p.actor), 201);
       }
       if (path === "/api/rules/reorder" && method === "POST") {
         const p = requirePrincipal(principal, "rules:write");
-        const body = z.object({ ids: z.array(z.string().uuid()) }).parse(await request.json());
+        const body = z.object({ ids: z.array(z.string().uuid()) }).parse(await readJson(request, 2 * 1024 * 1024));
         return json(rules.reorder(body.ids, p.actor));
       }
       if (path === "/api/rules/groups/rename" && method === "POST") {
         const p = requirePrincipal(principal, "rules:write");
-        const body = z.object({ from: z.string(), to: z.string() }).parse(await request.json());
+        const body = z.object({ from: z.string(), to: z.string() }).parse(await readJson(request));
         return json(rules.renameGroup(body.from, body.to, p.actor));
       }
       if (path === "/api/rules/groups/auto" && method === "POST") {
@@ -157,11 +194,17 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
       }
       if (path === "/api/rules/import" && method === "POST") {
         const p = requirePrincipal(principal, "rules:write");
-        return json(rules.importRules(await request.json(), p.actor));
+        return json(rules.importRules(await readJson(request, 4 * 1024 * 1024), p.actor));
       }
       if (path === "/api/rules/publish" && method === "POST") {
         const p = requirePrincipal(principal, "rules:write");
-        const body = z.object({ note: z.string().max(500).default("") }).parse(await request.json().catch(() => ({})));
+        const maxPublishBytes = 256 * 1024;
+        const len = Number(request.headers.get("content-length") ?? "");
+        if (Number.isFinite(len) && len > maxPublishBytes) throw new RulesError(413, "Запрос слишком большой");
+        const raw = await request.text();
+        if (Buffer.byteLength(raw, "utf8") > maxPublishBytes) throw new RulesError(413, "Запрос слишком большой");
+        const parsed = raw.trim() ? (() => { try { return JSON.parse(raw); } catch { throw new RulesError(400, "Ожидался корректный JSON"); } })() : {};
+        const body = z.object({ note: z.string().max(500).default("") }).parse(parsed);
         return json(rules.publish(body.note, p.actor));
       }
       if (path === "/api/rules/discard" && method === "POST") {
@@ -175,11 +218,11 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
       }
       if (path.startsWith("/api/rules/") && method === "PATCH") {
         const p = requirePrincipal(principal, "rules:write");
-        return json(rules.update(path.slice("/api/rules/".length), await request.json(), p.actor));
+        return json(rules.update(decodeParam(path.slice("/api/rules/".length)), await readJson(request), p.actor));
       }
       if (path.startsWith("/api/rules/") && method === "DELETE") {
         const p = requirePrincipal(principal, "rules:write");
-        return json(rules.remove(path.slice("/api/rules/".length), p.actor));
+        return json(rules.remove(decodeParam(path.slice("/api/rules/".length)), p.actor));
       }
 
       if (path === "/api/feeds" && method === "GET") {
@@ -188,12 +231,12 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
       }
       if (path === "/api/feeds" && method === "POST") {
         const p = requirePrincipal(principal, "feeds:write");
-        const body = z.object({ name: z.string() }).parse(await request.json());
+        const body = z.object({ name: z.string() }).parse(await readJson(request));
         return json(rules.createFeedToken(body.name, p.actor), 201);
       }
       if (path.startsWith("/api/feeds/") && method === "DELETE") {
         const p = requirePrincipal(principal, "feeds:write");
-        return json(rules.revokeFeedToken(path.slice("/api/feeds/".length), p.actor));
+        return json(rules.revokeFeedToken(decodeParam(path.slice("/api/feeds/".length)), p.actor));
       }
 
       if (method === "GET" && (path === "/" || path === "/index.html")) {
@@ -203,6 +246,8 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
             "cache-control": "no-store",
             "x-frame-options": "DENY",
             "x-content-type-options": "nosniff",
+            "referrer-policy": "no-referrer",
+            "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
           },
         });
       }
@@ -211,7 +256,7 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
     } catch (error) {
       if (error instanceof RulesError) return json({ error: error.message }, error.status);
       if (error instanceof z.ZodError) return json({ error: error.issues[0]?.message ?? "Некорректные данные" }, 400);
-      return json({ error: error instanceof Error ? error.message : String(error) }, 500);
+      return json({ error: "Внутренняя ошибка сервера" }, 500);
     }
   };
 }

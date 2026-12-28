@@ -6,7 +6,9 @@ Outpost распространяется по AGPL-3.0-only. Следующие 
 |---|---:|---|
 | Bun | 1.4.2 (release runner) | MIT |
 | Imba | 2.0.0 nightly | MIT |
-| bimba-cli | 0.2.9 | MIT |
+| bimba-cli | 0.11.1 | MIT |
+| CodeMirror (`codemirror`, `@codemirror/*`) | 6.0.2 | MIT |
+| protobufjs | 7.6.6 | BSD-3-Clause |
 | Model Context Protocol TypeScript SDK | 1.30.0 | MIT |
 | Phosphor Icons Web | 2.1.2 | MIT |
 | SimpleWebAuthn Server | 13.3.2 | MIT |
@@ -24,7 +26,7 @@ Outpost распространяется по AGPL-3.0-only. Следующие 
 
 GeoIP/Geosite data is published in a separately signed Outpost bundle. Every bundle contains the exact upstream repository and commit, the upstream license texts, and its own third-party notice. Production bundles include binaries and assets according to their upstream licenses. Full transitive dependency texts are available in the source packages and must accompany any redistributed bundle where required.
 
-Additional runtimes are pinned in `agent/internal/policy/engines.json`. Mihomo and
+Additional runtimes are pinned in `source/applications/agent/internal/policy/engines.json`. Mihomo and
 sing-box are downloaded directly from their official releases after SHA-256
 verification; their upstream repositories retain their license notices:
 https://github.com/MetaCubeX/mihomo and https://github.com/SagerNet/sing-box.
@@ -32,5 +34,5 @@ https://github.com/MetaCubeX/mihomo and https://github.com/SagerNet/sing-box.
 The signed Outpost archive bundles the unmodified amneziawg-go 3.1.20260828
 runtime and amneziawg-tools 3.1.20260812. Their upstream LICENSE/COPYING,
 SHA-pinned source archives and build provenance are included alongside the
-binaries under `infra/engines/amneziawg/`. Exact commits and source digests are
-in `infra/engines/amneziawg/sources.json`. No kernel module is distributed.
+binaries in the release bundle. Exact commits and source digests are pinned in
+`workspace/releases/amneziawg-sources.json` (built by `workspace/releases/build-amneziawg.ts`). No kernel module is distributed.

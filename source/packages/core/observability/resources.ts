@@ -134,7 +134,7 @@ export class ResourceService {
     const previous = this.previous, intervalMs = previous ? at - previous.at : null;
     const total = cpu && previous?.cpu ? cpu.total - previous.cpu.total : 0;
     const validCpu = total > 0 && cpu!.idle >= previous!.cpu!.idle && cpu!.steal >= previous!.cpu!.steal;
-    const cpuPercent = validCpu ? percent(total - (cpu!.idle - previous!.cpu!.idle) - (cpu!.steal - previous!.cpu!.steal), total) : null;
+    const cpuPercent = validCpu ? percent(Math.max(0, total - (cpu!.idle - previous!.cpu!.idle) - (cpu!.steal - previous!.cpu!.steal)), total) : null;
     const deltas = (current: Counters, old: Counters | undefined) => Object.fromEntries(Object.entries(current).map(([name, value]) => [name, old && value >= old[name]! ? value - old[name]! : null]));
     const interfaces = network ? Object.entries(network.interfaces).map(([name, counters]) => ({name, counters, delta: deltas(counters, previous?.network?.interfaces[name])})) : [];
     // The default-route interface avoids double counting forwarded traffic on VPN interfaces.

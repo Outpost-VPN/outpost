@@ -6,21 +6,22 @@ test -n "$target" || { echo "Usage: deploy-remote root@server" >&2; exit 1; }
 
 repo_root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$repo_root"
-if test -z "${OUTPOST_AGENT_BINARY:-}" -a -x workspace/releases/builds/dist/outpost-agent; then
-  export OUTPOST_AGENT_BINARY=workspace/releases/builds/dist/outpost-agent
-fi
 export OUTPOST_MINISIGN_SECRET_KEY=${OUTPOST_MINISIGN_SECRET_KEY:-"$HOME/.config/outpost/release.key"}
 export OUTPOST_REQUIRE_SIGNATURE=1
-OUTPOST_VERSION=${OUTPOST_VERSION:-"$(date -u +%Y.%m.%d.%H%M)"} bun workspace/releases/linux.ts
-archive=$(find workspace/releases/builds/release -maxdepth 1 -name 'outpost-*-linux-amd64.tar.gz' -type f -print | sort | tail -1)
-test -n "$archive"
+default_version=$(bun -e 'console.log(JSON.parse(await Bun.file("source/applications/server/package.json").text()).version)')
+version=${OUTPOST_VERSION:-"$default_version"}
+OUTPOST_VERSION="$version" bun workspace/releases/linux.ts
+archive="workspace/releases/builds/release/outpost-${version}-linux-amd64.tar.gz"
+test -f "$archive" || { echo "Release archive not found: $archive" >&2; exit 1; }
 signature="${archive}.minisig"
-test -f "$signature"
+test -f "$signature" || { echo "Release signature not found: $signature" >&2; exit 1; }
 
 remote_archive="/tmp/$(basename "$archive")"
 remote_signature="${remote_archive}.minisig"
 scp "$archive" "$signature" "$target:/tmp/"
-printf -v remote_command '%q ' bash -s -- "$remote_archive" "$remote_signature"
-# remote_command is fully escaped with bash printf %q above.
+printf -v escaped_archive '%q' "$remote_archive"
+printf -v escaped_signature '%q' "$remote_signature"
+printf -v escaped_dir '%q' "outpost-${version}"
+# All variables in the remote command are escaped with printf %q above.
 # shellcheck disable=SC2029
-ssh "$target" "$remote_command" <source/packages/host/scripts/install
+ssh "$target" "set -euo pipefail; work=\$(mktemp -d); trap 'rm -rf \"\$work\" $escaped_archive $escaped_signature' EXIT; tar --no-same-owner -xzf $escaped_archive -C \"\$work\"; \"\$work\"/$escaped_dir/infra/scripts/install $escaped_archive $escaped_signature"

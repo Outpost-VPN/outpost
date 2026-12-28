@@ -1,6 +1,8 @@
 package hostops
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -47,5 +49,33 @@ func TestBuildFirewallAndNatRules(t *testing.T) {
 	}
 	if !strings.Contains(nat, "-A OUTPOST_NAT_HYSTERIA -p udp --dport 20000:29999 -j REDIRECT --to-ports 443") {
 		t.Fatalf("missing redirect rule in:\n%s", nat)
+	}
+}
+
+func TestIsInsideDirRejectsParentSymlinkAndNonExistentNested(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	escape := filepath.Join(root, "escape")
+	if err := os.Symlink(outside, escape); err != nil {
+		t.Fatal(err)
+	}
+	if IsInsideDir(root, filepath.Join(escape, "newsub", "out.age")) {
+		t.Fatal("IsInsideDir accepted non-existent nested path through parent symlink")
+	}
+	symlinkRoot := filepath.Join(t.TempDir(), "runtime")
+	if err := os.Symlink(outside, symlinkRoot); err != nil {
+		t.Fatal(err)
+	}
+	if IsInsideDir(symlinkRoot, filepath.Join(symlinkRoot, "secret.txt")) {
+		t.Fatal("IsInsideDir accepted path when root itself is a symlink")
+	}
+	if !IsInsideDir(root, filepath.Join(root, "normal", "out.age")) {
+		t.Fatal("IsInsideDir rejected clean nested path")
+	}
+	if ValidIPv4("010.0.0.1") {
+		t.Fatal("ValidIPv4 accepted leading zero octet")
+	}
+	if ValidDomain("203.0.113.42") {
+		t.Fatal("ValidDomain accepted IPv4")
 	}
 }

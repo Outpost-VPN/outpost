@@ -10,9 +10,9 @@ export async function handleMcp(request: Request, auth: AuthService, dispatch: (
   if (config.demo || config.setup) return failure(404, "MCP is unavailable during setup or in demo mode.");
 
   const address = new URL(config.origin);
-  const host = request.headers.get("host") ?? new URL(request.url).host;
+  const host = (request.headers.get("host") ?? new URL(request.url).host).toLowerCase();
   const origin = request.headers.get("origin");
-  if (host !== address.host || (origin !== null && origin !== address.origin)) {
+  if (host !== address.host.toLowerCase() || (origin !== null && origin.toLowerCase() !== address.origin.toLowerCase())) {
     return failure(403, "Invalid MCP host or origin.");
   }
   const token = /^Bearer ([^\s]+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
@@ -21,6 +21,10 @@ export async function handleMcp(request: Request, auth: AuthService, dispatch: (
   }
   // This endpoint uses stateless JSON responses; it has no SSE session to open or delete.
   if (request.method !== "POST") return failure(405, "Use POST for MCP requests.", { allow: "POST" });
+  const contentType = (request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
+  if (contentType !== "application/json") {
+    return failure(415, "MCP requests must use application/json.");
+  }
 
   let body: unknown;
   try {body = await readJsonBody(request);} catch (error) {
@@ -37,6 +41,8 @@ export async function handleMcp(request: Request, auth: AuthService, dispatch: (
     const response = await transport.handleRequest(request, { parsedBody: body });
     response.headers.set("cache-control", "no-store");
     return response;
+  } catch {
+    return failure(500, "MCP request failed.");
   } finally {
     await server.close();
   }

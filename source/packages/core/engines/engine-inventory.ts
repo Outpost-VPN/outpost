@@ -34,7 +34,14 @@ export class EngineInventory {
       return [engine, await checking] as const;
     }));
     const stored = this.db.setting<Partial<Record<EngineId, EngineRelease>>>("engine_release_checks", {});
-    this.db.setSetting("engine_release_checks", {...stored, ...Object.fromEntries(checks)});
+    const merged: Partial<Record<EngineId, EngineRelease>> = { ...stored };
+    for (const [engine, next] of checks) {
+      const prior = stored[engine];
+      merged[engine] = !next.artifact && next.error && prior?.artifact
+        ? { ...next, latest: next.latest ?? prior.latest, artifact: prior.artifact }
+        : next;
+    }
+    this.db.setSetting("engine_release_checks", merged);
     this.db.audit({actor, action:"engines.check", resource:"engine_versions", resourceId:selected});
     return this.releaseChecks();
   }

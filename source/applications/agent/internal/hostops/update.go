@@ -43,9 +43,26 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 		return "", errors.New("Trusted release public key not found")
 	}
 
+	// Stage untrusted archive and signature into a root-owned 0700 directory
+	// using O_NOFOLLOW before verifying the signature, preventing TOCTOU swaps.
+	updateTmp, err := CreateRootTempDir("update.")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(updateTmp)
+
+	stagedArchive := filepath.Join(updateTmp, "release.tar.gz")
+	stagedSignature := filepath.Join(updateTmp, "release.tar.gz.minisig")
+	if err := copyFileRaw(archive, stagedArchive, 0600); err != nil {
+		return "", errors.New("Release archive not found")
+	}
+	if err := copyFileRaw(signature, stagedSignature, 0600); err != nil {
+		return "", errors.New("Release signature not found")
+	}
+
 	// The detached signature is verified against the key from the already trusted
 	// installed release before any archive entry is parsed or extracted.
-	if out, err := RunCmd(ctx, "minisign", "-Vm", archive, "-x", signature, "-p", ReleasePublicKey); err != nil {
+	if out, err := RunCmd(ctx, "minisign", "-Vm", stagedArchive, "-x", stagedSignature, "-p", ReleasePublicKey); err != nil {
 		return out, errors.New("release archive signature verification failed")
 	}
 
@@ -81,11 +98,10 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 	}
 	markProgress(15, "operation.update_verifying")
 
-	updateTmp, err := os.MkdirTemp(DataDir, "update.")
-	if err != nil {
+	extractDir := filepath.Join(updateTmp, "extracted")
+	if err := os.Mkdir(extractDir, 0700); err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(updateTmp)
 
 	previous, err := filepath.EvalSymlinks(CurrentLink)
 	if err != nil {
@@ -106,10 +122,10 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 	hysteriaWasActive := IsServiceActive(ctx, "hysteria-server")
 	xrayWasActive := IsServiceActive(ctx, "xray")
 
-	if err := extractReleaseTarGz(archive, updateTmp); err != nil {
+	if err := extractReleaseTarGz(stagedArchive, extractDir); err != nil {
 		return "", err
 	}
-	sourceDir, err := findSingleSubdir(updateTmp)
+	sourceDir, err := findSingleSubdir(extractDir)
 	if err != nil {
 		return "", err
 	}
@@ -192,6 +208,15 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 		managedUnits = append(managedUnits, snap)
 	}
 
+	hadRenewalHook := false
+	renewalHookPrevious := filepath.Join(updateTmp, "renewal-hook.previous")
+	if FileExists(RenewalHookPath) {
+		hadRenewalHook = true
+		if err := copyFileRaw(RenewalHookPath, renewalHookPrevious, 0755); err != nil {
+			return "", err
+		}
+	}
+
 	markProgress(30, "operation.update_snapshotting")
 	nextEnvBytes, err := rewriteUpdateEnv(EnvFile, version)
 	if err != nil {
@@ -209,6 +234,14 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 		_ = os.RemoveAll(next)
 		return "", err
 	}
+	nextInstalled := true
+	defer func() {
+		if nextInstalled {
+			if currentResolved, err := filepath.EvalSymlinks(CurrentLink); err != nil || currentResolved != next {
+				_ = os.RemoveAll(next)
+			}
+		}
+	}()
 	if err := chownRootRecursive(ReleasesDir); err != nil {
 		return "", err
 	}
@@ -259,6 +292,9 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 				_ = os.Remove(dst)
 			}
 		}
+		if hadRenewalHook {
+			_ = AtomicCopyFile(renewalHookPrevious, RenewalHookPath, 0755, "root", "root")
+		}
 		_, _ = Systemctl(ctx, "daemon-reload")
 		_ = ApplyEngineFirewall(ctx, "--all")
 		for _, snap := range optionals {
@@ -277,7 +313,7 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 		_, _ = Systemctl(ctx, "restart", "outpost")
 	}()
 
-	if _, err := Outpostctl(ctx, filepath.Join(next, "bin", "outpost"), []string{"OUTPOST_DATABASE=" + DatabasePath}, "migrate"); err != nil {
+	if _, err := Outpostctl(ctx, filepath.Join(next, "bin", "outpost"), ProdOutpostEnv(), "migrate"); err != nil {
 		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
 	}
 	if err := ReplaceSymlink(next, CurrentLink); err != nil {
@@ -292,6 +328,12 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 	}
 	for _, unitPath := range nextUnitPaths {
 		if err := AtomicCopyFile(unitPath, filepath.Join(SystemdDir, filepath.Base(unitPath)), 0644, "root", "root"); err != nil {
+			return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
+		}
+	}
+	nextRenewalHook := filepath.Join(next, "infra", "renewal-hooks", "deploy", "outpost")
+	if FileExists(nextRenewalHook) && DirExists(filepath.Dir(RenewalHookPath)) {
+		if err := AtomicCopyFile(nextRenewalHook, RenewalHookPath, 0755, "root", "root"); err != nil {
 			return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
 		}
 	}
@@ -330,6 +372,7 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 	}
 	markOperation("completed", version)
 	armed = false
+	nextInstalled = false
 
 	// Keep current plus two previous immutable releases and five latest DB snapshots.
 	pruneOldestDirs(ReleasesDir, 3)

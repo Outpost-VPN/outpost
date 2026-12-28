@@ -53,33 +53,33 @@ tag outpost-home-server
 		d:block px:22px pb:20px
 		header d:grid gtc:54px minmax(0,1fr) auto ai:center g:15px m:0 -22px p:12px 22px rdt:13px bgc:var(--outpost-section) border-bottom:1px solid var(--outpost-line)
 		.server-icon pos:relative s:50px d:grid ja:center rd:11px bd:1px solid color-mix(in srgb, var(--outpost-success) 30%, var(--outpost-success-soft)) bgc:var(--outpost-success-soft) c:var(--outpost-success) fs:25px
-		.server-icon > .health pos:absolute r:-4px b:-4px s:16px d:block rd:full bd:3px solid var(--outpost-white) bgc:var(--outpost-success)
+		.server-icon > .health pos:absolute inset-inline-end:-4px b:-4px s:16px d:block rd:full bd:3px solid var(--outpost-white) bgc:var(--outpost-success)
 		header h2 c:color-mix(in srgb, var(--outpost-text) 58%, var(--outpost-muted)) fs:18px fw:750
 		.uptime d:inline-flex ai:center h:21px px:8px bd:1px solid color-mix(in srgb, var(--outpost-success) 30%, var(--outpost-success-soft)) rd:full bgc:var(--outpost-success-soft) c:var(--outpost-success) fs:11px fw:650 white-space:nowrap
 		header p mt:6px c:var(--outpost-muted) fs:13px
 		.metrics d:grid gtc:repeat(4, minmax(0,1fr)) ai:stretch pt:16px
 		.metric d:grid ja:center ta:center px:18px
-		.metric + .metric border-left:1px solid var(--outpost-line)
+		.metric + .metric border-inline-start:1px solid var(--outpost-line)
 		.metric strong, .metric small d:block
 		.metric strong mb:5px c:var(--outpost-muted) fs:12px fw:650
 		.metric small mih:13px mt:-1px c:var(--outpost-muted) fs:11px white-space:nowrap
 		.network-body w:100% d:grid gtc:minmax(72px,1fr) auto ai:center g:16px mt:4px
 		.network-body outpost-line-chart w:100% h:38px
-		.rates d:grid g:7px ta:left white-space:nowrap
+		.rates d:grid g:7px ta:start white-space:nowrap
 		.rates span d:flex ai:center g:7px c:var(--outpost-navy) fs:12px fw:650
 		.rates outpost-icon fs:14px
 		.rates .download outpost-icon c:var(--outpost-brand)
 		.rates .upload outpost-icon c:var(--outpost-success)
 		@media(max-width: 900px)
 			.metrics gtc:repeat(2, minmax(0,1fr)) rg:18px
-			.metric.disk border-left:0
+			.metric.disk border-inline-start:0
 		@media(max-width: 560px)
 			.metrics gtc:repeat(3, minmax(0,1fr)) rg:18px
 			.metric px:4px
 			.metric + .metric
-				pt:0 border-top:0 border-left:1px solid var(--outpost-line)
-				&.network gc:1 / -1 pt:18px border-left:0 border-top:1px solid var(--outpost-line)
-			.metric.disk border-left:1px solid var(--outpost-line)
+				pt:0 border-top:0 border-inline-start:1px solid var(--outpost-line)
+				&.network gc:1 / -1 pt:18px border-inline-start:0 border-top:1px solid var(--outpost-line)
+			.metric.disk border-inline-start:1px solid var(--outpost-line)
 			.metric small fs:10px
 
 tag outpost-home-traffic
@@ -111,12 +111,12 @@ tag outpost-home-traffic
 		periods[store.trafficPeriod] or 6
 
 	def volume value
-		fmt.bytes(value).replace('.', ',')
+		fmt.bytes(value)
 
 	def period value
 		await store.period(value)
-		self.querySelector('details.period').removeAttribute('open')
-		window.requestAnimationFrame do self.querySelector('outpost-line-chart').draw!
+		self.querySelector('details.period')..removeAttribute('open')
+		window.requestAnimationFrame do self.querySelector('outpost-line-chart')..draw!
 
 	<self.outpost-card>
 		<header>
@@ -167,20 +167,20 @@ tag outpost-home-traffic
 		.period summary d:flex ai:center g:9px p:8px 11px bd:1px solid var(--outpost-line) rd:8px c:var(--outpost-text) fs:12px fw:600 cur:pointer list-style:none
 		.period summary::-webkit-details-marker d:none
 		.period[open] summary outpost-icon rotate:180deg
-		.period menu pos:absolute t:calc(100% + 8px) r:0 zi:5 miw:220px d:grid g:3px m:0 p:6px bd:1px solid var(--outpost-line) rd:11px bgc:var(--outpost-white) bxs:0 14px 36px black/10 list-style:none
-		.period menu button d:grid gtc:1fr 18px ai:center g:10px p:9px 10px bd:0 rd:7px bgc:transparent c:var(--outpost-muted) fs:12px ta:left
+		.period menu pos:absolute t:calc(100% + 8px) inset-inline-end:0 zi:5 miw:220px d:grid g:3px m:0 p:6px bd:1px solid var(--outpost-line) rd:11px bgc:var(--outpost-white) bxs:0 14px 36px black/10 list-style:none
+		.period menu button d:grid gtc:1fr 18px ai:center g:10px p:9px 10px bd:0 rd:7px bgc:transparent c:var(--outpost-muted) fs:12px ta:start
 		.period menu button bgc@hover:var(--outpost-soft) c@hover:var(--outpost-brand)
 		.period menu button.active c:var(--outpost-brand) fw:700
 		.chart pos:relative fl:1 mih:0 mt:36px pb:24px
-		.chart-bands pos:absolute t:0 b:24px l:0 r:0 d:flex of:hidden pe:none
+		.chart-bands pos:absolute t:0 b:24px l:0 r:0 d:flex direction:ltr of:hidden pe:none
 		.chart-bands i fl:1
 		.chart-bands i bdl:1px dashed blue2/70
 		.chart-bands i@first-child bdl:0
 		.chart-bands i.alternate bgc:blue0/45
 		.chart outpost-line-chart pos:relative zi:1 h:100% w:100% d:block
-		.chart-scale pos:absolute t:0 b:24px l:0 zi:2 w:45px d:flex fld:column jc:space-between c:var(--outpost-muted) fs:10px lh:1 pe:none
+		.chart-scale pos:absolute t:0 b:24px l:0 zi:2 w:45px d:flex fld:column jc:space-between direction:ltr c:var(--outpost-muted) fs:10px lh:1 pe:none
 		.chart-scale span w:max-content pr:4px bgc:var(--outpost-white)
-		.chart-dates pos:absolute b:0 l:0 r:0 h:24px d:flex ai:end jc:space-between c:var(--outpost-muted) fs:11px
+		.chart-dates pos:absolute b:0 l:0 r:0 h:24px d:flex direction:ltr ai:end jc:space-between c:var(--outpost-muted) fs:11px
 		@media(max-width: 620px)
 			header d:grid g:12px p:14px 18px
 			.summary d:grid g:7px
@@ -243,10 +243,10 @@ tag outpost-home-connections
 		.online-count i s:7px d:block rd:full bgc:currentColor
 		.columns, .user gtc:minmax(220px,1.05fr) minmax(300px,1.25fr) minmax(180px,.8fr)
 		.columns d:grid ai:center pt:12px pb:9px c:var(--outpost-muted) fs:10px
-		.user w:100% mih:56px d:grid ai:center p:0 bd:0 border-top:1px solid var(--outpost-line) bgc:transparent c:var(--outpost-text) ta:left
+		.user w:100% mih:56px d:grid ai:center p:0 bd:0 border-top:1px solid var(--outpost-line) bgc:transparent c:var(--outpost-text) ta:start
 		.user@hover bgc:var(--outpost-soft)
 		.connection pos:relative d:grid gtc:34px 1fr ai:center g:12px
-		.connection > i pos:absolute l:27px b:1px s:8px d:block rd:full bd:2px solid var(--outpost-white) bgc:#C7CFDA
+		.connection > i pos:absolute inset-inline-start:27px b:1px s:8px d:block rd:full bd:2px solid var(--outpost-white) bgc:#C7CFDA
 		.connection > i.online bgc:var(--outpost-success)
 		.connection strong fs:13px
 		.usage d:grid gtc:minmax(90px,190px) 70px ai:center g:14px
@@ -264,8 +264,8 @@ tag outpost-home-connections
 			.user gtc:minmax(0,1fr) auto gtr:auto auto cg:12px rg:7px py:10px
 			.connection gc:1 gr:1
 			.activity gc:2 gr:1 justify-self:end
-			.usage d:grid gc:1 / -1 gr:2 gtc:minmax(0,1fr) 70px g:10px pl:46px
-			.usage b fs:11px ta:right
+			.usage d:grid gc:1 / -1 gr:2 gtc:minmax(0,1fr) 70px g:10px padding-inline-start:46px
+			.usage b fs:11px ta:end
 
 tag outpost-home
 	store = null
@@ -299,6 +299,9 @@ tag outpost-line-chart
 		observer = new ResizeObserver(do draw!)
 		observer.observe(self)
 		window.requestAnimationFrame(do draw!)
+
+	def rendered
+		draw!
 
 	def unmount
 		observer && observer.disconnect!
@@ -367,26 +370,3 @@ tag outpost-line-chart
 		--chart-secondary:var(--outpost-warning)
 		&.neutral --chart-primary:color-mix(in srgb,var(--outpost-muted) 72%,var(--outpost-text))
 		canvas s:100% d:block
-
-tag outpost-sparkline
-	points = ''
-	tone = 'blue'
-
-	get bars
-		const values = points.split(',').map(Number)
-		const low = Math.min(...values)
-		const high = Math.max(...values)
-		values.map(do(value) Math.round(5 + (value - low) / Math.max(high - low, 1) * 22))
-
-	<self .green=(tone == 'green') aria-hidden="true">
-		for height in bars
-			<span style="height:{height}px">
-
-	css
-		width: 90px
-		height: 28px
-		display: flex
-		align-items: flex-end
-		gap: 2px
-		span flex: 1; min-width: 2px; border-radius: 2px 2px 0 0; background: #0B56D9
-		&.green span background: var(--outpost-success)

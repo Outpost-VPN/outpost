@@ -375,6 +375,7 @@ export class RouteService {
       const family = isIP(address ?? "");
       const prefix = Number(rawPrefix);
       if (extra !== undefined || !family || rawPrefix === undefined || !/^\d{1,3}$/.test(rawPrefix)
+        || rawPrefix !== String(prefix)
         || !Number.isInteger(prefix) || prefix < 0 || prefix > (family === 4 ? 32 : 128)) {
         throw new ServiceError(400, "Укажите IP-адрес или CIDR, например 192.0.2.1 или 2001:db8::/32", undefined, "route.cidr_invalid");
       }

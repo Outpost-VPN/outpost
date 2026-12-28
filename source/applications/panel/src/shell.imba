@@ -3,10 +3,7 @@ import {deviceImages, fmt} from './context.imba'
 
 const engineIcons = {hysteria: '/assets/engines/hysteria.svg', xray: '/assets/engines/xray.svg', mihomo: '/assets/engines/mihomo.jpg', 'sing-box': '/assets/apps/sing-box.svg', amneziawg: '/assets/engines/amneziawg.svg'}
 
-const marks = {
-	brand: '/brand-mark.png'
-	success: '/brand-mark-success.png'
-}
+const brandMark = '/brand-mark.png'
 
 tag outpost-icon
 	name = ''
@@ -31,10 +28,8 @@ tag outpost-device-glyph
 		img width: 100%; height: 100%; display: block; object-fit: contain
 
 tag outpost-brand-mark
-	tone = 'brand'
-
 	<self aria-hidden="true">
-		<img src=(marks[tone] or marks.brand) alt="">
+		<img src=brandMark alt="">
 
 	css
 		position: relative
@@ -118,9 +113,9 @@ tag outpost-mobile-menu
 			.mobile-trigger > .ph s:24px d:grid jai:center fs:21px
 			.mobile-trigger bgc@hover:var(--outpost-soft)
 			&.active .mobile-trigger bgc:var(--outpost-auth-start) c:var(--outpost-brand)
-			.mobile-notice pos:absolute t:7px r:7px s:7px rd:full bgc:var(--outpost-danger)
-			.mobile-menu pos:absolute b:calc(100% + 10px) r:0 zi:80 w:208px d:grid g:3px p:6px bd:1px solid var(--outpost-line) rd:12px bgc:var(--outpost-white) bxs:0 16px 40px black/16 ease:180ms cubic-bezier(.22,1,.36,1) o@off:0 y@off:6px scale@off:.98 transform-origin:bottom right
-			.mobile-menu button pos:relative w:100% h:46px d:grid gtc:24px minmax(0,1fr) auto ai:center g:10px p:0 11px bd:0 rd:8px bgc:transparent c:var(--outpost-text) ta:left fs:13px fw:680
+			.mobile-notice pos:absolute t:7px inset-inline-end:7px s:7px rd:full bgc:var(--outpost-danger)
+			.mobile-menu pos:absolute b:calc(100% + 10px) inset-inline-end:0 zi:80 w:208px d:grid g:3px p:6px bd:1px solid var(--outpost-line) rd:12px bgc:var(--outpost-white) bxs:0 16px 40px black/16 ease:180ms cubic-bezier(.22,1,.36,1) o@off:0 y@off:6px scale@off:.98 transform-origin:bottom var(--inline-end-side)
+			.mobile-menu button pos:relative w:100% h:46px d:grid gtc:24px minmax(0,1fr) auto ai:center g:10px p:0 11px bd:0 rd:8px bgc:transparent c:var(--outpost-text) ta:start fs:13px fw:680
 			.mobile-menu button bgc@hover:var(--outpost-soft) c@hover:var(--outpost-brand)
 			.mobile-menu button.current bgc:var(--outpost-auth-start) c:var(--outpost-brand)
 			.mobile-menu .ph s:24px d:grid jai:center fs:19px
@@ -162,6 +157,9 @@ tag outpost-sidebar
 		checking = true
 		try
 			store.data.system = await store.api('GET', '/api/v1/system')
+			store.stale = null
+		catch issue
+			store.stale = issue.message
 		finally
 			checking = false
 			imba.commit!
@@ -212,14 +210,15 @@ tag outpost-sidebar
 		width: 300px
 		min-height: 100vh
 		position: fixed
-		inset: 0 auto 0 0
+		inset-block: 0
+		inset-inline-start: 0
 		z-index: 20
 		display: flex
 		flex-direction: column
 		padding: 44px 18px 22px
-		border-right: 0
+		border-inline-end: 0
 		background: #EAF2FF
-		.brand margin-left: 24px
+		.brand margin-inline-start: 24px
 		nav
 			display: grid
 			gap: 9px
@@ -236,7 +235,7 @@ tag outpost-sidebar
 			color: #17213D
 			font-size: 16px
 			font-weight: 600
-			text-align: left
+			text-align: start
 			outpost-icon font-size: 25px; color: #3B4966
 			@hover background: #DDE9FC
 			&.active
@@ -251,18 +250,18 @@ tag outpost-sidebar
 			position: relative
 			z-index: 50
 		.utility-nav d:grid g:4px p:12px 18px border-top:1px solid #CCD9ED
-		.utility-item pos:relative h:48px d:grid gtc:36px minmax(0,1fr) ai:center g:12px px:12px bd:0 rd:11px bgc:transparent c:#17213D ta:left fs:14px fw:650 ol:none
+		.utility-item pos:relative h:48px d:grid gtc:36px minmax(0,1fr) ai:center g:12px px:12px bd:0 rd:11px bgc:transparent c:#17213D ta:start fs:14px fw:650 ol:none
 		.utility-item bgc@hover:#DFEAFB
 		.utility-item.active bgc:#D7E6FC c:#0B56D9
 		.utility-mark s:36px d:grid ja:center rd:10px bgc:#D7E6FC c:#0B56D9 fs:19px
-		.notice pos:absolute r:14px t:50% s:7px rd:full bgc:var(--outpost-danger) transform:translateY(-50%)
+		.notice pos:absolute inset-inline-end:14px t:50% s:7px rd:full bgc:var(--outpost-danger) transform:translateY(-50%)
 		.server-health
 			height: 96px
 			display: flex
 			align-items: center
 			justify-content: space-between
 			gap: 12px
-			padding: 0 28px 0 32px
+			padding-inline: 32px 28px
 			border-top: 1px solid #CCD9ED
 			color: var(--outpost-success)
 			.health-state d:flex ai:center min-width:0 g:10px
@@ -281,30 +280,28 @@ tag outpost-sidebar
 			nav span display: none
 			.utility-label display: none
 			.server-health .health-state span display: none
-			.brand margin-left: 9px
+			.brand margin-inline-start: 9px
 			nav margin-top: 38px
 			.nav-item padding: 0; justify-content: center
 			.sidebar-footer margin-left: -12px; margin-right: -12px; margin-bottom: -18px
 			.utility-nav p:10px 12px
 			.utility-item gtc:1fr; justify-items:center; p:0
-			.notice t:8px r:8px transform:none
-			.server-health flex-direction:column; justify-content: center; gap: 8px; padding-left: 0; padding-right: 0
+			.notice t:8px inset-inline-end:8px transform:none
+			.server-health flex-direction:column; justify-content: center; gap: 8px; padding-inline: 0
 			.server-health .health-state g:0
 		@media(max-width: 620px)
 			width: 100%
 			height: calc(64px + env(safe-area-inset-bottom))
 			min-height: 0
 			position: fixed
-			top: auto
-			right: 0
-			bottom: 0
-			left: 0
+			inset-block: auto 0
+			inset-inline: 0
 			z-index: 50
 			display: grid
 			grid-template-columns: repeat(7, minmax(0, 1fr))
 			gap: 2px
 			padding: 6px 8px calc(6px + env(safe-area-inset-bottom))
-			border-right: 0
+			border-inline-end: 0
 			border-top: 1px solid var(--outpost-line)
 			.brand, .server-health display: none
 			nav, .sidebar-footer display: contents
@@ -361,7 +358,7 @@ tag outpost-shell
 			elif store.path == '/protocols'
 				<outpost-protocols store=store>
 			elif store.path == '/journal'
-				<outpost-journal store=store revision=store.data.revision>
+				<outpost-journal store=store revision=store.journalRevision>
 
 	css
 		display: block
@@ -371,21 +368,21 @@ tag outpost-shell
 		main
 			height: 100vh
 			min-height: 0
-			margin-left: 300px
+			margin-inline-start: 300px
 			overflow-x: hidden
 			overflow-y: auto
 			overscroll-behavior: contain
 			padding: 60px clamp(32px, 5vw, 82px)
 			background: #FFFFFF
 		@media(max-width: 900px)
-			main margin-left: 82px; padding: 48px 28px
+			main margin-inline-start: 82px; padding: 48px 28px
 		@media(max-width: 620px)
 			height: 100dvh
 			outpost-header
 				gap: 10px
 				h1 font-size: 31px
 				p font-size: 16px
-			main height: 100dvh; margin-left: 0; padding: 30px 20px calc(96px + env(safe-area-inset-bottom))
+			main height: 100dvh; margin-inline-start: 0; padding: 30px 20px calc(96px + env(safe-area-inset-bottom))
 
 tag outpost-gauge
 	value = 0
@@ -395,6 +392,9 @@ tag outpost-gauge
 		observer = new ResizeObserver(do draw!)
 		observer.observe(self)
 		window.requestAnimationFrame do draw!
+
+	def rendered
+		draw!
 
 	def unmount
 		observer && observer.disconnect!

@@ -141,8 +141,14 @@ func setEngineFirewall(ctx context.Context, engine string) error {
 	if err != nil {
 		return err
 	}
-	redirectsOut, _ := Outpostctl(ctx, OutpostctlBin, nil, "engine-nat-redirects", engine)
-	redirects := splitNonEmptyLines(redirectsOut)
+	var redirects []string
+	if FileExists(DatabasePath) {
+		redirectsOut, err := Outpostctl(ctx, OutpostctlBin, ProdOutpostEnv(), "engine-nat-redirects", engine)
+		if err != nil {
+			return err
+		}
+		redirects = splitNonEmptyLines(redirectsOut)
+	}
 	filterEndpoints := append([]string{}, splitNonEmptyLines(portsOut)...)
 	for _, redirect := range redirects {
 		start, end, _, err := parseNatRedirect(redirect)
@@ -267,6 +273,13 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 	default:
 		return "", errors.New("Restart flag is not allowed")
 	}
+	effectiveSource := sourcePath
+	var stageDir string
+	defer func() {
+		if stageDir != "" {
+			_ = os.RemoveAll(stageDir)
+		}
+	}()
 	if restart == "validate-only" {
 		if sourcePath != targetPath {
 			return "", errors.New("Config path is not allowed")
@@ -276,6 +289,15 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 			return "", errors.New("Config path is not allowed")
 		}
 		if err := RequireRegularFile(sourcePath); err != nil {
+			return "", err
+		}
+		var err error
+		stageDir, err = CreateRootTempDir("config.")
+		if err != nil {
+			return "", err
+		}
+		effectiveSource = filepath.Join(stageDir, filepath.Base(targetPath))
+		if err := copyFileRaw(sourcePath, effectiveSource, 0600); err != nil {
 			return "", err
 		}
 	}
@@ -291,7 +313,7 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 	switch engine + ":" + targetPath {
 	case "xray:/etc/outpost/engines/xray.json":
 		service = "xray"
-		if out, err := RunCmd(ctx, "/opt/outpost/engines/xray/current/xray", "run", "-test", "-config", sourcePath); err != nil {
+		if out, err := RunCmd(ctx, "/opt/outpost/engines/xray/current/xray", "run", "-test", "-config", effectiveSource); err != nil {
 			return out, err
 		}
 	case "hysteria:/etc/outpost/engines/hysteria.yaml":
@@ -300,7 +322,7 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 		// YAML/protected-block check; systemd health decides whether to rollback.
 	case "amneziawg:/etc/outpost/engines/amneziawg.json":
 		service = "outpost-amneziawg"
-		native, err := Outpostctl(ctx, OutpostctlBin, nil, "awg-native", sourcePath)
+		native, err := Outpostctl(ctx, OutpostctlBin, nil, "awg-native", effectiveSource)
 		if err != nil {
 			return native, err
 		}
@@ -319,7 +341,7 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 	case "mihomo:/etc/outpost/engines/mihomo.yaml":
 		service = "outpost-mihomo"
 		if IsExecutable("/opt/outpost/engines/mihomo/current/mihomo") {
-			if out, err := RunCmd(ctx, "/opt/outpost/engines/mihomo/current/mihomo", "-t", "-f", sourcePath, "-d", "/var/lib/outpost/mihomo"); err != nil {
+			if out, err := RunCmd(ctx, "/opt/outpost/engines/mihomo/current/mihomo", "-t", "-f", effectiveSource, "-d", "/var/lib/outpost/mihomo"); err != nil {
 				return out, err
 			}
 		} else if restart != "0" {
@@ -328,7 +350,7 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 	case "sing-box:/etc/outpost/engines/sing-box.json":
 		service = "outpost-sing-box"
 		if IsExecutable("/opt/outpost/engines/sing-box/current/sing-box") {
-			if out, err := RunCmd(ctx, "/opt/outpost/engines/sing-box/current/sing-box", "check", "-c", sourcePath); err != nil {
+			if out, err := RunCmd(ctx, "/opt/outpost/engines/sing-box/current/sing-box", "check", "-c", effectiveSource); err != nil {
 				return out, err
 			}
 		} else if restart != "0" {
@@ -341,7 +363,7 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 	if restart == "validate-only" {
 		return "", nil
 	}
-	if FilesEqual(sourcePath, targetPath) {
+	if FilesEqual(effectiveSource, targetPath) {
 		if DirExists(filepath.Join(EnginesRoot, engine, "current")) {
 			if err := ApplyEngineFirewall(ctx, engine); err != nil {
 				return "", err
@@ -361,6 +383,11 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 			_ = os.Chown(backupPath, 0, gid)
 		}
 	}
+	defer func() {
+		if hadTarget {
+			_ = os.Remove(backupPath)
+		}
+	}()
 	wasActive := IsServiceActive(ctx, service)
 
 	restore := func() {
@@ -376,7 +403,7 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 		}
 	}
 
-	if err := AtomicCopyFile(sourcePath, targetPath, 0640, "root", "outpost"); err != nil {
+	if err := AtomicCopyFile(effectiveSource, targetPath, 0640, "root", "outpost"); err != nil {
 		return "", err
 	}
 	if DirExists(filepath.Join(EnginesRoot, engine, "current")) {

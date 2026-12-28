@@ -75,7 +75,7 @@ tag outpost-route-modes
 	css self
 		d:grid g:12px
 		.guide d:block bd:1px solid var(--outpost-line) rd:13px bgc:white of:hidden
-		.guide-head w:100% d:grid gtc:42px 1fr 18px ai:center g:12px p:14px 18px bd:0 bgc:var(--outpost-soft) c:var(--outpost-text) ta:left cur:pointer
+		.guide-head w:100% d:grid gtc:42px 1fr 18px ai:center g:12px p:14px 18px bd:0 bgc:var(--outpost-soft) c:var(--outpost-text) ta:start cur:pointer
 		.guide-icon s:42px d:grid ja:center rd:11px bgc:var(--outpost-auth-start) c:var(--outpost-brand) fs:20px
 		.guide-label strong, .guide-label small d:block
 		.guide-label strong c:var(--outpost-navy) fs:15px fw:750
@@ -180,8 +180,8 @@ tag outpost-ruleset-banner
 		@media(max-width: 600px)
 			gtc:40px minmax(0,1fr) p:15px g:12px
 			.geo-mark s:40px fs:19px align-self:start
-			.geo-control gc:2 gtc:1fr justify-items:start ta:left g:10px
-			.geo-status ta:left
+			.geo-control gc:2 gtc:1fr justify-items:start ta:start g:10px
+			.geo-status ta:start
 			.outpost-button w:auto justify-self:start
 
 tag outpost-route-subscription
@@ -241,6 +241,7 @@ tag outpost-route-subscription
 		finally
 			saving = false
 			imba.commit!
+			imba.commit!
 
 	def sync
 		return if refreshing
@@ -296,10 +297,10 @@ tag outpost-route-subscription
 				<div.sub-grid>
 					<label>
 						<span> t('routes.subscription.url')
-						<input type="url" bind=url placeholder="https://rules.semenova.icu/feed/v1/routes">
+						<input type="url" dir="ltr" bind=url placeholder="https://rules.example.com/feed/v1/routes">
 					<label>
 						<span> t('routes.subscription.token')
-						<input type="password" bind=token placeholder=(state..hasToken ? t('routes.subscription.token_keep') : '')>
+						<input type="password" dir="ltr" bind=token placeholder=(state..hasToken ? t('routes.subscription.token_keep') : '')>
 					<label>
 						<span> t('routes.subscription.interval')
 						<input type="number" min="5" max="1440" bind=interval>
@@ -317,7 +318,7 @@ tag outpost-route-subscription
 							<div.sub-row .over=rule.overridden>
 								<span.sub-action data-action=rule.action> rule.action
 								<span.sub-matcher> rule.matcher
-								<span.sub-value> rule.value
+								<span.sub-value.technical> rule.value
 								if rule.overridden
 									<span.sub-badge> t('routes.subscription.overridden')
 
@@ -329,7 +330,7 @@ tag outpost-route-subscription
 		.sub-copy strong d:block c:var(--outpost-navy) fs:16px fw:750
 		.sub-copy p mt:6px c:var(--outpost-muted) fs:12px lh:1.55
 		.sub-control d:flex ai:center g:14px
-		.sub-status miw:0 ta:right
+		.sub-status miw:0 ta:end
 		.sub-status strong, .sub-status small d:block
 		.sub-status strong c:var(--outpost-navy) fs:12px fw:750
 		.sub-status small mt:4px c:var(--outpost-muted) fs:10px
@@ -345,7 +346,7 @@ tag outpost-route-subscription
 		.sub-grid input@focus outline:2px solid var(--outpost-auth-start) border-color:var(--outpost-brand)
 		.sub-form-actions d:flex jc:flex-end
 		.sub-list-wrap border-top:1px solid var(--outpost-line)
-		.sub-toggle w:100% d:flex ai:center g:8px p:12px 18px bd:0 bgc:transparent c:var(--outpost-brand) fs:12px fw:700 cursor:pointer ta:left
+		.sub-toggle w:100% d:flex ai:center g:8px p:12px 18px bd:0 bgc:transparent c:var(--outpost-brand) fs:12px fw:700 cursor:pointer ta:start
 		.sub-list max-height:360px of:auto border-top:1px solid var(--outpost-line)
 		.sub-row d:grid gtc:74px 86px minmax(0,1fr) auto ai:center g:10px p:9px 18px border-bottom:1px solid var(--outpost-line) fs:12px
 		.sub-row.over o:0.55
@@ -360,7 +361,7 @@ tag outpost-route-subscription
 		@media(max-width: 980px)
 			.sub-top gtc:46px minmax(0,1fr)
 			.sub-control gc:2 jc:space-between
-			.sub-status ta:left
+			.sub-status ta:start
 			.sub-grid gtc:1fr
 		@media(max-width: 600px)
 			.sub-top gtc:40px minmax(0,1fr) p:15px g:12px
@@ -373,6 +374,7 @@ tag outpost-routes
 	saving = false
 	publishing = false
 	discarding = false
+	updating = 0
 	error = null
 	removing = new Set
 
@@ -395,7 +397,7 @@ tag outpost-routes
 		store.data.routes.dirty
 
 	get busy?
-		saving or publishing or discarding or removing.size > 0
+		saving or publishing or discarding or updating > 0 or removing.size > 0
 
 	get publishable?
 		dirty? and !busy?
@@ -426,6 +428,7 @@ tag outpost-routes
 			error = issue.message
 		finally
 			publishing = false
+			imba.commit!
 
 	def discard
 		return unless undoable?
@@ -437,6 +440,7 @@ tag outpost-routes
 			error = issue.message
 		finally
 			discarding = false
+			imba.commit!
 
 	def drop id
 		return if removing.has(id)
@@ -452,11 +456,15 @@ tag outpost-routes
 			imba.commit!
 
 	def update id, patch
+		updating++
 		error = null
 		try
 			await store.mutate('PATCH', "/api/v1/routes/{id}", patch)
 		catch issue
 			error = issue.message
+		finally
+			updating--
+			imba.commit!
 
 	def add
 		creating = true
@@ -538,6 +546,7 @@ tag outpost-routes
 			await store.load!
 		finally
 			saving = false
+			imba.commit!
 
 	<self>
 		<global @keydown.esc=ordering.cancel @blur=ordering.cancel>
@@ -611,7 +620,7 @@ tag outpost-routes
 		.footer-actions .outpost-button outpost-icon.ph-spinner-gap animation:spin 1s linear infinite
 		@media(min-width: 1361px)
 			width: calc(100% + 48px)
-			margin-left: -24px
+			margin-inline-start: -24px
 		@media(max-width: 760px)
 			outpost-route-modes margin-top: 18px
 			.rule-card margin-top:24px

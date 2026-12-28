@@ -1,6 +1,6 @@
 import {engines, engineRunning} from '@outpost/shared/engines'
 import {protocols} from '@outpost/shared/protocols'
-import {managedEdge, singletonEngine, methodFields, methodUsage} from '@outpost/shared/connection-methods'
+import {managedEdge, singletonEngine, methodFields, methodNetworks, methodUsage} from '@outpost/shared/connection-methods'
 import {reorder} from '@outpost/shared/reorder'
 import {Reorder} from '../../reorder.imba'
 import {t} from '../../locales/i18n.imba'
@@ -74,7 +74,7 @@ tag outpost-method-list
 							<span.state .working=working(method) title=(method.enabled ? t('methods.network_hint') : t('methods.disabled'))> t(working(method) ? 'system.active' : 'methods.not_working')
 						<p> "{protocols[method.protocol].name} · {engines[method.engine].name}"
 					<div.endpoint>
-						<strong> "{method.protocol == 'trusttunnel' and method.settings.quic ? 'TCP/UDP' : method.protocol == 'mieru' and method.settings.mieruTransport ? method.settings.mieruTransport : protocols[method.protocol].networks.join('/').toUpperCase!} {method.settings.port}"
+						<strong> "{methodNetworks(method).join('/').toUpperCase!} {method.settings.port}"
 						if method.settings.hopPorts
 							<code> "hop {method.settings.hopPorts}"
 						if method.settings.path
@@ -105,7 +105,7 @@ tag outpost-method-list
 		.method-list bd:1px solid var(--outpost-line) rd:12px bgc:white of:hidden
 		.method-row d:grid gtc:28px minmax(190px,1fr) minmax(100px,.55fr) minmax(220px,1.2fr) 36px g:18px ai:center p:20px
 		.method-row + .method-row border-top:1px solid var(--outpost-line)
-		.method-row.dragging bgc:var(--outpost-soft) bxs:inset 3px 0 0 var(--outpost-brand) o:.8
+		.method-row.dragging bgc:var(--outpost-soft) box-shadow:inset calc(3px * var(--inline-dir, 1)) 0 0 var(--outpost-brand) o:.8
 		.method-row.over bxs:inset 0 2px 0 var(--outpost-brand)
 		.heading d:flex ai:center flex-wrap:wrap g:5px 10px
 		h3 c:var(--outpost-navy) fs:15px fw:700
@@ -292,7 +292,7 @@ tag outpost-method-editor
 							if path?
 								<label>
 									<span> draft.protocol == 'grpc' ? t('methods.grpc_service') : t('methods.http_path')
-									<input bind=draft.settings.path disabled=edge?>
+									<input dir="ltr" bind=draft.settings.path disabled=edge?>
 							if edge?
 								<p> t('methods.edge_hint')
 							if fingerprint?
@@ -312,12 +312,12 @@ tag outpost-method-editor
 							if masquerade?
 								<label>
 									<span> t('methods.masquerade_url')
-									<input bind=draft.settings.masqueradeUrl placeholder="local | https://example.com/">
+									<input dir="ltr" bind=draft.settings.masqueradeUrl placeholder="local | https://example.com/">
 								<p> t('methods.masquerade_hint')
 							if hop?
 								<label>
 									<span> t('methods.hop_ports')
-									<input bind=draft.settings.hopPorts placeholder="20000-29999">
+									<input dir="ltr" bind=draft.settings.hopPorts placeholder="20000-29999">
 								if draft.settings.hopPorts
 									<div.pair>
 										<label>
@@ -361,7 +361,7 @@ tag outpost-method-editor
 								if draft.settings.tlsWrapper and draft.settings.tlsWrapper != 'none'
 									<label>
 										<span> t('methods.wrapper_dest')
-										<input bind=draft.settings.wrapperDest placeholder="www.cloudflare.com">
+										<input dir="ltr" bind=draft.settings.wrapperDest placeholder="www.cloudflare.com">
 								<p> t('methods.tls_wrapper_hint')
 							if sudoku?
 								<div.pair>

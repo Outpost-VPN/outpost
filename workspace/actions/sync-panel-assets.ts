@@ -42,6 +42,11 @@ for (const filename of await readdir(avatarSource)) {
     await copyFile(join(avatarSource, filename), join(avatarTarget, filename));
   }
 }
+for (const filename of await readdir(deviceTarget)) {
+  if (/^device-[a-z]+-v\d+\.png$/.test(filename)) {
+    await rm(join(deviceTarget, filename));
+  }
+}
 for (const filename of await readdir(deviceSource)) {
   if (/^device-[a-z]+-v\d+\.png$/.test(filename)) {
     await copyFile(join(deviceSource, filename), join(deviceTarget, filename));
@@ -49,6 +54,9 @@ for (const filename of await readdir(deviceSource)) {
 }
 for (const [from, to] of [[appSource, appTarget], [join(panelRoot, "assets/engines"), join(assetTarget, "engines")]]) {
   await mkdir(to!, { recursive: true });
+  for (const filename of await readdir(to!)) {
+    if (/^[a-z0-9-]+\.(?:jpg|png|svg)$/.test(filename)) await rm(join(to!, filename));
+  }
   for (const filename of await readdir(from!)) {
     if (/^[a-z0-9-]+\.(?:jpg|png|svg)$/.test(filename)) await copyFile(join(from!, filename), join(to!, filename));
   }
@@ -59,6 +67,6 @@ for (const filename of ["index.html", "brand.css"]) {
 for (const filename of ["catalog.js", "client-compatibility.css"]) {
   await copyFile(join(panelRoot, "src/pages/catalog", filename), join(outDir, filename));
 }
-for (const filename of ["brand-mark.png", "brand-mark-success.png"]) {
+for (const filename of ["brand-mark.png"]) {
   await copyFile(join(brandSource, filename), join(outDir, filename));
 }

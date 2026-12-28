@@ -1,6 +1,10 @@
 package policy
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestTelemetryIsReadOnlyAndFixedToManagedInterface(t *testing.T) {
 	if err := Validate(Request{Action: "telemetry.read", Payload: map[string]any{"engine": "amneziawg"}}); err != nil {
@@ -238,5 +242,59 @@ func TestOptionalEngineCatalog(t *testing.T) {
 	outside := Request{Action: "config.sync", Payload: map[string]any{"engine": "amneziawg", "source": "/etc/shadow"}}
 	if Validate(outside) == nil {
 		t.Fatal("sync accepted a source outside the runtime directory")
+	}
+}
+
+func TestRequirePathRejectsParentSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secret, []byte("top-secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(root, "escape")
+	if err := os.Symlink(outside, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	payload := map[string]any{"rendered": filepath.Join(linkDir, "secret.txt")}
+	if err := requirePath(payload, "rendered", root); err == nil {
+		t.Fatal("requirePath accepted file through symlinked parent directory")
+	}
+	nestedNonExistent := map[string]any{"output": filepath.Join(linkDir, "newsub", "backup.age")}
+	if err := requirePath(nestedNonExistent, "output", root); err == nil {
+		t.Fatal("requirePath accepted nested non-existent path through symlinked parent directory")
+	}
+	symlinkRoot := filepath.Join(t.TempDir(), "runtime")
+	if err := os.Symlink(outside, symlinkRoot); err != nil {
+		t.Fatal(err)
+	}
+	rootEscape := map[string]any{"rendered": filepath.Join(symlinkRoot, "secret.txt")}
+	if err := requirePath(rootEscape, "rendered", symlinkRoot); err == nil {
+		t.Fatal("requirePath accepted path when root itself is a symlink")
+	}
+}
+
+func TestRejectsExtraPayloadFieldsAndInvalidEmails(t *testing.T) {
+	extraCases := []Request{
+		{Action: "service.restart", Payload: map[string]any{"service": "xray", "extra": "bad"}},
+		{Action: "nginx.reload", Payload: map[string]any{"extra": true}},
+		{Action: "setup.finalize", Payload: map[string]any{"domain": "proxy.example.com", "publicIp": "203.0.113.42", "extra": 1}},
+		{Action: "setup.finalize", Payload: map[string]any{"domain": "proxy.example.com", "publicIp": "010.0.0.1"}},
+		{Action: "backup.export", Payload: map[string]any{"output": "/var/lib/outpost/backups/a.age"}},
+		{Action: "backup.export", Payload: map[string]any{"output": "/var/lib/outpost/backups/a.tar", "passphrase": "correct horse battery staple"}},
+		{Action: "backup.export", Payload: map[string]any{"output": "/var/lib/outpost/backups/a.txt"}},
+		{Action: "xray.user.revoke", Payload: map[string]any{"email": "--server=attacker:1234", "rendered": "/var/lib/outpost/runtime/xray.json"}},
+	}
+	for _, tc := range extraCases {
+		if err := Validate(tc); err == nil {
+			t.Fatalf("expected validation error for %+v", tc)
+		}
+	}
+	validRevoke := Request{Action: "xray.user.revoke", Payload: map[string]any{
+		"email":    "12345678-1234-4234-8234-123456789abc.2@outpost.local",
+		"rendered": "/var/lib/outpost/runtime/xray.json",
+	}}
+	if err := Validate(validRevoke); err != nil {
+		t.Fatalf("valid xray.user.revoke rejected: %v", err)
 	}
 }

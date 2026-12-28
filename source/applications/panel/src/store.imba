@@ -1,6 +1,6 @@
 import {language, setLanguage, t} from './locales/i18n.imba'
 
-def adminBase
+export def adminBase
 	const first = window.location.pathname.match(/^(\/[^/]+)/)
 	first ? first[1] : '/admin'
 
@@ -49,6 +49,9 @@ export class Store
 	watcher = null
 	connected = false
 	started = false
+	epoch = 0
+	trafficSeq = 0
+	journalRevision = 0
 
 	def constructor
 		const rawPath = pathnow!
@@ -113,10 +116,13 @@ export class Store
 
 	def pull
 		const initial = !data
+		const runEpoch = epoch
+		const periodValue = trafficPeriod
 		loading = initial
 		error = null if initial
 		try
-			const response = await window.fetch("/api/v1/dashboard?period={trafficPeriod}", {headers: {'X-Outpost-Language': language!}})
+			const response = await window.fetch("/api/v1/dashboard?period={periodValue}", {headers: {'X-Outpost-Language': language!}})
+			return if runEpoch != epoch
 			if response.status == 401
 				self.expire!
 				return
@@ -124,8 +130,11 @@ export class Store
 				const failure = await responseJson(response)
 				throw new Error(self.problem(failure))
 			const snapshot = await responseJson(response)
+			return if runEpoch != epoch
 			data = snapshot
+			journalRevision = snapshot.revision or 0
 			await setLanguage(snapshot.auth.owner.language) if snapshot.auth.owner and snapshot.auth.owner.language
+			return if runEpoch != epoch
 			title!
 			security = snapshot.security
 			stale = null
@@ -133,6 +142,7 @@ export class Store
 			self.goto('/', false) if path.startsWith('/login')
 			self.connect! if live?
 		catch issue
+			return if runEpoch != epoch
 			if data
 				stale = issue.message
 			else
@@ -155,12 +165,16 @@ export class Store
 			window.clearTimeout(watcher)
 			watcher = null
 
-	def api method, url, body = undefined
+	def api method, url, body = undefined, extra = {}
 		const options = {method: method, headers: {'content-type': 'application/json', 'X-Outpost-Language': language!}}
 		options.body = JSON.stringify(body) if body != undefined
 		const response = await window.fetch(url, options)
+		if response.status == 401
+			let failure = null
+			try failure = await response.json!
+			self.expire! unless extra.redirectOn401 == false
+			throw new Error(problem(failure))
 		const payload = response.status == 204 ? null : await responseJson(response)
-		self.expire! if response.status == 401
 		if !response.ok
 			throw new Error(problem(payload))
 		return payload
@@ -198,25 +212,31 @@ export class Store
 	def period value
 		return if value == trafficPeriod
 		trafficPeriod = value
+		const seq = ++trafficSeq
+		const runEpoch = epoch
 		try
 			window.localStorage.setItem('outpost:traffic-period', value)
 		catch issue
 			console.warn '[STORAGE] Traffic period is not persisted:', issue
 		try
-			data.traffic = await api('GET', "/api/v1/traffic?period={value}")
+			const traffic = await api('GET', "/api/v1/traffic?period={value}")
+			if seq == trafficSeq and runEpoch == epoch and data
+				data.traffic = traffic
 		catch issue
-			error = issue.message
+			error = issue.message if seq == trafficSeq and runEpoch == epoch
 		finally
 			flush!
 
 	def pullTraffic targetRevision
 		return unless data
+		const seq = trafficSeq
+		const runEpoch = epoch
 		try
 			const [traffic, connectionsPayload] = await Promise.all([
 				api('GET', "/api/v1/traffic?period={trafficPeriod}")
 				api('GET', '/api/v1/connections')
 			])
-			return unless data
+			return unless data and seq == trafficSeq and runEpoch == epoch
 			if data.revision < targetRevision
 				data.traffic = traffic
 				data.connections = connectionsPayload.connections if connectionsPayload and connectionsPayload.connections
@@ -229,7 +249,11 @@ export class Store
 	def signal event
 		try
 			const update = JSON.parse(event.data or '{}')
+			return if update.revision == undefined
 			const current = (data and data.revision) or 0
+			if update.revision < current
+				load!
+				return
 			return unless update.revision > current
 			if update.reason == 'traffic' and update.revision == current + 1 and !pending and !cycle
 				pullTraffic(update.revision)
@@ -253,6 +277,9 @@ export class Store
 			self.poll(false)
 		source.addEventListener 'error', do
 			connected = false
+			if source and source.readyState == window.EventSource.CLOSED
+				source.close!
+				source = null
 			self.poll(true) unless window.document.hidden
 			imba.commit!
 
@@ -296,6 +323,7 @@ export class Store
 			stop!
 
 	def expire
+		epoch++
 		stop!
 		pending = false
 		hold = false

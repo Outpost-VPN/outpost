@@ -2,6 +2,7 @@
 
 Корневой монорепозиторий Outpost:
 - `source/applications/server/` — тонкий HTTP-сервер Outpost на Bun (API, раздача панели, встроенный MCP и CLI-команды `outpostctl`).
+- `source/applications/rules-server/` — центральный сервер общих подписок на правила маршрутизации Outpost Rules (SQLite, WebAuthn, HTTP API, UI, встроенный MCP).
 - `source/applications/panel/` — веб-панель управления на Imba (`src/`, страницы в `src/pages/`, графические ресурсы в `assets/`).
 - `source/applications/agent/` — привилегированный root-агент на Go (`outpost-agent`, операции на хосте и правила разрешений).
 - `source/applications/website/` — исходники публичного многоязычного статического сайта.
@@ -22,7 +23,7 @@
 - Соблюдай права API-ключа и контракт `operation_preview` / `operation_confirm`; ошибка scope не даёт права обходить ограничение через SSH или прямую запись в БД.
 - Если нужного инструмента нет или MCP недоступен — коротко зафиксируй причину и переходи к запасному способу в рамках уже данного поручения.
 - Новые возможности и исправления кода доставляются штатным подписанным релизом в GitHub (установка выполняется через панель), а не ручной заливкой бинарника по SSH.
-- При выпуске версии синхронизируй все `package.json`, `bun.lock`, `.manifest.json` (`version.value`) и тег GitHub `v<version>` в одном PR: кнопка «Зафиксировать версию» в Manifest локально поднимает только `source/applications/server/package.json` и `.manifest.json`, не публикуя релиз на GitHub.
+- При выпуске версии синхронизируй все `package.json`, `bun.lock`, `.manifest/project.json` (`version.value`) и тег GitHub `v<version>` в одном PR: кнопка «Зафиксировать версию» в Manifest локально поднимает только `source/applications/server/package.json` и `.manifest/project.json`, не публикуя релиз на GitHub.
 
 ## Ограничения безопасности и среды
 

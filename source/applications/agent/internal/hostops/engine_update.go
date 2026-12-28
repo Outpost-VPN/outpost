@@ -19,9 +19,10 @@ import (
 )
 
 const (
-	maxEngineArchiveBytes = 512 << 20 // 512 MiB
-	maxExtractFileBytes   = 512 << 20 // 512 MiB
-	bundledAmneziaDir     = "/opt/outpost/current/infra/engines/amneziawg"
+	maxEngineArchiveBytes   = 512 << 20 // 512 MiB
+	maxEngineSignatureBytes = 64 << 10  // 64 KiB
+	maxExtractFileBytes     = 512 << 20 // 512 MiB
+	bundledAmneziaDir       = "/opt/outpost/current/infra/engines/amneziawg"
 )
 
 func UpdateEngine(ctx context.Context, engine, version, checksum, mode string) (string, error) {
@@ -79,7 +80,7 @@ func UpdateEngine(ctx context.Context, engine, version, checksum, mode string) (
 		}
 		if release.SignatureURL != "-" {
 			sigPath := archivePath + ".minisig"
-			if err := downloadHTTPS(ctx, release.SignatureURL, sigPath, 20*time.Second); err != nil {
+			if err := downloadHTTPS(ctx, release.SignatureURL, sigPath, 20*time.Second, maxEngineSignatureBytes); err != nil {
 				return "", err
 			}
 			if _, err := RunCmd(ctx, "minisign", "-Vm", archivePath, "-x", sigPath, "-p", ReleasePublicKey); err != nil {
@@ -124,9 +125,10 @@ func UpdateEngine(ctx context.Context, engine, version, checksum, mode string) (
 			return
 		}
 		if previous != "" && DirExists(previous) {
-			_ = ReplaceSymlink(previous, current)
+			_ = ReplaceSymlink(filepath.Base(previous), current)
 			if mode == "update" && wasActive {
 				_, _ = Systemctl(ctx, "restart", info.Service)
+				_ = ApplyEngineFirewall(ctx, engine)
 			}
 		} else {
 			_, _ = Systemctl(ctx, "disable", "--now", info.Service)
@@ -242,13 +244,13 @@ func newHTTPSClient(timeout time.Duration) *http.Client {
 	}
 }
 
-func downloadHTTPS(ctx context.Context, url, dest string, timeout time.Duration) error {
-	_, err := downloadHTTPSInternal(ctx, url, dest, timeout)
+func downloadHTTPS(ctx context.Context, url, dest string, timeout time.Duration, maxBytes int64) error {
+	_, err := downloadHTTPSInternal(ctx, url, dest, timeout, maxBytes)
 	return err
 }
 
 func downloadHTTPSAndVerifySHA256(ctx context.Context, url, dest, expected string, timeout time.Duration) error {
-	actual, err := downloadHTTPSInternal(ctx, url, dest, timeout)
+	actual, err := downloadHTTPSInternal(ctx, url, dest, timeout, maxEngineArchiveBytes)
 	if err != nil {
 		return err
 	}
@@ -258,7 +260,7 @@ func downloadHTTPSAndVerifySHA256(ctx context.Context, url, dest, expected strin
 	return nil
 }
 
-func downloadHTTPSInternal(ctx context.Context, url, dest string, timeout time.Duration) (string, error) {
+func downloadHTTPSInternal(ctx context.Context, url, dest string, timeout time.Duration, maxBytes int64) (string, error) {
 	if !strings.HasPrefix(url, "https://") {
 		return "", errors.New("only HTTPS downloads are allowed")
 	}
@@ -282,17 +284,17 @@ func downloadHTTPSInternal(ctx context.Context, url, dest string, timeout time.D
 		return "", err
 	}
 	hasher := sha256.New()
-	limited := io.LimitReader(resp.Body, maxEngineArchiveBytes+1)
+	limited := io.LimitReader(resp.Body, maxBytes+1)
 	written, err := io.Copy(io.MultiWriter(out, hasher), limited)
 	if err != nil {
 		_ = out.Close()
 		_ = os.Remove(dest)
 		return "", err
 	}
-	if written > maxEngineArchiveBytes {
+	if written > maxBytes {
 		_ = out.Close()
 		_ = os.Remove(dest)
-		return "", errors.New("downloaded archive exceeds size limit")
+		return "", errors.New("downloaded file exceeds size limit")
 	}
 	if err := out.Close(); err != nil {
 		_ = os.Remove(dest)

@@ -22,14 +22,16 @@ tag outpost-confirm-modal
 
 	def confirm
 		const updating = updating?
+		const action = store.confirmation.action
+		const longRunning = updating or action == 'engine.update' or action.startsWith('service.')
 		saving = true
 		error = null
+		if longRunning
+			store.hold = true
 		if updating
 			stage = t('operation.update_verifying')
 			progress = 15
-			store.hold = true
 		try
-			const action = store.confirmation.action
 			const operation = await store.api('POST', '/api/v1/operations/confirm', {confirmationId: store.confirmation.confirmationId, action: action, payload: payload})
 			if updating
 				let completed = false
@@ -63,8 +65,12 @@ tag outpost-confirm-modal
 				const limit = action == 'engine.update' ? 240 : 60
 				for attempt in [0 ... limit]
 					await new Promise(do(resolve) setTimeout(resolve, 500))
-					const state = await store.api('GET', '/api/v1/operations')
-					const current = state.operations.find do(item) item.id == operation.id
+					let current = null
+					try
+						const state = await store.api('GET', '/api/v1/operations')
+						current = state.operations.find do(item) item.id == operation.id
+					catch
+						continue
 					if current and current.status == 'completed'
 						completed = true
 						break
@@ -77,11 +83,12 @@ tag outpost-confirm-modal
 			await store.load!
 			if action == 'engine.update' or action.startsWith('service.')
 				store.data.system = await store.api('GET', '/api/v1/system')
+			store.hold = false
 			store.close!
 		catch issue
 			error = issue.message
 		finally
-			store.hold = false if updating
+			store.hold = false if longRunning
 			saving = false
 			imba.commit!
 
@@ -103,9 +110,16 @@ tag outpost-confirm-modal
 									<li> note
 						else
 							<p> t('settings.update.notes_fallback')
-					<p.update-interruption> store.confirmation.preview.changes[0]
+					for item in (store.confirmation.preview.changes or [])
+						<p.update-interruption> item
 				elif !updating?
-					<p> store.confirmation.preview.changes[0]
+					const changes = store.confirmation.preview.changes or []
+					if changes.length > 1
+						<ul.confirm-changes>
+							for item in changes
+								<li> item
+					elif changes.length == 1
+						<p> changes[0]
 				if updating? and saving
 					<div.update-work role="status" aria-live="polite">
 						<div>
@@ -124,8 +138,9 @@ tag outpost-confirm-modal
 	css self
 		.update-release-notes d:grid g:12px
 		.update-release-notes strong fs:13px c:var(--outpost-text)
-		.update-release-notes ul d:grid g:8px m:0 pl:20px c:var(--outpost-text) fs:13px lh:1.45
+		.update-release-notes ul d:grid g:8px m:0 padding-inline-start:20px c:var(--outpost-text) fs:13px lh:1.45
 		.update-release-notes p m:0 c:var(--outpost-muted) fs:13px lh:1.45
+		.confirm-changes d:grid g:8px m:0 padding-inline-start:20px c:var(--outpost-text) fs:13px lh:1.45
 		.update-interruption mt:18px c:var(--outpost-muted) fs:12px lh:1.45
 		.update-work d:grid g:10px mt:18px p:14px rd:10px bgc:var(--outpost-soft) c:var(--outpost-text)
 		.update-work > div d:flex ai:center g:9px fs:12px fw:650 lh:1.4
@@ -141,12 +156,16 @@ tag outpost-backup-modal
 	busy = false
 	error = null
 
+	get passwordBytes
+		new window.TextEncoder!.encode(password).length
+
 	get valid?
-		!locked or (password.length >= 12 and password.length <= 200 and password == repeat)
+		!locked or (passwordBytes >= 12 and passwordBytes <= 200 and password == repeat)
 
 	def exportBackup
 		return unless valid?
 		busy = true
+		store.hold = true
 		error = null
 		try
 			const name = "outpost-{crypto.randomUUID!}.{locked ? 'age' : 'tar'}"
@@ -156,10 +175,15 @@ tag outpost-backup-modal
 			const operation = await store.api('POST', '/api/v1/operations/confirm', {confirmationId: preview.confirmationId, action: 'backup.export', payload: payload})
 			for attempt in [0 .. 59]
 				await new Promise(do(resolve) setTimeout(resolve, 500))
-				const state = await store.api('GET', '/api/v1/operations')
-				const current = state.operations.find(do(item) item.id == operation.id)
+				let current = null
+				try
+					const state = await store.api('GET', '/api/v1/operations')
+					current = state.operations.find(do(item) item.id == operation.id)
+				catch
+					continue
 				if current and current.status == 'completed'
 					await store.load!
+					store.hold = false
 					window.location.assign("/api/v1/backups/{name}")
 					store.close!
 					return
@@ -168,6 +192,7 @@ tag outpost-backup-modal
 		catch issue
 			error = issue.message
 		finally
+			store.hold = false
 			busy = false
 			imba.commit!
 
@@ -201,8 +226,10 @@ tag outpost-backup-modal
 					<div.backup-warning>
 						<outpost-icon name="warning-circle">
 						<span> t('Копия без пароля не зашифрована. Любой, у кого окажется файл, сможет получить доступ к её содержимому.')
-				if locked and password and password.length < 12
+				if locked and password and passwordBytes < 12
 					<div.outpost-error> t('Минимум 12 символов')
+				elif locked and password and passwordBytes > 200
+					<div.outpost-error> t('Максимум 200 байт')
 				elif locked and repeat and password != repeat
 					<div.outpost-error> t('Пароли не совпадают')
 				elif error
@@ -238,11 +265,17 @@ tag outpost-backup-modal
 
 tag outpost-domain-modal
 	store = null
+	error = null
 
 	def reload
-		store.selected = {payload: {}}
-		store.confirmation = await store.api('POST', '/api/v1/operations/preview', {action: 'nginx.reload', payload: {}})
-		store.open('confirm')
+		error = null
+		try
+			store.selected = {payload: {}}
+			store.confirmation = await store.api('POST', '/api/v1/operations/preview', {action: 'nginx.reload', payload: {}})
+			store.open('confirm')
+		catch issue
+			error = issue.message
+			imba.commit!
 
 	<self.outpost-modal-backdrop role="dialog" aria-modal="true" aria-label=t('Домен и TLS') tabindex="-1" @click.self=store.close>
 		<div.outpost-modal.domain-modal>
@@ -257,6 +290,8 @@ tag outpost-domain-modal
 				<div.domain-facts>
 					<div><span> t('Домен'); <strong.technical> store.data.system.domain
 					<div><span> 'TLS'; <strong.success> store.data.system.tls.status == 'valid' ? t('Действителен') : t('Требует проверки')
+				if error
+					<div.outpost-error role="alert" [mt:14px]> error
 			<footer.outpost-modal-footer>
 				<div.modal-actions>
 					<button.outpost-button.quiet type="button" @click=store.close> t('Закрыть')
@@ -277,6 +312,7 @@ tag outpost-token-modal
 	created = null
 	busy = false
 	copied = false
+	error = null
 
 	get permissions
 		tokenScopes[access]
@@ -287,6 +323,7 @@ tag outpost-token-modal
 
 	def create
 		busy = true
+		error = null
 		try
 			created = await store.api('POST', '/api/v1/tokens', {
 				name: name
@@ -294,13 +331,19 @@ tag outpost-token-modal
 			})
 			await store.load!
 			await store.secure!
+		catch issue
+			error = issue.message
 		finally
 			busy = false
 			imba.commit!
 
 	def copy
-		await window.navigator.clipboard.writeText(created.token)
-		copied = true
+		try
+			await window.navigator.clipboard.writeText(created.token)
+			copied = true
+		catch issue
+			error = issue.message
+		imba.commit!
 
 	<self.outpost-modal-backdrop role="dialog" aria-modal="true" aria-label=t('API-токен') tabindex="-1" @click.self=store.close>
 		<div.outpost-modal.token-modal>
@@ -348,6 +391,8 @@ tag outpost-token-modal
 										<strong> t('Управление')
 										<small> t('Подключения и секретные ссылки, маршруты и подтверждаемые операции')
 									<input type="radio" bind=access value="manage">
+					if error
+						<div.outpost-error role="alert" [mt:14px]> error
 				<footer.outpost-modal-footer>
 					<div.modal-actions>
 						<button.outpost-button.quiet type="button" @click=store.close> t('action.cancel')
@@ -371,7 +416,7 @@ tag outpost-token-modal
 		.token-label d:flex ai:baseline jc:space-between g:12px mb:8px
 		.token-label span c:var(--outpost-text) fs:13px fw:700
 		.token-label small c:var(--outpost-muted) fs:11px
-		.token-secret d:grid gtc:minmax(0,1fr) 34px ai:center g:8px p:8px 8px 8px 14px bd:1px solid var(--outpost-line) rd:11px bgc:var(--outpost-soft)
+		.token-secret d:grid gtc:minmax(0,1fr) 34px ai:center g:8px padding-block:8px padding-inline:14px 8px bd:1px solid var(--outpost-line) rd:11px bgc:var(--outpost-soft)
 		.token-secret code min-width:0 c:var(--outpost-navy) font-family:"SFMono-Regular", "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace; font-variant-ligatures:none fs:13px lh:1.45 white-space:nowrap ofx:auto
 		.token-copy s:34px d:grid ja:center p:0 bd:1px solid blue2 rd:9px bgc:var(--outpost-white) c:var(--outpost-brand) cursor:pointer tween:background-color 160ms ease, border-color 160ms ease
 		.token-copy@hover bgc:var(--outpost-auth-start) bc:var(--outpost-brand)

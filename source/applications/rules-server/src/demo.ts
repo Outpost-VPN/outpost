@@ -72,9 +72,9 @@ export function seedRulesDemo(db: RulesDatabase, auth: RulesAuth, rules: RulesSt
 
   const now = nowIso();
   const servers = [
-    { name: "outpost.semenova.icu", ip: "89.187.25.42", version: 2, minsAgo: 4 },
-    { name: "outpost2.leaderbo.com", ip: "82.38.15.188", version: 2, minsAgo: 6 },
-    { name: "outpost3.leaderbo.com", ip: "194.187.165.80", version: 2, minsAgo: 2 },
+    { name: "edge-eu.example", ip: "192.0.2.42", version: 2, minsAgo: 4 },
+    { name: "edge-us.example", ip: "198.51.100.88", version: 2, minsAgo: 6 },
+    { name: "edge-sg.example", ip: "203.0.113.80", version: 2, minsAgo: 2 },
   ];
   for (const s of servers) {
     const fetched = new Date(Date.now() - s.minsAgo * 60_000).toISOString();

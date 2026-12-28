@@ -6,6 +6,7 @@ import {ConnectionService} from "../connections/connections";
 import { ServiceError } from "../errors";
 import {ResourceService, summarizeResources, type ResourceSample} from "./resources";
 import {config} from "../config";
+import {hy2ObfsPassword} from "../connections/protocol-credentials";
 import {clientEndpoint, mihomoOutbound, singBoxOutbound} from "../subscriptions/method-outbounds";
 import {createToken, hashToken, tokensEqual} from "../security";
 
@@ -103,7 +104,9 @@ export class DiagnosticService {
         },
       });
       else {
-        const job = this.clients.get(id)!;
+        signal.throwIfAborted();
+        const job = this.clients.get(id);
+        if (!job) throw new Error("Diagnostic cancelled or expired");
         job.progress = () => report(state());
         const result = await new Promise<DiagnosticReport>((resolve, reject) => {
           const aborted = () => {job.resolve = undefined; reject(new Error("Diagnostic cancelled or expired"));};
@@ -129,9 +132,15 @@ export class DiagnosticService {
     return request.methodIds.map(id => {
       const method = this.db.methods.list().find(method => method.id === id && method.enabled && this.db.engines.has(method.engine));
       if (!method) throw new ServiceError(409, "Diagnostic method changed; start a new test", undefined, "diagnostic.method_changed");
-      if (request.kind === "transport-speed") return {methodId: id, protocol: method.protocol, family: "hysteria", config: {
-        server: `${host.includes(":") ? `[${host}]` : host}:${method.settings.port}`, auth: context.credentials.hysteria.password,
-        tls: {sni: config.domain, insecure: false}}};
+      if (request.kind === "transport-speed") {
+        const obfs = method.settings.obfs;
+        return {methodId: id, protocol: method.protocol, family: "hysteria", config: {
+          server: `${host.includes(":") ? `[${host}]` : host}:${method.settings.port}`, auth: context.credentials.hysteria.password,
+          ...(obfs === "salamander" || obfs === "gecko"
+            ? {obfs: {type: obfs, [obfs]: {password: hy2ObfsPassword(method.id), ...(obfs === "gecko" ? {minPacketSize: 512, maxPacketSize: 1200} : {})}}}
+            : {}),
+          tls: {sni: config.domain, insecure: false}}};
+      }
       const family = method.protocol === "naive" ? "sing-box" : "mihomo";
       const outbound = family === "sing-box" ? singBoxOutbound(method, context) : mihomoOutbound(method, context);
       return {methodId: id, protocol: method.protocol, family, config: outbound};

@@ -12,6 +12,8 @@ tag outpost-mcp-connection
 			copied = true
 		catch issue
 			error = issue.message
+		finally
+			imba.commit!
 
 	<self>
 		<strong> t('mcp.title')

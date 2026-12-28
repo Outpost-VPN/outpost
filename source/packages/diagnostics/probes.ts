@@ -31,7 +31,9 @@ export async function resolveTarget(value: string, family: DiagnosticRequest["fa
   if (options.dnsServer) resolver.setServers([options.dnsServer]);
   if (options.interface) {
     const local = networkInterfaces()[options.interface] ?? [];
-    resolver.setLocalAddress(local.find(row => row.family === "IPv4")?.address ?? "0.0.0.0", local.find(row => row.family === "IPv6")?.address ?? "::");
+    const localV4 = local.find(row => row.family === "IPv4" && !row.internal)?.address ?? local.find(row => row.family === "IPv4")?.address ?? "0.0.0.0";
+    const localV6 = local.find(row => row.family === "IPv6" && !row.internal && !row.address.toLowerCase().startsWith("fe80:"))?.address ?? "::";
+    resolver.setLocalAddress(localV4, localV6);
   }
   const cancel = () => resolver.cancel();
   options.signal?.addEventListener("abort", cancel, {once: true});
@@ -162,7 +164,14 @@ export async function runProbes(request: DiagnosticRequest, signal: AbortSignal,
   }
   if (request.kind === "reachability") {
     if (options.interface) {
-      const sampledAt = Date.now(), result = await transfer(target, request, "http", signal, options);
+      const sampledAt = Date.now();
+      let result: Pick<DiagnosticStage, "ok" | "code" | "metrics">;
+      try {
+        result = await transfer(target, request, "http", signal, options);
+      } catch (error) {
+        signal.throwIfAborted();
+        result = {ok: false, code: failureCode(error), metrics: {}};
+      }
       const tcp = Number(result.metrics.tcpMs ?? 0) > 0, tls = Number(result.metrics.tlsMs ?? 0) > 0;
       await publish({type: "tcp", sampledAt, elapsedMs: Number(result.metrics.tcpMs ?? 0), ok: tcp, code: tcp ? "connected" : result.code, metrics: {}});
       if (!tcp) return;
