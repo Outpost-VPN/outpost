@@ -43,7 +43,7 @@ tag App
 			<outpost-login store=store>
 		elif store.path.startsWith('/invite')
 			<outpost-invite store=store>
-		elif store.loading
+		elif store.loading or (!store.data and !store.error)
 			<div.loading>
 				<outpost-icon name="spinner-gap">
 				<span> t('loading')

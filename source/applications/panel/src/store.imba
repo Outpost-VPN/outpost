@@ -374,6 +374,11 @@ export class Store
 			event.preventDefault!
 			first.focus!
 
+	def enterDashboard
+		# Navigation renders synchronously. Start one load and wait for its result.
+		self.goto('/', false)
+		await self.load!
+
 	def goto next, refresh = true
 		const base = adminBase!
 		const target = next.startsWith('/') ? next : "/{next}"

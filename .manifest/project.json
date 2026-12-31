@@ -1,10 +1,10 @@
 {
   "version": {
-    "value": "2.1.4",
+    "value": "2.1.5",
     "releasePolicy": "explicit",
-    "fingerprint": "7f85f839af21aed13d05ada651a925f4acae038b0c7efe030e7b5794207ba732",
-    "requestFingerprint": "2f19cf7ea4b2dd1b84fe33f888ff72e4c7b1972d9f8d8934dc15b2a6d75a2d71",
-    "at": 1798676816457
+    "fingerprint": "5fc93929310377aa4831a7ed224cfd25ee2e5ae66abd40c8e71d8f7ba1ef2cb4",
+    "requestFingerprint": "65a69c947646451b98154a1c5e96e73bdf702b33ce4a20aa022f845960a18547",
+    "at": 1798677881100
   },
   "toolBindings": {
     "infrastructure": "@znz254y8j",

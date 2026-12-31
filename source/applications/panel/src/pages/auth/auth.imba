@@ -146,9 +146,8 @@ tag outpost-login
 			throw new Error(t('Вход отменён')) unless credential
 			const remote = credential.authenticatorAttachment == 'cross-platform'
 			await store.api('POST', '/api/v1/auth/login/verify', {challengeId: start.challengeId, response: webauthn.json(credential)}, {redirectOn401: false})
-			store.goto('/')
-			await store.load!
-			if remote
+			await store.enterDashboard!
+			if remote and store.data
 				store.selected = {mode: 'device'}
 				store.open('passkey')
 		catch issue
@@ -215,8 +214,7 @@ tag outpost-invite
 			throw new Error(t('invite.cancelled')) unless credential
 			await store.api('POST', '/api/v1/auth/register/verify', {challengeId: start.challengeId, response: webauthn.json(credential)}, {redirectOn401: false})
 			window.history.replaceState({}, '', "{adminBase!}/invite")
-			store.goto('/')
-			await store.load!
+			await store.enterDashboard!
 		catch issue
 			message = issue.message
 		finally
