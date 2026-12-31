@@ -109,8 +109,7 @@ tag outpost-onboarding
 			const credential = await window.navigator.credentials.create({publicKey: webauthn.decode(start.options)})
 			throw new Error(t('Создание passkey отменено')) unless credential
 			await store.api('POST', '/api/v1/auth/register/verify', {challengeId: start.challengeId, response: webauthn.json(credential)}, {redirectOn401: false})
-			store.goto('/')
-			await store.load!
+			await store.enterDashboard!
 		catch issue
 			message = issue.message
 		finally
