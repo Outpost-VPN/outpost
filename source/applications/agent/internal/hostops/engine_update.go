@@ -493,7 +493,7 @@ func repairEngineAccess(root string) error {
 	if err := EnsureDir(root, 0755, "", ""); err != nil {
 		return err
 	}
-	for _, engine := range []string{"hysteria", "xray"} {
+	for _, engine := range []string{"hysteria", "xray", "mihomo", "sing-box"} {
 		base := filepath.Join(root, engine)
 		if _, err := os.Lstat(base); os.IsNotExist(err) {
 			continue

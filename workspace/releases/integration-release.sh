@@ -187,6 +187,19 @@ while IFS= read -r engine; do
   /opt/outpost/current/bin/outpost-agent update-engine "$engine" "${info[4]}" "${info[5]}" install-only
 done < <(/opt/outpost/current/bin/outpost engine-list --optional)
 fixture expanded
+# Existing installations can have private version directories for any engine.
+for engine in xray mihomo sing-box amneziawg; do
+  dir=$(realpath "/opt/outpost/engines/$engine/current")
+  [[ "$dir" == "/opt/outpost/engines/$engine/"* ]]
+  chmod 0700 "$dir"
+done
+systemctl restart outpost-agent
+for unit in xray outpost-mihomo outpost-sing-box; do
+  test "$(systemctl show -p DynamicUser --value "$unit")" = yes
+done
+test "$(stat -Lc %a /opt/outpost/engines/amneziawg/current)" = 700
+systemctl restart xray
+/opt/outpost/current/bin/outpost-agent engine-health xray
 systemctl start "${optional_services[@]}"
 for engine in "${optional_ids[@]}"; do /opt/outpost/current/bin/outpost-agent engine-health "$engine"; done
 /opt/outpost/current/bin/outpost-agent export-backup /var/lib/outpost/backups/release-smoke.tar --plain

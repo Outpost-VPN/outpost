@@ -76,26 +76,35 @@ func TestReleaseRetryAfterRollback(t *testing.T) {
 
 func TestRepairEngineAccess(t *testing.T) {
 	root := t.TempDir()
-	for _, name := range []string{"hysteria", "xray"} {
+	for _, name := range []string{"hysteria", "xray", "mihomo", "sing-box"} {
 		base := filepath.Join(root, name)
 		target := filepath.Join(base, "1.2.3")
 		if err := os.MkdirAll(target, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if name == "xray" {
+		if name != "hysteria" {
 			target = "1.2.3"
 		}
 		if err := os.Symlink(target, filepath.Join(base, "current")); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// The capability-limited root service does not require public traversal.
+	private := filepath.Join(root, "amneziawg", "1.2.3")
+	if err := os.MkdirAll(private, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("1.2.3", filepath.Join(root, "amneziawg", "current")); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 2; i++ {
 		if err := repairEngineAccess(root); err != nil {
 			t.Fatal(err)
 		}
 	}
+	checkUpdateMode(t, private, 0700)
 	checkUpdateMode(t, root, 0755)
-	for _, name := range []string{"hysteria", "xray"} {
+	for _, name := range []string{"hysteria", "xray", "mihomo", "sing-box"} {
 		checkUpdateMode(t, filepath.Join(root, name), 0755)
 		checkUpdateMode(t, filepath.Join(root, name, "current"), 0755)
 	}
