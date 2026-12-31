@@ -97,6 +97,8 @@ export class ApplicationUpdateService {
   async check(actor = "owner") {
     if (this.demo) return demoState(this.current, this.channel());
     if (this.checking) return this.checking;
+    // A concurrent check must not replace the release being verified.
+    if (this.preparing) return this.state();
     this.checking = this.discover(actor).finally(() => { this.checking = null; });
     return this.checking;
   }

@@ -3,7 +3,8 @@ import type { Locale } from "@outpost/shared/i18n";
 import { config } from "@outpost/core/config";
 import type { OutpostDatabase } from "@outpost/core/db/database";
 import { ServiceError } from "@outpost/core/errors";
-import { actor, json, requireApiScope, type HttpRouter } from "../http-router";
+import { actor, json, requireApiScope, type HttpRouter, type RequestContext } from "../http-router";
+import type { ApplicationUpdateState } from "@outpost/core/maintenance/application-updates";
 import { localizePresentation } from "@outpost/core/i18n";
 import type { MonitoringService } from "@outpost/core/observability/monitoring";
 import type { OperationAction, OperationService } from "@outpost/core/maintenance/operations";
@@ -58,8 +59,28 @@ export function registerMaintenanceRoutes(
     json(system.updateSettings(await ctx.json(), actor(ctx))),
   );
 
-  router.post("/api/v1/updates/check", "owner", async (ctx) => json(await system.updates.check(actor(ctx))));
-  router.post("/api/v1/updates/prepare", "owner", async (ctx) => json(await system.updates.prepare(actor(ctx))));
+  router.get("/api/v1/updates", { scope: "operations:read" }, () =>
+    json(updateResponse(system.updates.state()), 200, { "cache-control": "no-store" }),
+  );
+  const updateAccess = { scope: "operations:write", strict: true };
+  router.post("/api/v1/updates/check", updateAccess, async (ctx) => {
+    if (!ctx.owner?.scopes) return json(await system.updates.check(actor(ctx)));
+    await validateUpdateRequest(ctx);
+    const state = await system.updates.check(actor(ctx));
+    if (state.status === "failed") throw new ServiceError(502, "Не удалось проверить обновления", undefined, "update.check_failed");
+    return json(updateResponse(state));
+  });
+  router.post("/api/v1/updates/prepare", updateAccess, async (ctx) => {
+    if (!ctx.owner?.scopes) return json(await system.updates.prepare(actor(ctx)));
+    await validateUpdateRequest(ctx);
+    try {
+      const prepared = await system.updates.prepare(actor(ctx));
+      return json({ ...updateResponse(prepared), payload: prepared.payload });
+    } catch (error) {
+      if (error instanceof ServiceError && error.status === 409) throw error;
+      throw new ServiceError(502, "Не удалось подготовить обновление", undefined, "update.prepare_failed", { reason: "update.failed" });
+    }
+  });
 
   router.get("/api/v1/operations", { scope: "operations:read" }, (ctx) =>
     json({ operations: localizePresentation(operations.list(), ctx.language) }),
@@ -83,6 +104,20 @@ export function registerMaintenanceRoutes(
   });
 
   router.get("/api/v1/backups/:name", { scope: "backups:read", strict: true }, (ctx) => backupDownload(ctx.params.name!));
+}
+
+async function validateUpdateRequest(ctx: RequestContext) {
+  const body = ctx.request.body ? await ctx.json() : {};
+  if ([...ctx.url.searchParams.keys()].some((key) => key !== "lang") || !z.object({}).strict().safeParse(body).success) {
+    throw new ServiceError(400, "Проверка и подготовка обновления не принимают параметры", undefined, "validation.invalid");
+  }
+}
+
+// Never forward raw download or verifier diagnostics (e.g. signed redirect URLs).
+function updateResponse(state: ApplicationUpdateState) {
+  const { status, channel, current, latest, available, ready, checkedAt, publishedAt, size, notes } = state;
+  return { status, channel, current, latest, available, ready, checkedAt, publishedAt, size, notes,
+    error: status === "failed" ? "update.failed" : null };
 }
 
 function operationEvents(operations: OperationService, language: Locale) {
