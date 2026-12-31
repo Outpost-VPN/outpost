@@ -75,6 +75,7 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 			progress, SQLiteQuote(message), SQLiteQuote(operationID),
 		))
 	}
+	rollbackReason := "Update failed and was rolled back"
 	markOperation := func(status, resolvedVersion string) {
 		if operationID == "" {
 			return
@@ -87,8 +88,8 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 			))
 		} else {
 			_, _ = SQLiteExec(ctx, DatabasePath, fmt.Sprintf(
-				"UPDATE operations SET status='failed', error='Update failed and was rolled back', updated_at=strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') WHERE id=%s AND kind='update.apply';",
-				SQLiteQuote(operationID),
+				"UPDATE operations SET status='failed', error=%s, updated_at=strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') WHERE id=%s AND kind='update.apply';",
+				SQLiteQuote(rollbackReason), SQLiteQuote(operationID),
 			))
 		}
 	}
@@ -103,7 +104,12 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 		return "", err
 	}
 
-	previous, err := filepath.EvalSymlinks(CurrentLink)
+	unlock, err := AcquireFlock(filepath.Join(ReleasesDir, ".update.lock"))
+	if err != nil {
+		return "", fmt.Errorf("cannot lock application update: %w", err)
+	}
+	defer unlock()
+	previous, err := currentVersionDir(ReleasesDir, CurrentLink)
 	if err != nil {
 		return "", err
 	}
@@ -238,27 +244,24 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 	}
 
 	next := filepath.Join(ReleasesDir, version)
-	if _, err := os.Lstat(next); err == nil {
-		return "", fmt.Errorf("Release %s is already installed", version)
-	}
-	if err := os.MkdirAll(ReleasesDir, 0755); err != nil {
+	if err := EnsureDir(ReleasesDir, 0755, "root", "root"); err != nil {
 		return "", err
 	}
-	if err := CopyDir(sourceDir, next); err != nil {
-		_ = os.RemoveAll(next)
+	if err := repairEngineAccess(EnginesRoot); err != nil {
+		return "", err
+	}
+	if err := installRelease(sourceDir, next, CurrentLink, 0, 0); err != nil {
 		return "", err
 	}
 	nextInstalled := true
 	defer func() {
 		if nextInstalled {
-			if currentResolved, err := filepath.EvalSymlinks(CurrentLink); err != nil || currentResolved != next {
+			// A failed rollback or unreadable link must never cost us the active release.
+			if active, err := currentVersionDir(ReleasesDir, CurrentLink); err == nil && active == previous {
 				_ = os.RemoveAll(next)
 			}
 		}
 	}()
-	if err := chownRootRecursive(ReleasesDir); err != nil {
-		return "", err
-	}
 	if err := EnsureDir(SnapshotsDir, 0700, "outpost", "outpost"); err != nil {
 		return "", err
 	}
@@ -370,6 +373,7 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 	if !IsServiceActive(ctx, "outpost-agent") {
 		return "", fmt.Errorf("Update failed and was rolled back to %s: outpost-agent inactive", previous)
 	}
+	rollbackReason = "Engine restart failed; update rolled back"
 	restartEnv := []string{
 		"OUTPOST_RESTART_HYSTERIA=" + boolDigit(hysteriaWasActive),
 		"OUTPOST_RESTART_XRAY=" + boolDigit(xrayWasActive),
@@ -384,6 +388,7 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 			}
 		}
 	}
+	rollbackReason = "Application failed to start; update rolled back"
 	if _, err := Systemctl(ctx, "start", "outpost"); err != nil {
 		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
 	}
@@ -397,7 +402,7 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 	nextInstalled = false
 
 	// Keep current plus two previous immutable releases and five latest DB snapshots.
-	pruneOldestDirs(ReleasesDir, 3)
+	pruneOldestDirs(ReleasesDir, 2, next)
 	pruneOldestFiles(SnapshotsDir, ".sqlite", 5)
 	_ = os.Remove(archive)
 	_ = os.Remove(signature)
@@ -513,16 +518,87 @@ func findSingleSubdir(root string) (string, error) {
 	return "", errors.New("release archive contains no directory")
 }
 
-func chownRootRecursive(root string) error {
-	return filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
+// Managed current links point directly to a version, never through another
+// release. Reject aliases before removing or changing any version directory.
+func currentVersionDir(root, link string) (string, error) {
+	target, err := os.Readlink(link)
+	if err != nil {
+		return "", fmt.Errorf("unexpected current link: %w", err)
+	}
+	version := filepath.Base(target)
+	dir := filepath.Join(root, version)
+	relative, err := filepath.Rel(filepath.Dir(link), dir)
+	if err != nil || !ValidVersion(version) || (target != dir && target != relative) {
+		return "", fmt.Errorf("unexpected current link: %s", link)
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return "", fmt.Errorf("invalid current directory: %w", err)
+	}
+	active, err := os.Stat(link)
+	if err != nil || !info.IsDir() || !os.SameFile(info, active) {
+		return "", fmt.Errorf("invalid current directory: %s", dir)
+	}
+	return dir, nil
+}
+
+func installRelease(src, next, link string, uid, gid int) error {
+	root := filepath.Dir(next)
+	stage, err := os.MkdirTemp(root, ".install-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	if err := CopyDir(src, stage); err != nil {
+		return err
+	}
+	if err := normalizeRelease(stage, uid, gid); err != nil {
+		return err
+	}
+	active, err := currentVersionDir(root, link)
+	if err != nil {
+		return err
+	}
+	if info, err := os.Lstat(next); err == nil {
+		current, err := os.Stat(active)
+		if err != nil || !info.IsDir() || os.SameFile(info, current) {
+			return fmt.Errorf("cannot replace active or invalid release: %s", next)
+		}
+		// Rollback can leave a complete or partial inactive copy behind.
+		if err := os.RemoveAll(next); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return os.Rename(stage, next)
+}
+
+// Only for verified distribution trees, never configuration or backups.
+func normalizeRelease(root string, uid, gid int) error {
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		return os.Lchown(path, 0, 0)
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			return fmt.Errorf("unexpected release entry: %s", path)
+		}
+		mode := fs.FileMode(0644)
+		if info.IsDir() || info.Mode()&0111 != 0 {
+			mode = 0755
+		}
+		if err := os.Lchown(path, uid, gid); err != nil {
+			return err
+		}
+		return os.Chmod(path, mode)
 	})
 }
 
-func pruneOldestDirs(root string, keep int) {
+func pruneOldestDirs(root string, keep int, active string) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return
@@ -533,7 +609,7 @@ func pruneOldestDirs(root string, keep int) {
 	}
 	var dirs []item
 	for _, e := range entries {
-		if !e.IsDir() {
+		if !e.IsDir() || filepath.Join(root, e.Name()) == active || !ValidVersion(e.Name()) {
 			continue
 		}
 		info, err := e.Info()

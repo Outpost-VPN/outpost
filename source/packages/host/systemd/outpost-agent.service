@@ -6,6 +6,8 @@ After=network.target
 Type=simple
 User=root
 Group=outpost
+# Legacy updaters restart the new agent before reconciling DynamicUser engines.
+ExecStartPre=/opt/outpost/current/bin/outpost-agent prepare-engine-access
 ExecStart=/opt/outpost/current/bin/outpost-agent
 Restart=on-failure
 RestartSec=3

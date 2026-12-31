@@ -15,6 +15,11 @@ func runSubcommand(ctx context.Context, args []string) (string, error) {
 	cmd := args[0]
 	rest := args[1:]
 	switch cmd {
+	case "prepare-engine-access":
+		if len(rest) != 0 {
+			return "", errors.New("usage: outpost-agent prepare-engine-access")
+		}
+		return "", hostops.PrepareEngineAccess()
 	case "firewall":
 		if len(rest) < 1 {
 			return "", errors.New("usage: outpost-agent firewall --all|--clear|<engine> [--clear]")

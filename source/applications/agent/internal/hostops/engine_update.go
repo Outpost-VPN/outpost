@@ -60,6 +60,9 @@ func UpdateEngine(ctx context.Context, engine, version, checksum, mode string) (
 	if _, err := os.Lstat(target); err == nil {
 		return "", fmt.Errorf("%s %s is already installed", engine, version)
 	}
+	if err := EnsureDir(EnginesRoot, 0755, "root", "root"); err != nil {
+		return "", err
+	}
 	if err := EnsureDir(root, 0755, "root", "root"); err != nil {
 		return "", err
 	}
@@ -111,11 +114,10 @@ func UpdateEngine(ctx context.Context, engine, version, checksum, mode string) (
 		}
 	}
 
-	if err := os.Rename(stage, target); err != nil {
+	if err := normalizeRelease(stage, 0, 0); err != nil {
 		return "", err
 	}
-	if err := os.Chmod(target, 0755); err != nil {
-		_ = os.RemoveAll(target)
+	if err := os.Rename(stage, target); err != nil {
 		return "", err
 	}
 
@@ -478,4 +480,47 @@ func FileSHA256(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// Older installers inherited the agent's restrictive umask. Repair only
+// published engine paths, not temporary downloads or credentials.
+func repairEngineAccess(root string) error {
+	if _, err := os.Lstat(root); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := EnsureDir(root, 0755, "", ""); err != nil {
+		return err
+	}
+	for _, engine := range []string{"hysteria", "xray"} {
+		base := filepath.Join(root, engine)
+		if _, err := os.Lstat(base); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if err := EnsureDir(base, 0755, "", ""); err != nil {
+			return err
+		}
+		link := filepath.Join(base, "current")
+		if _, err := os.Lstat(link); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		dir, err := currentVersionDir(base, link)
+		if err != nil {
+			return err
+		}
+		if err := EnsureDir(dir, 0755, "", ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// PrepareEngineAccess also runs before the first start under a legacy updater.
+func PrepareEngineAccess() error {
+	return repairEngineAccess(EnginesRoot)
 }

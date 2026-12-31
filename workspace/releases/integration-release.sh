@@ -130,6 +130,11 @@ before_xray=$(systemctl show -p MainPID --value xray)
 test "$before_hysteria" -gt 0
 test "$before_xray" -gt 0
 
+# Reproduce an engine installed by an older root agent with a private staging directory.
+hysteria_dir=$(realpath /opt/outpost/engines/hysteria/current)
+[[ "$hysteria_dir" == /opt/outpost/engines/hysteria/* ]]
+chmod 0700 "$hysteria_dir"
+
 # The exact release bytes use a disposable signing key for this isolated test.
 # The publish job signs and verifies the same bytes with the production key.
 minisign -G -W -p "$lab/test.pub" -s "$lab/test.key" >/dev/null
@@ -140,6 +145,9 @@ minisign -S -W -s "$lab/test.key" -m /var/lib/outpost/incoming/update.tar.gz
   /var/lib/outpost/incoming/update.tar.gz.minisig "$version"
 ready
 test "$(basename "$(readlink -f /opt/outpost/current)")" = "$version"
+test "$(systemctl show -p DynamicUser --value hysteria-server)" = yes
+test "$(stat -c %u "$hysteria_dir")" = 0
+test -z "$(find "$hysteria_dir" -maxdepth 0 -perm /022 -print)"
 after_hysteria=$(systemctl show -p MainPID --value hysteria-server)
 test "$after_hysteria" -gt 0
 # Preset v3 deliberately enables authenticated speedtest on this default fixture.

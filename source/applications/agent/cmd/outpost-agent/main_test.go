@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -229,5 +232,56 @@ func TestVerifyUnixPeerOnTempSocket(t *testing.T) {
 	}
 	if err := verifyUnixPeer(serverConn, []int{euid + 1000}); err == nil {
 		t.Fatalf("verifyUnixPeer() unexpectedly allowed euid %d", euid)
+	}
+}
+
+func TestUpdateFailureBoundary(t *testing.T) {
+	const secret = "private-token"
+	if code := os.Getenv("OUTPOST_TEST_UPDATE_EXIT"); code != "" {
+		n, err := strconv.Atoi(code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintln(os.Stderr, secret)
+		os.Exit(n)
+	}
+	for _, tc := range []struct {
+		cause error
+		want  int
+	}{
+		{errors.New("release archive signature verification failed"), updateVerification},
+		{errors.New("checksum mismatch for " + secret), updateChecksums},
+		{errors.New("Release 2.0.0 is already installed"), updateInstalled},
+		{errors.New("cannot replace active or invalid release: " + secret), updateCurrent},
+		{errors.New("outpostctl engine-list --optional failed: exit status 1: " + secret), updateEngines},
+		{&os.PathError{Op: "open", Path: secret, Err: os.ErrPermission}, updatePermission},
+		{errors.New("Update failed and was rolled back to " + secret), updateRollback},
+		{errors.New(secret), updateUnknown},
+	} {
+		if got := updateExitCode(tc.cause); got != tc.want {
+			t.Errorf("code %d, want %d", got, tc.want)
+		}
+	}
+	for _, code := range []int{updateVerification, updateChecksums, updatePermission, 1, 200} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestUpdateFailureBoundary$")
+		cmd.Env = append(os.Environ(), "OUTPOST_TEST_UPDATE_EXIT="+strconv.Itoa(code))
+		raw, err := cmd.CombinedOutput()
+		if !bytes.Contains(raw, []byte(secret)) {
+			t.Fatal("missing test output")
+		}
+		out, failure := updateResult(string(raw), fmt.Errorf("operation failed: %w", err))
+		want := updateReasons[code]
+		if want == "" {
+			want = updateReasons[updateUnknown]
+		}
+		if out != "" || failure == nil || failure.Error() != want || strings.Contains(failure.Error(), secret) {
+			t.Fatalf("unsafe or incorrect response for code %d", code)
+		}
+	}
+	if out, err := updateResult(secret, errors.New(secret)); out != "" || err.Error() != updateReasons[updateLaunch] {
+		t.Fatal("unsafe start error")
+	}
+	if out, err := updateResult("ok", nil); out != "ok" || err != nil {
+		t.Fatal("success changed")
 	}
 }

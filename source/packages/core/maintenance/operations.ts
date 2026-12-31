@@ -267,9 +267,10 @@ export class OperationService {
         });
       }
     } catch (error) {
+      const reason = action === "update.apply" ? safeError(error) : String(error);
       this.db.raw.query("UPDATE operations SET status = 'failed', error = ?, updated_at = ? WHERE id = ?")
-        .run(String(error), now(), id);
-      this.emit({ id, status: "failed", error: String(error) });
+        .run(reason, now(), id);
+      this.emit({ id, status: "failed", error: reason });
       const failedType = operationEvent(action, "failed");
       if (failedType) {
         this.journal.record(failedType, {
