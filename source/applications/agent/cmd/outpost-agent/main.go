@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Outpost-VPN/outpost-vpn-server/agent/internal/hostops"
@@ -35,6 +36,11 @@ type response struct {
 func main() {
 	if len(os.Args) > 1 && os.Args[1] != "serve" {
 		output, err := runSubcommand(context.Background(), os.Args[1:])
+		if err != nil && os.Args[1] == "apply-update" && len(os.Args) == 6 {
+			code := updateExitCode(err)
+			fmt.Fprintln(os.Stderr, updateReasons[code])
+			os.Exit(code)
+		}
 		if output != "" {
 			if strings.HasSuffix(output, "\n") {
 				fmt.Print(output)
@@ -235,7 +241,7 @@ func execute(ctx context.Context, request policy.Request) (string, error) {
 		)
 	case "update.apply":
 		command := applicationUpdateCommand(request.Payload)
-		return run(command[0], command[1:]...)
+		return updateResult(run(command[0], command[1:]...))
 	case "backup.export":
 		if passphrase, ok := request.Payload["passphrase"].(string); ok {
 			return hostops.ExportBackup(ctx, request.Payload["output"].(string), passphrase, 0640, "outpost")
@@ -321,6 +327,108 @@ func execute(ctx context.Context, request policy.Request) (string, error) {
 	default:
 		return "", errors.New("unsupported action")
 	}
+}
+
+// systemd-run --wait forwards the service exit code. Keep these values
+// stable across agent upgrades; never forward stderr, paths or unit output.
+const (
+	updateCurrent      = 36
+	updateLock         = 37
+	updateArchive      = 20
+	updateSignature    = 21
+	updateKey          = 22
+	updateVerification = 23
+	updateManifest     = 24
+	updateChecksums    = 25
+	updateInstalled    = 26
+	updateEnvironment  = 27
+	updateEngines      = 28
+	updateFormat       = 29
+	updateSpace        = 30
+	updatePermission   = 31
+	updateRollback     = 32
+	updateMissing      = 33
+	updateUnknown      = 34
+	updateLaunch       = 35
+)
+
+var updateReasons = map[int]string{
+	updateCurrent:      "Invalid or active installation directory",
+	updateLock:         "Cannot acquire update lock",
+	updateArchive:      "Update archive missing or unreadable",
+	updateSignature:    "Update signature file missing or unreadable",
+	updateKey:          "Trusted release key not found",
+	updateVerification: "Update signature verification failed",
+	updateManifest:     "Invalid release manifest or version mismatch",
+	updateChecksums:    "Update checksum verification failed",
+	updateInstalled:    "This release is already installed",
+	updateEnvironment:  "Outpost environment missing or incomplete",
+	updateEngines:      "Cannot read engine list from new release",
+	updateFormat:       "Invalid or unsupported update archive",
+	updateSpace:        "Not enough disk space for update",
+	updatePermission:   "Permission denied while installing update",
+	updateRollback:     "Update failed and was rolled back",
+	updateMissing:      "Update file or directory not found",
+	updateUnknown:      "Update failed; check the outpost-update unit journal",
+	updateLaunch:       "Cannot start systemd-run for update",
+}
+
+func updateExitCode(err error) int {
+	message := err.Error()
+	switch message {
+	case "Release archive not found":
+		return updateArchive
+	case "Release signature not found":
+		return updateSignature
+	case "Trusted release public key not found":
+		return updateKey
+	case "release archive signature verification failed":
+		return updateVerification
+	case "Invalid release manifest", "Release manifest version does not match requested update":
+		return updateManifest
+	case "Outpost environment not found", "OUTPOST_VERSION is missing from environment":
+		return updateEnvironment
+	case "release archive contains no directory", "release archive exceeds size limit", "gzip: invalid header", "archive/tar: invalid tar header":
+		return updateFormat
+	}
+	switch {
+	case strings.HasPrefix(message, "Update failed and was rolled back to "):
+		return updateRollback
+	case strings.HasPrefix(message, "cannot replace active or invalid release:"), strings.HasPrefix(message, "unexpected current link:"), strings.HasPrefix(message, "invalid current directory:"):
+		return updateCurrent
+	case strings.HasPrefix(message, "cannot lock application update:"):
+		return updateLock
+	case strings.HasPrefix(message, "Release ") && strings.HasSuffix(message, " is already installed"):
+		return updateInstalled
+	case strings.HasPrefix(message, "checksum mismatch for "), strings.HasPrefix(message, "invalid SHA256SUMS "), message == "SHA256SUMS is empty":
+		return updateChecksums
+	case strings.HasPrefix(message, "outpostctl engine-list --optional failed:"), message == "Unknown engine":
+		return updateEngines
+	case strings.HasPrefix(message, "unexpected release entry:"), strings.HasPrefix(message, "unsafe release archive entry:"), strings.HasPrefix(message, "unsupported release archive entry type:"), errors.Is(err, io.ErrUnexpectedEOF):
+		return updateFormat
+	case errors.Is(err, syscall.ENOSPC):
+		return updateSpace
+	case errors.Is(err, os.ErrPermission):
+		return updatePermission
+	case errors.Is(err, os.ErrNotExist):
+		return updateMissing
+	}
+	return updateUnknown
+}
+
+func updateResult(output string, err error) (string, error) {
+	if err == nil {
+		return output, nil
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return "", errors.New(updateReasons[updateLaunch])
+	}
+	reason := updateReasons[exit.ExitCode()]
+	if reason == "" {
+		reason = updateReasons[updateUnknown]
+	}
+	return "", errors.New(reason)
 }
 
 func applicationUpdateCommand(payload map[string]any) []string {

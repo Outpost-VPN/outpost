@@ -45,7 +45,7 @@ tag outpost-confirm-modal
 							stage = t(current.message) if current.message
 							progress = current.progress if current.progress != undefined
 							imba.commit!
-						failure = current.error or t('Операция завершилась ошибкой') if current and current.status == 'failed'
+						failure = t(current.error or 'settings.update.failed') if current and current.status == 'failed'
 					catch issue
 						# The control plane is expected to disappear briefly during the switch.
 						failure = null

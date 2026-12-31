@@ -172,7 +172,7 @@ tag outpost-settings
 		return t('settings.update.installing', {version: update.latest}) if applying?
 		return t('settings.update.preparing') if preparing?
 		return update.error if update.status == 'failed' and update.error
-		return operation.error or t('settings.update.failed') if failed?
+		return t(operation.error or 'settings.update.failed') if failed?
 		return t('settings.update.completed') if completed?
 		return t('settings.update.available', {version: update.latest}) if update.available
 		return t('settings.update.current') if update.status == 'current'
