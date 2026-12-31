@@ -151,6 +151,31 @@ export function createMcpServer(api: OutpostApi) {
     return result(data, data.status === "error");
   });
 
+  const noUpdateArgs = z.object({}).strict();
+  server.registerTool("update_status", {
+    title: "Состояние обновления Outpost",
+    description: "Читает состояние проверки и подготовки релиза без обращения к GitHub. Требует operations:read.",
+    inputSchema: noUpdateArgs,
+    annotations: { readOnlyHint: true },
+  }, async () => {
+    const state = await api.get<{ status: string }>("/api/v1/updates");
+    return result(state, state.status === "failed");
+  });
+
+  server.registerTool("update_check", {
+    title: "Проверить обновления Outpost",
+    description: "Запрашивает свежий релиз в настроенном канале. Требует operations:write. При available=true вызовите update_prepare.",
+    inputSchema: noUpdateArgs,
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  }, async () => result(await api.post("/api/v1/updates/check")));
+
+  server.registerTool("update_prepare", {
+    title: "Подготовить обновление Outpost",
+    description: "Скачивает и проверяет подписанный релиз без установки и перезапуска. Требует operations:write. Для установки передайте возвращённый payload без изменений в operation_preview и затем operation_confirm с action=update.apply тем же ключом.",
+    inputSchema: noUpdateArgs,
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  }, async () => result(await api.post("/api/v1/updates/prepare")));
+
   server.registerTool("operation_preview", {
     title: "Предпросмотр опасной операции",
     description: "Возвращает immutable preview и confirmation ID, привязанный к текущему API-токену. Требует operations:write (и connections:rotate для connection.rotate). Ничего не применяет. Для connection.rotate передайте payload { connectionId: UUID }.",
