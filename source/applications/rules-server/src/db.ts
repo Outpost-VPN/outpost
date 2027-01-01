@@ -8,7 +8,7 @@ export class RulesDatabase {
   constructor(path: string) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.raw = new Database(path, { create: true, strict: false });
-    this.raw.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+    this.raw.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     this.migrate();
   }
 
@@ -36,6 +36,7 @@ export class RulesDatabase {
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY,
         owner_id TEXT NOT NULL REFERENCES owners(id) ON DELETE CASCADE,
+        passkey_id TEXT,
         token_hash TEXT NOT NULL UNIQUE,
         expires_at TEXT NOT NULL,
         created_at TEXT NOT NULL,
@@ -122,6 +123,11 @@ export class RulesDatabase {
     const cols = this.raw.query<{ name: string }, []>("PRAGMA table_info(draft_rules)").all();
     if (!cols.some((col) => col.name === "group_name")) {
       this.raw.exec("ALTER TABLE draft_rules ADD COLUMN group_name TEXT NOT NULL DEFAULT ''");
+    }
+
+    const sessionCols = this.raw.query<{ name: string }, []>("PRAGMA table_info(sessions)").all();
+    if (!sessionCols.some((col) => col.name === "passkey_id")) {
+      this.raw.exec("ALTER TABLE sessions ADD COLUMN passkey_id TEXT");
     }
   }
 

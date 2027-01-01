@@ -173,6 +173,7 @@ tag outpost-settings
 		return t('settings.update.preparing') if preparing?
 		return update.error if update.status == 'failed' and update.error
 		return t(operation.error or 'settings.update.failed') if failed?
+		return t('settings.update.failed') if update.status == 'failed'
 		return t('settings.update.completed') if completed?
 		return t('settings.update.available', {version: update.latest}) if update.available
 		return t('settings.update.current') if update.status == 'current'
@@ -215,12 +216,14 @@ tag outpost-settings
 		store.open('backup')
 
 	def period value
+		const previous = draft.period
 		draft.period = value
 		busy = 'period'
 		error = null
 		try
 			await store.period(value)
 		catch issue
+			draft.period = previous
 			error = issue.message
 		finally
 			busy = null
@@ -310,6 +313,8 @@ tag outpost-settings
 						if update.available and !working?
 							<button.system-action.install type="button" disabled=busy @click=upgrade aria-label=install title=install>
 								<span> install
+							if update.status == 'failed' or failed?
+								<span.update-error role="alert" title=summary> summary
 						else
 							<span> summary
 			<outpost-network-settings.outpost-card store=store>
@@ -410,6 +415,7 @@ tag outpost-settings
 		.system-action outpost-icon s:12px d:inline-grid ja:center fs:12px
 		.system-action outpost-icon.checking animation:spin 1s linear infinite
 		.system-copy > .install mt:3px
+		.system-copy > .update-error c:var(--outpost-danger) white-space:normal overflow-wrap:anywhere
 		.content-grid d:grid gtc:minmax(0,2.15fr) minmax(260px,.85fr) ai:stretch g:18px
 		.settings-card px:24px
 		.settings-card > h2 pt:22px pb:14px c:var(--outpost-navy) fs:17px fw:750

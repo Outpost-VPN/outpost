@@ -3,7 +3,9 @@
 
 import argparse
 import datetime
+import ipaddress
 import json
+import os
 import platform
 import socket
 import ssl
@@ -12,15 +14,42 @@ import time
 from pathlib import Path
 
 
-SERVER_IP = "82.26.151.201"
-SERVER_NAME = "outpost.semenova.icu"
+DEFAULT_SERVER_IP = "192.0.2.1"  # RFC 5737 TEST-NET-1 placeholder.
+DEFAULT_SERVER_NAME = "primary.example"  # RFC 2606 placeholder.
+SERVER_IP = os.environ.get("OUTPOST_PRIMARY_IP") or DEFAULT_SERVER_IP
+SERVER_NAME = os.environ.get("OUTPOST_PRIMARY_HOST") or DEFAULT_SERVER_NAME
 IP_BOUND_IF = 25  # macOS: bind both destination routing and source interface.
-TARGETS = (
-    ("outpost-https", SERVER_IP, 443, SERVER_NAME, "/readyz"),
-    ("outpost-alt-https", SERVER_IP, 8443, SERVER_NAME, "/msx/start.json"),
-    ("control-https", "1.1.1.1", 443, "one.one.one.one", "/cdn-cgi/trace"),
-    ("outpost-ssh", SERVER_IP, 22, None, None),
-)
+
+
+def build_targets(server_ip=SERVER_IP, server_name=SERVER_NAME):
+    return (
+        ("outpost-https", server_ip, 443, server_name, "/readyz"),
+        ("outpost-alt-https", server_ip, 8443, server_name, "/msx/start.json"),
+        ("control-https", "1.1.1.1", 443, "one.one.one.one", "/cdn-cgi/trace"),
+        ("outpost-ssh", server_ip, 22, None, None),
+    )
+
+
+def open_private(path, mode="x", encoding="utf-8"):
+    """Open a file with 0o600 permissions atomically to avoid chmod TOCTOU."""
+    flags = os.O_CREAT
+    if "b" in mode:
+        flags |= getattr(os, "O_BINARY", 0)
+    if "x" in mode:
+        flags |= os.O_EXCL | os.O_WRONLY
+    elif "w" in mode:
+        flags |= os.O_TRUNC | os.O_WRONLY
+    elif "a" in mode:
+        flags |= os.O_APPEND | os.O_WRONLY
+    else:
+        raise ValueError(f"Unsupported private file mode: {mode}")
+    descriptor = os.open(path, flags, 0o600)
+    if "b" in mode:
+        return os.fdopen(descriptor, mode)
+    return os.fdopen(descriptor, mode, encoding=encoding)
+
+
+TARGETS = build_targets()
 
 
 def connect_bound(interface_index, address, port, timeout):
@@ -94,12 +123,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--interface", required=True)
     parser.add_argument("--label", required=True)
+    parser.add_argument("--primary-ip", default=SERVER_IP,
+                        help="Primary server IPv4 (env: OUTPOST_PRIMARY_IP)")
+    parser.add_argument("--primary-host", default=SERVER_NAME,
+                        help="Primary server hostname (env: OUTPOST_PRIMARY_HOST)")
     parser.add_argument("--attempts", type=int, default=2, choices=range(1, 6))
     parser.add_argument("--timeout", type=float, default=6)
     parser.add_argument("--output", type=Path, required=True)
     arguments = parser.parse_args()
     if platform.system() != "Darwin":
         parser.error("IP_BOUND_IF probes require macOS")
+    try:
+        primary_ip = str(ipaddress.IPv4Address(arguments.primary_ip))
+    except ValueError as error:
+        parser.error(f"Invalid --primary-ip: {error}")
+    targets = build_targets(primary_ip, arguments.primary_host)
     interface_index = socket.if_nametoindex(arguments.interface)
     report = {
         "time": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -111,14 +149,14 @@ def main():
     }
     arguments.output.parent.mkdir(parents=True, exist_ok=True)
     for attempt in range(1, arguments.attempts + 1):
-        for target in TARGETS:
+        for target in targets:
             result = probe(interface_index, target, arguments.timeout)
             result["attempt"] = attempt
             report["results"].append(result)
             print(json.dumps(result), flush=True)
     report["network_after"] = inspect_network(arguments.interface)
-    arguments.output.write_text(json.dumps(report, indent=2) + "\n")
-    arguments.output.chmod(0o600)
+    with open_private(arguments.output, "w") as output:
+        output.write(json.dumps(report, indent=2) + "\n")
     print(f"Saved: {arguments.output}")
 
 

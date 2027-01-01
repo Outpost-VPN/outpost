@@ -14,7 +14,7 @@ revoke a passkey; revocation also ends sessions created with that passkey.
 Proxy users should receive individual connections and subscription links instead
 of panel access.
 
-> **Status:** `2.1.2` supports five proxy engines (Hysteria 2, Xray-core, Mihomo,
+> **Status:** `2.2.0` supports five proxy engines (Hysteria 2, Xray-core, Mihomo,
 > sing-box, and AmneziaWG), shared route subscriptions, built-in network diagnostics,
 > and a scoped MCP server.
 
@@ -25,7 +25,7 @@ Outpost currently supports:
 - **Hysteria 2** on `UDP/443` as the primary connection.
 - **VLESS over XHTTP and TLS**, powered by Xray-core, as the preferred TCP fallback.
 - **VLESS over gRPC and TLS** as the compatibility TCP fallback.
-- **AnyTLS** on `TCP/1443` and **TrustTunnel HTTP/2** on `TCP/2443`, through optional Mihomo.
+- **AnyTLS** on `TCP/1443`, **TrustTunnel HTTP/2** on `TCP/2443`, **Sudoku** on `TCP/4443`, and **Mieru** on `TCP/UDP 5443`, through optional Mihomo.
 - **Naive HTTP/2** on `TCP/3443`, through optional sing-box.
 - **AmneziaWG 3.1** on `UDP/51820`, through an optional userspace runtime.
 
@@ -97,7 +97,7 @@ beside existing services or selecting alternative public ports is not supported.
 To install a specific version instead of the latest stable release:
 
 ```bash
-curl -fsSLo /tmp/outpost-install https://raw.githubusercontent.com/Outpost-VPN/outpost/main/source/packages/host/scripts/bootstrap && sudo env OUTPOST_VERSION=2.1.2 bash /tmp/outpost-install
+curl -fsSLo /tmp/outpost-install https://raw.githubusercontent.com/Outpost-VPN/outpost/main/source/packages/host/scripts/bootstrap && sudo env OUTPOST_VERSION=2.2.0 bash /tmp/outpost-install
 ```
 
 ### Run locally
@@ -109,20 +109,24 @@ git clone https://github.com/Outpost-VPN/outpost.git
 cd outpost
 bun install --frozen-lockfile
 bun run check
-bun run dev
+bun workspace/preview/stand.ts
 ```
 
-The panel starts with demo data at <http://localhost:8181/admin/>. The interactive
-pre-launch preview is available at
-<http://localhost:8181/admin/?preview=setup>.
+The unified local preview stand serves the demo panel at
+<http://127.0.0.1:4329/admin/>, the demo Rules Server at
+<http://127.0.0.1:4329/rules/>, and the public website at
+<http://127.0.0.1:4329/ru/>. The interactive pre-launch preview is available at
+<http://127.0.0.1:4329/admin/?preview=setup>.
 
 ## Application layout
 
 - `src/` — Bun/TypeScript HTTP API, embedded `outpostctl` CLI commands (`cli.ts`), routing, and static panel serving.
 - `mcp/` — built-in Model Context Protocol server (`handleMcp`, `createMcpServer`).
 - Companion modules in the Outpost monorepo:
+  - `source/applications/rules-server/` — central Outpost Rules Server for shared routing subscriptions.
   - `source/applications/panel/` — Imba web panel, public catalog shell, and visual assets.
   - `source/applications/agent/` — minimal privileged Go agent (`outpost-agent`).
+  - `source/applications/website/` — multilingual public website and documentation.
   - `source/packages/{core,shared,diagnostics,host}/` — domain core, shared contracts, network probes, and Linux host templates/scripts.
   - `workspace/{actions,releases,preview}/` — verification checks, release packaging, and local Preview stand.
 
@@ -134,7 +138,7 @@ notices.
 
 ## Naming
 
-The public project name is always written as `Outpost`. The package and GitHub
-repository use `outpost-vpn-server`. Services, CLI tools, data directories, and
-environment variables use the `outpost*` and `OUTPOST_*` prefixes. There are
-no legacy aliases.
+The public project name is always written as `Outpost`. The server workspace package
+is `@outpost/server` and the GitHub repository is `Outpost-VPN/outpost`. Services,
+CLI tools, data directories, and environment variables use the `outpost*` and
+`OUTPOST_*` prefixes. There are no legacy aliases.

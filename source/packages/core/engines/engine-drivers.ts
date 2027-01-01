@@ -1,7 +1,9 @@
+import { isIP } from "node:net";
 import YAML from "yaml";
 import { config } from "../config";
 import type { ConnectionCredential } from "../models";
 import { defaultMethods, type ConnectionMethod } from "@outpost/shared/connection-methods";
+import { publicAddress } from "@outpost/shared/diagnostics";
 import type { EngineId } from "@outpost/shared/engines";
 import { amneziaNative, amneziaSnapshot } from "./amneziawg";
 import { hy2ObfsPassword } from "../connections/protocol-credentials";
@@ -67,15 +69,34 @@ export const hysteriaDriver: EngineDriver = {
     if (nestedValue(parsed, "trafficStats", "listen") !== "__OUTPOST_STATS_LISTEN__" || nestedValue(parsed, "trafficStats", "secret") !== "__OUTPOST_STATS_SECRET__") {
       errors.push("Системный блок локальной статистики нельзя изменить");
     }
-    if (nestedValue(parsed, "masquerade", "type") === "file") {
-      errors.push("Файловый masquerade запрещён по соображениям безопасности");
+    const rawMasqType = nestedValue(parsed, "masquerade", "type");
+    const masqType = typeof rawMasqType === "string" ? rawMasqType.trim().toLowerCase() : rawMasqType;
+    if (masqType !== undefined && masqType !== "proxy" && masqType !== "string") {
+      errors.push("Разрешены только masquerade типа proxy или string");
+    } else if (masqType === "proxy") {
+      const proxyUrl = nestedValue(parsed, "masquerade", "proxy", "url");
+      if (typeof proxyUrl !== "string" || !isPublicHttpsUrl(proxyUrl)) {
+        errors.push("URL masquerade.proxy.url должен быть публичным https:// адресом без учётных данных");
+      }
+      if (nestedValue(parsed, "masquerade", "proxy", "insecure") === true) {
+        errors.push("Небезопасный параметр masquerade.proxy.insecure запрещён");
+      }
     }
-    const rules = nestedArray(parsed, "acl", "inline");
+    const rules = nestedArray(parsed, "acl", "inline").map((rule) => typeof rule === "string" ? rule.trim() : "");
+    const catchAllIndex = rules.findIndex((rule) => /^(?:direct|proxy)\(\s*all\s*\)/i.test(rule));
     const rejectIndex = rules.indexOf("reject(all, udp/443)");
     if (rejectIndex < 0) {
       errors.push("Системное правило reject(all, udp/443) нельзя удалить");
-    } else if (rules.slice(0, rejectIndex).some((rule) => typeof rule === "string" && /^(?:direct|proxy)\(\s*all\s*\)/i.test(rule.trim()))) {
+    } else if (catchAllIndex >= 0 && catchAllIndex < rejectIndex) {
       errors.push("Системное правило reject(all, udp/443) должно идти до общего правила");
+    }
+    const missingPrivate = requiredPrivateCidrs.filter((cidr) => {
+      const expected = `reject(${cidr.toLowerCase()})`;
+      const idx = rules.findIndex((rule) => rule.toLowerCase().replace(/\s+/g, "") === expected);
+      return idx < 0 || (catchAllIndex >= 0 && idx > catchAllIndex);
+    });
+    if (missingPrivate.length > 0) {
+      errors.push(`Системные правила блокировки локальных сетей должны идти до общего правила: ${missingPrivate.join(", ")}`);
     }
     return errors;
   },
@@ -123,7 +144,16 @@ export const xrayDriver: EngineDriver = {
     if (value.api !== "{{OUTPOST_API}}" || value.stats !== "{{OUTPOST_STATS}}") {
       errors.push("Системные блоки api и stats нельзя изменить");
     }
+    for (const field of ["access", "error"] as const) {
+      const logTarget = nestedValue(parsed, "log", field);
+      if (logTarget !== undefined && logTarget !== "" && logTarget !== "none") {
+        errors.push(`Файловый журнал log.${field} запрещён по соображениям безопасности`);
+      }
+    }
     const inbounds = nestedArray(parsed, "inbounds");
+    if (!Array.isArray(value.inbounds) || inbounds.length !== 2) {
+      errors.push("Разрешены только системные inbound vless-xhttp и vless-grpc");
+    }
     const xhttp = inbounds.find((item) => matches(item, { tag: "vless-xhttp" }));
     const grpc = inbounds.find((item) => matches(item, { tag: "vless-grpc" }));
     if (
@@ -159,7 +189,7 @@ export const xrayDriver: EngineDriver = {
     const profile = JSON.parse(renderXrayTemplate(template, credentials));
     profile.inbounds = profile.inbounds.filter(
       (inbound: { tag: string }) =>
-        !["vless-xhttp", "vless-grpc"].includes(inbound.tag) ||
+        ["vless-xhttp", "vless-grpc"].includes(inbound.tag) &&
         selected.some((method) => `vless-${method.protocol}` === inbound.tag),
     );
     return JSON.stringify(profile, null, 2);
@@ -225,6 +255,18 @@ export const mihomoDriver: EngineDriver = {
     ) {
       errors.push("Дополнительные входящие интерфейсы запрещены");
     }
+    for (const section of ["rule-providers", "proxy-providers"] as const) {
+      const providers = value[section];
+      if (!providers || typeof providers !== "object" || Array.isArray(providers)) continue;
+      for (const [name, provider] of Object.entries(providers as Record<string, unknown>)) {
+        if (!provider || typeof provider !== "object" || Array.isArray(provider)) continue;
+        const entry = provider as Record<string, unknown>;
+        const providerType = typeof entry.type === "string" ? entry.type.trim().toLowerCase() : undefined;
+        if (providerType === "file" || entry.path !== undefined) {
+          errors.push(`Локальный провайдер ${section}.${name} запрещён по соображениям безопасности`);
+        }
+      }
+    }
     return errors;
   },
   render(template, credentials, methods) {
@@ -248,8 +290,24 @@ export const singBoxDriver: EngineDriver = {
     if (value.services !== "{{OUTPOST_API}}") {
       errors.push("Системный блок локального API нельзя изменить");
     }
-    if (nestedValue(parsed, "experimental", "clash_api") || Array.isArray(value.endpoints)) {
+    if (nestedValue(parsed, "experimental", "clash_api") || nestedValue(parsed, "experimental", "v2ray_api") !== undefined || Array.isArray(value.endpoints)) {
       errors.push("Дополнительные входящие интерфейсы запрещены");
+    }
+    const logOutput = nestedValue(parsed, "log", "output");
+    if (logOutput !== undefined && logOutput !== "") {
+      errors.push("Файловый журнал log.output запрещён по соображениям безопасности");
+    }
+    const cacheFilePath = nestedValue(parsed, "experimental", "cache_file", "path");
+    if (cacheFilePath !== undefined && cacheFilePath !== "") {
+      errors.push("Локальный путь experimental.cache_file.path запрещён по соображениям безопасности");
+    }
+    for (const ruleSet of nestedArray(parsed, "route", "rule_set")) {
+      if (!ruleSet || typeof ruleSet !== "object" || Array.isArray(ruleSet)) continue;
+      const entry = ruleSet as Record<string, unknown>;
+      const type = typeof entry.type === "string" ? entry.type.trim().toLowerCase() : undefined;
+      if (type === "local" || entry.path !== undefined) {
+        errors.push("Локальный набор правил route.rule_set запрещён по соображениям безопасности");
+      }
     }
     const routeRules = nestedArray(parsed, "route", "rules");
     if (!routeRules.some((item) => matches(item, { network: "udp", port: 443, action: "reject" }))) {
@@ -332,4 +390,32 @@ function nestedArray(value: unknown, ...path: string[]): unknown[] {
 function matches(value: unknown, expected: Record<string, unknown>) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value)
     && Object.entries(expected).every(([key, entry]) => (value as Record<string, unknown>)[key] === entry);
+}
+
+const requiredPrivateCidrs = [
+  "0.0.0.0/8",
+  "127.0.0.0/8",
+  "10.0.0.0/8",
+  "172.16.0.0/12",
+  "192.168.0.0/16",
+  "169.254.0.0/16",
+  "100.64.0.0/10",
+  "::/128",
+  "::1/128",
+  "fc00::/7",
+  "fe80::/10",
+];
+
+function isPublicHttpsUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    const ipVersion = isIP(host);
+    const safeHost = ipVersion
+      ? publicAddress(host)
+      : (host !== "localhost" && !host.endsWith(".localhost") && !host.endsWith(".local") && !host.endsWith(".internal"));
+    return parsed.protocol === "https:" && !parsed.username && !parsed.password && Boolean(host) && safeHost;
+  } catch {
+    return false;
+  }
 }

@@ -1,7 +1,7 @@
 import {Reorder} from '../../reorder.imba'
 import {reorder} from '@outpost/shared/reorder'
 import {intl, t} from '../../locales/i18n.imba'
-import {localNetworkValues} from '../../context.imba'
+import {fmt, localNetworkValues} from '../../context.imba'
 import './route-rows.imba'
 
 tag outpost-route-modes
@@ -197,9 +197,21 @@ tag outpost-route-subscription
 	url = ''
 	token = ''
 	interval = 30
+	seen = ''
+
+	get signature
+		return '' unless store and store.data and store.data.routes
+		JSON.stringify([store.data.routes.activeVersion or 0, store.data.routes.subscription or null])
 
 	def mount
+		seen = signature
 		await fetch!
+
+	def rendered
+		const next = signature
+		if next and next != seen and !loading
+			seen = next
+			fetch!
 
 	def fetch
 		return if loading
@@ -241,7 +253,6 @@ tag outpost-route-subscription
 		finally
 			saving = false
 			imba.commit!
-			imba.commit!
 
 	def sync
 		return if refreshing
@@ -256,7 +267,7 @@ tag outpost-route-subscription
 			refreshing = false
 			imba.commit!
 
-	get failed? do !!error or !!state..lastError
+	get failed? do !!error or Boolean(state and state.enabled and state.lastError)
 	get ready? do state and state.enabled and state.remoteVersion
 	get summary
 		return t('routes.subscription.disabled') unless state and state.enabled
@@ -316,8 +327,8 @@ tag outpost-route-subscription
 					<div.sub-list>
 						for rule in remoteRules
 							<div.sub-row .over=rule.overridden>
-								<span.sub-action data-action=rule.action> rule.action
-								<span.sub-matcher> rule.matcher
+								<span.sub-action data-action=rule.action> fmt.action(rule.action)
+								<span.sub-matcher> fmt.matcher(rule.matcher)
 								<span.sub-value.technical> rule.value
 								if rule.overridden
 									<span.sub-badge> t('routes.subscription.overridden')
@@ -348,7 +359,7 @@ tag outpost-route-subscription
 		.sub-list-wrap border-top:1px solid var(--outpost-line)
 		.sub-toggle w:100% d:flex ai:center g:8px p:12px 18px bd:0 bgc:transparent c:var(--outpost-brand) fs:12px fw:700 cursor:pointer ta:start
 		.sub-list max-height:360px of:auto border-top:1px solid var(--outpost-line)
-		.sub-row d:grid gtc:74px 86px minmax(0,1fr) auto ai:center g:10px p:9px 18px border-bottom:1px solid var(--outpost-line) fs:12px
+		.sub-row d:grid gtc:minmax(78px, max-content) minmax(96px, max-content) minmax(0,1fr) auto ai:center g:10px p:9px 18px border-bottom:1px solid var(--outpost-line) fs:12px
 		.sub-row.over o:0.55
 		.sub-action fs:10px fw:800 c:var(--outpost-brand)
 		.sub-action[data-action="BLOCK"] c:var(--outpost-danger)

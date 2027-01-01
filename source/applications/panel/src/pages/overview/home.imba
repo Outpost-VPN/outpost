@@ -114,7 +114,10 @@ tag outpost-home-traffic
 		fmt.bytes(value)
 
 	def period value
-		await store.period(value)
+		try
+			await store.period(value)
+		catch
+			null
 		self.querySelector('details.period')..removeAttribute('open')
 		window.requestAnimationFrame do self.querySelector('outpost-line-chart')..draw!
 
@@ -308,7 +311,7 @@ tag outpost-line-chart
 
 	def draw
 		const canvas = self.querySelector('canvas')
-		return unless canvas and (points.length or secondary.length)
+		return unless canvas
 		const width = canvas.clientWidth
 		const height = canvas.clientHeight
 		return unless width and height
@@ -318,6 +321,7 @@ tag outpost-line-chart
 		const context = canvas.getContext('2d')
 		context.scale(ratio, ratio)
 		context.clearRect(0, 0, width, height)
+		return unless points.length or secondary.length
 		unless mini
 			context.strokeStyle = window.getComputedStyle(self).getPropertyValue('--outpost-line')
 			context.lineWidth = 1

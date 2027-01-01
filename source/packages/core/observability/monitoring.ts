@@ -77,17 +77,22 @@ export class MonitoringService {
     const snapshot = await this.probe();
     if (!snapshot.metrics) await this.resources.sample();
     const metrics = snapshot.metrics ? null : this.resources.metrics();
-    const previous = this.db.setting<{ metrics?: { network?: NetworkMetric }; transports?: { xhttp: boolean; grpc: boolean } }>("monitor_snapshot", {});
+    const previous = this.db.setting<{ metrics?: { network?: NetworkMetric }; transports?: { xhttp?: boolean; grpc?: boolean } }>("monitor_snapshot", {});
     const overrides = config.demo ? this.db.setting<Record<string, boolean>>("demo_service_states", {}) : {};
     const services = { ...snapshot.services, ...overrides };
     const observedAt = reference.toISOString();
     const tls = snapshot.tlsDays === null ? null : tlsLevel(snapshot.tlsDays, this.setup);
     for (const service of this.expectedServices()) this.observeService(service, services[service] ?? false, observedAt);
+    let transports: { xhttp?: boolean; grpc?: boolean } | undefined = snapshot.transports ?? previous.transports;
     if (snapshot.transports && !this.setup) {
       const methods = this.db.methods.list();
+      const nextTransports: { xhttp?: boolean; grpc?: boolean } = {};
       for (const protocol of ["xhttp", "grpc"] as const) {
-        this.observeService(`vless-${protocol}`, !methods.some((method) => method.engine === "xray" && method.protocol === protocol && method.enabled) || snapshot.transports[protocol], observedAt);
+        const enabled = methods.some((method) => method.engine === "xray" && method.protocol === protocol && method.enabled);
+        this.observeService(`vless-${protocol}`, !enabled || snapshot.transports[protocol], observedAt);
+        if (enabled) nextTransports[protocol] = snapshot.transports[protocol];
       }
+      transports = nextTransports;
     }
     if (snapshot.diskPercent !== null) this.observeThreshold(
       "system:disk",
@@ -109,7 +114,7 @@ export class MonitoringService {
     const memoryUsed = snapshot.metrics?.memory.used ?? 0;
     this.db.setSetting("monitor_snapshot", {
       services: monitoredServices.map((name) => ({ name, status: this.db.engines.missingService(name) ? "not-installed" : services[name] ? "active" : "inactive" })),
-      transports: snapshot.transports ?? previous.transports,
+      transports,
       tls: {
         status: tls === null ? "unknown" : tls === "healthy" ? "valid" : tls,
         expiresAt: snapshot.tlsExpiresAt ?? (snapshot.tlsDays === null ? null : new Date(reference.getTime() + snapshot.tlsDays * 24 * 60 * 60 * 1000).toISOString()),

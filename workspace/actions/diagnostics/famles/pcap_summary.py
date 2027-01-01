@@ -7,6 +7,8 @@ import socket
 import struct
 from pathlib import Path
 
+from probe import open_private
+
 
 def summarize(path, peer):
     raw = path.read_bytes()
@@ -91,8 +93,7 @@ def main():
     args = parser.parse_args()
     peer = socket.inet_aton(json.loads(args.source_file.read_text())['client_ip'])
     result = summarize(args.pcap, peer)
-    with args.output.open('w') as output:
-        args.output.chmod(0o600)
+    with open_private(args.output, 'w') as output:
         json.dump(result, output, indent=2)
         output.write('\n')
     print(json.dumps({key: value for key, value in result.items() if key != 'flows'}))

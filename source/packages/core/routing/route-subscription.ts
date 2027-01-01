@@ -1,10 +1,14 @@
 import { lookup } from "node:dns/promises";
+import type { IncomingHttpHeaders } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import { z } from "zod";
-import { publicAddress } from "@outpost/diagnostics/probes";
+import { publicAddress } from "@outpost/shared/diagnostics";
 import {
   isValidSubscriptionUrl,
+  localNetworks,
   routeFeedSchema,
+  routeRuleIdentity,
   routeSubscriptionConfigSchema,
   type FeedRouteRule,
   type RouteSubscriptionStatus,
@@ -39,6 +43,7 @@ type StoredCache = {
 
 type RuleSetValidator = {
   assert(rules: Array<Pick<RouteRule, "matcher" | "value" | "enabled">>): void;
+  prepare(rules: RouteRule[]): () => void;
 };
 
 type Dependencies = {
@@ -49,7 +54,7 @@ type Dependencies = {
 
 const configKey = "route_subscription_config";
 const cacheKey = "route_subscription_cache";
-const localNetworks = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
+const maxFeedBytes = 4 * 1024 * 1024;
 
 const emptyConfig: StoredConfig = {
   enabled: false,
@@ -209,15 +214,17 @@ export class RouteSubscriptionService {
   }
 
   merge(localRules: RouteRule[]): RouteRule[] {
-    const cfg = this.config();
-    const cached = this.cache();
-    if (!cfg.enabled || cached.rules.length === 0) return localRules;
+    return this.mergeWith(localRules, this.cache().rules, this.config().enabled);
+  }
+
+  private mergeWith(localRules: RouteRule[], remoteRules: RouteRule[], enabled: boolean): RouteRule[] {
+    if (!enabled || remoteRules.length === 0) return localRules;
     const locals = localRules.filter((rule) => isLocalNetwork(rule));
     const catchAll = localRules.filter((rule) => isTerminal(rule));
     const localUser = localRules.filter((rule) => !isLocalNetwork(rule) && !isTerminal(rule));
     const seen = new Set([...locals, ...localUser].map((rule) => identity(rule)));
     const subscribed: RouteRule[] = [];
-    for (const rule of cached.rules) {
+    for (const rule of remoteRules) {
       if (!rule.enabled || isLocalNetwork(rule) || isTerminal(rule)) continue;
       const key = identity(rule);
       if (seen.has(key)) continue;
@@ -243,25 +250,30 @@ export class RouteSubscriptionService {
     if (cached.etag) headers["if-none-match"] = cached.etag;
 
     try {
-      await assertSafeFeedUrl(cfg.url, this.customFetch);
-      const response = await this.fetcher(cfg.url, {
-        headers,
-        redirect: "error",
-        signal: AbortSignal.any([abortSignal, AbortSignal.timeout(15_000)]),
-      });
+      const pinned = await assertSafeFeedUrl(cfg.url, this.customFetch);
+      const signal = AbortSignal.any([abortSignal, AbortSignal.timeout(15_000)]);
+      const response = !this.customFetch && pinned
+        ? await fetchPinnedHttps(cfg.url, pinned, headers, signal, maxFeedBytes)
+        : await this.fetcher(cfg.url, {
+          headers,
+          redirect: "error",
+          signal,
+        });
       if (generation !== this.generation) return this.state();
       if (response.status === 304) {
-        this.db.setSetting(cacheKey, { ...cached, status: cached.rules.length ? "ready" : cached.status, checkedAt, lastError: null });
+        this.db.setSetting(cacheKey, { ...cached, status: "ready", checkedAt, lastError: null });
         return this.state();
       }
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
-      const rawJson = await readBoundedJson(response, 4 * 1024 * 1024);
+      const rawJson = await readBoundedJson(response, maxFeedBytes);
       if (generation !== this.generation) return this.state();
       const payload = routeFeedSchema.parse(rawJson);
       const normalized = this.deps.validate(payload.rules);
       this.rulesets?.assert(normalized);
+      const merged = this.mergeWith(this.deps.localRules(), normalized, true);
+      const activateRulesetCache = this.rulesets?.prepare(merged);
       if (generation !== this.generation) return this.state();
       const etag = response.headers.get("etag");
       const nextCache: StoredCache = {
@@ -275,6 +287,7 @@ export class RouteSubscriptionService {
         rules: normalized,
       };
       this.db.setSetting(cacheKey, nextCache);
+      activateRulesetCache?.();
       this.db.audit({
         actor,
         action: "routes.subscription_synced",
@@ -335,37 +348,142 @@ function isTerminal(rule: Pick<RouteRule, "matcher" | "value">) {
 }
 
 function identity(rule: Pick<RouteRule, "matcher" | "value">) {
-  let value = rule.value.trim().toLowerCase();
-  if (rule.matcher === "SUFFIX" && value !== "*") value = value.replace(/^\./, "");
-  return `${rule.matcher}\u0000${value}`;
+  return routeRuleIdentity(rule);
 }
 
-async function assertSafeFeedUrl(rawUrl: string, customFetch: boolean) {
+type PinnedAddress = { address: string; family: 4 | 6 };
+
+async function assertSafeFeedUrl(rawUrl: string, customFetch: boolean): Promise<PinnedAddress | null> {
   const parsed = new URL(rawUrl);
   const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   const allowLocal = !config.production || config.demo;
   const isLoopbackName = host === "localhost" || host === "127.0.0.1" || host === "::1";
   if (parsed.protocol === "http:") {
     if (!allowLocal || !isLoopbackName) throw new Error("Адрес сервера правил должен использовать HTTPS");
-    return;
+    return null;
   }
   if (parsed.protocol !== "https:") throw new Error("Адрес сервера правил должен использовать HTTPS");
   if (isLoopbackName) {
     if (!allowLocal) throw new Error("Внутренние адреса не допускаются для подписки на правила");
-    return;
+    return null;
   }
   if (host.endsWith(".local") || host.endsWith(".internal")) {
     throw new Error("Внутренние адреса не допускаются для подписки на правила");
   }
   if (isIP(host)) {
     if (!publicAddress(host)) throw new Error("Внутренние адреса не допускаются для подписки на правила");
-    return;
+    return null;
   }
-  if (customFetch) return;
+  if (customFetch) return null;
   const resolved = await lookup(host, { all: true });
   if (!resolved.length || resolved.some((entry) => !publicAddress(entry.address))) {
     throw new Error("Адрес сервера правил указывает на недопустимый IP");
   }
+  const first = resolved[0]!;
+  return { address: first.address, family: first.family === 6 ? 6 : 4 };
+}
+
+function toHeaders(raw: IncomingHttpHeaders): Headers {
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === undefined) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) headers.append(key, item);
+    } else {
+      headers.set(key, value);
+    }
+  }
+  return headers;
+}
+
+function fetchPinnedHttps(
+  rawUrl: string,
+  pinned: PinnedAddress,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  maxBytes: number,
+): Promise<Response> {
+  if (signal.aborted) {
+    return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error("Запрос отменён"));
+  }
+  const parsed = new URL(rawUrl);
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, "");
+  return new Promise<Response>((resolve, reject) => {
+    let settled = false;
+    const finishResolve = (response: Response) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      resolve(response);
+    };
+    const finishReject = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      reject(error);
+    };
+    const lookupPinned = (_hostname: string, optionsOrCallback: unknown, maybeCallback?: unknown) => {
+      const callback = (typeof optionsOrCallback === "function" ? optionsOrCallback : maybeCallback) as (
+        err: NodeJS.ErrnoException | null,
+        address: string | Array<{ address: string; family: number }>,
+        family?: number,
+      ) => void;
+      const all = typeof optionsOrCallback === "object" && optionsOrCallback !== null && "all" in optionsOrCallback
+        && Boolean((optionsOrCallback as { all?: boolean }).all);
+      if (all) callback(null, [{ address: pinned.address, family: pinned.family }]);
+      else callback(null, pinned.address, pinned.family);
+    };
+    const req = httpsRequest({
+      protocol: parsed.protocol,
+      hostname,
+      port: parsed.port ? Number(parsed.port) : 443,
+      path: `${parsed.pathname}${parsed.search}`,
+      method: "GET",
+      headers,
+      servername: isIP(hostname) ? undefined : hostname,
+      agent: false,
+      lookup: lookupPinned,
+    }, (res) => {
+      const status = res.statusCode ?? 0;
+      const responseHeaders = toHeaders(res.headers);
+      if (status === 304 || status === 204 || status === 205 || status < 200 || status >= 300) {
+        res.resume();
+        finishResolve(new Response(null, { status, headers: responseHeaders }));
+        return;
+      }
+      const contentLength = Number(responseHeaders.get("content-length") ?? "");
+      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+        req.destroy();
+        res.destroy();
+        finishReject(new Error("Размер ответа сервера правил превышает 4 МБ"));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let total = 0;
+      res.on("data", (chunk: Buffer | Uint8Array) => {
+        total += chunk.byteLength;
+        if (total > maxBytes) {
+          req.destroy();
+          res.destroy();
+          finishReject(new Error("Размер ответа сервера правил превышает 4 МБ"));
+          return;
+        }
+        chunks.push(Buffer.from(chunk));
+      });
+      res.on("end", () => {
+        finishResolve(new Response(Buffer.concat(chunks), { status, headers: responseHeaders }));
+      });
+      res.on("error", finishReject);
+    });
+    const onAbort = () => {
+      const reason = signal.reason instanceof Error ? signal.reason : new Error("Запрос отменён");
+      req.destroy(reason);
+      finishReject(reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    req.on("error", finishReject);
+    req.end();
+  });
 }
 
 async function readBoundedJson(response: Response, maxBytes: number): Promise<unknown> {

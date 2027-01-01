@@ -51,7 +51,9 @@ export function registerMaintenanceRoutes(
   router.get("/api/v1/status", { scope: "status:read" }, () => json(system.status()));
   router.get("/api/v1/system", { scope: "system:read" }, async (ctx) => {
     await monitoring.refreshServices();
-    return json(localizePresentation(await system.state(ctx.language, { includeTransportSecrets: !ctx.owner?.scopes }), ctx.language));
+    const state = await system.state(ctx.language, { includeTransportSecrets: !ctx.owner?.scopes });
+    const safeState = ctx.owner?.scopes ? { ...state, updates: updateResponse(state.updates) } : state;
+    return json(localizePresentation(safeState, ctx.language));
   });
 
   router.get("/api/v1/settings", { scope: "settings:read" }, () => json(system.settings()));
@@ -78,7 +80,7 @@ export function registerMaintenanceRoutes(
       return json({ ...updateResponse(prepared), payload: prepared.payload });
     } catch (error) {
       if (error instanceof ServiceError && error.status === 409) throw error;
-      throw new ServiceError(502, "Не удалось подготовить обновление", undefined, "update.prepare_failed", { reason: "update.failed" });
+      throw new ServiceError(502, "Не удалось подготовить обновление", undefined, "update.failed");
     }
   });
 
@@ -86,17 +88,25 @@ export function registerMaintenanceRoutes(
     json({ operations: localizePresentation(operations.list(), ctx.language) }),
   );
   router.get("/api/v1/operations/events", { scope: "operations:read" }, (ctx) => operationEvents(operations, ctx.language));
-  router.get("/api/v1/operations/:id", { scope: "operations:read" }, (ctx) =>
-    json(localizePresentation(operations.get(ctx.params.id!, ctx.url.searchParams.get("includeSamples") === "true"), ctx.language)),
-  );
-  router.post("/api/v1/operations/preview", { scope: "operations:write" }, async (ctx) => {
+  router.get("/api/v1/operations/:id", { scope: "operations:read" }, (ctx) => {
+    const includeSamples = ctx.url.searchParams.get("includeSamples") === "true";
+    const record = operations.get(ctx.params.id!, false);
+    if (record.kind === "diagnostic" || includeSamples) {
+      requireApiScope(ctx, "diagnostics:read");
+    }
+    const full = includeSamples && record.kind === "diagnostic" ? operations.get(ctx.params.id!, true) : record;
+    return json(localizePresentation(full, ctx.language));
+  });
+  router.post("/api/v1/operations/preview", { scope: "operations:write", strict: true }, async (ctx) => {
     const body = previewBodySchema.parse(await ctx.json());
     if (body.action === "connection.rotate") requireApiScope(ctx, "connections:rotate");
+    if (body.action === "engine.update") requireApiScope(ctx, "engines:write");
     return json(localizePresentation(operations.preview(body.action, body.payload, actor(ctx)), ctx.language), 201);
   });
-  router.post("/api/v1/operations/confirm", { scope: "operations:write" }, async (ctx) => {
+  router.post("/api/v1/operations/confirm", { scope: "operations:write", strict: true }, async (ctx) => {
     const body = confirmBodySchema.parse(await ctx.json());
     if (body.action === "connection.rotate") requireApiScope(ctx, "connections:rotate");
+    if (body.action === "engine.update") requireApiScope(ctx, "engines:write");
     return json(
       localizePresentation(operations.confirm(body.confirmationId, body.action, body.payload, actor(ctx)), ctx.language),
       202,

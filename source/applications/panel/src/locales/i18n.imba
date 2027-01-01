@@ -1,11 +1,7 @@
+import {languages, locale} from '@outpost/shared/i18n'
 import {dictionary as ru} from './locale-ru.ts'
 
-export const languages = [
-	{id: 'ru', label: 'Русский', intl: 'ru-RU', direction: 'ltr'}
-	{id: 'en', label: 'English', intl: 'en', direction: 'ltr'}
-	{id: 'zh-CN', label: '简体中文', intl: 'zh-CN', direction: 'ltr'}
-	{id: 'fa', label: 'فارسی', intl: 'fa-IR', direction: 'rtl'}
-]
+export {languages}
 
 const loaders = {
 	ru: do ru
@@ -20,15 +16,6 @@ const dictionaries = {
 
 const pending = {}
 
-def normalize value
-	return null unless value
-	const text = String(value).trim!.replace(/_/g, '-').toLowerCase!
-	return 'ru' if text == 'ru' or text.startsWith('ru-')
-	return 'en' if text == 'en' or text.startsWith('en-')
-	return 'fa' if text == 'fa' or text.startsWith('fa-')
-	return 'zh-CN' if ['zh', 'zh-cn', 'zh-sg', 'zh-hans'].includes(text) or text.startsWith('zh-hans-')
-	null
-
 def cached
 	const item = window.document.cookie.split(';').map(do(part) part.trim!).find(do(part) part.startsWith('outpost_language='))
 	return null unless item
@@ -39,11 +26,11 @@ def cached
 
 def initial
 	const params = new URLSearchParams(window.location.search)
-	return normalize(params.get('lang')) or 'en' if params.has('lang')
-	const saved = normalize(cached!)
+	return locale(params.get('lang')) or 'en' if params.has('lang')
+	const saved = locale(cached!)
 	return saved if saved
 	for item in (window.navigator.languages or [window.navigator.language])
-		const found = normalize(item)
+		const found = locale(item)
 		return found if found
 	'en'
 
@@ -88,7 +75,7 @@ export def intl
 	(languages.find(do(item) item.id == current) or languages[1]).intl
 
 export def setLanguage value, persist = true
-	const next = normalize(value) or 'en'
+	const next = locale(value == null ? null : String(value)) or 'en'
 	const seq = ++switchSeq
 	if persist
 		window.document.cookie = "outpost_language={window.encodeURIComponent(next)}; Path=/; SameSite=Lax; Max-Age=31536000"
@@ -118,14 +105,5 @@ export def t key, params = null
 		message = message.replace /\{([^}]+)\}/g, do(match, name)
 			params[name] == undefined ? match : String(params[name])
 	message
-
-export def plural key, count, params = {}
-	const category = new Intl.PluralRules(intl!).select(Number(count))
-	const specific = "{key}.{category}"
-	const fallback = "{key}.other"
-	const active = dictionaries[current] or {}
-	const fallbackEn = dictionaries.en or {}
-	const selected = active[specific] or (current != 'ru' ? fallbackEn[specific] : null) or ru[specific] ? specific : fallback
-	t(selected, {...params, count: new Intl.NumberFormat(intl!).format(Number(count))})
 
 apply!

@@ -4,6 +4,41 @@ import {engines as definitions, serviceName} from '@outpost/shared/engines'
 import {avatarUrl} from './pages/connections/avatar-picker.imba'
 import {intl, t} from './locales/i18n.imba'
 
+let activeTimezone = null
+
+export def setTimezone value
+	activeTimezone = value or null
+
+export def currentTimezone
+	if activeTimezone
+		try
+			new Intl.DateTimeFormat('en-US', {timeZone: activeTimezone})
+			return activeTimezone
+		catch
+			null
+	try
+		Intl.DateTimeFormat!.resolvedOptions!.timeZone or 'UTC'
+	catch
+		'UTC'
+
+export def dateFormat options = {}, zone = currentTimezone!
+	try
+		new Intl.DateTimeFormat(intl!, {...options, timeZone: zone})
+	catch
+		new Intl.DateTimeFormat(intl!, options)
+
+export def dayKey value, zone = currentTimezone!
+	const parts = dateFormat({year: 'numeric', month: '2-digit', day: '2-digit'}, zone).formatToParts(new Date(value))
+	const year = parts.find(do(item) item.type == 'year')..value or ''
+	const month = parts.find(do(item) item.type == 'month')..value or ''
+	const day = parts.find(do(item) item.type == 'day')..value or ''
+	"{year}-{month}-{day}"
+
+export def previousDayKey value, zone = currentTimezone!
+	const [year, month, day] = dayKey(value, zone).split('-').map(Number)
+	const prev = new Date(Date.UTC(year, month - 1, day - 1))
+	"{prev.getUTCFullYear!}-{String(prev.getUTCMonth! + 1).padStart(2, '0')}-{String(prev.getUTCDate!).padStart(2, '0')}"
+
 tag outpost-telemetry-note
 	store = null
 
@@ -111,24 +146,23 @@ export const fmt = {
 		return t('Архивируем') if connection.status == 'archiving'
 		return t('Статус неизвестен') if connection.presence == 'unknown'
 		t('Не в сети')
-	activity: do(connection)
+	activity: do(connection, zone = currentTimezone!)
 		return t('connection.suspended') if connection.suspended_at
 		return t('Готовим подключение') if connection.status == 'provisioning'
 		return t('Перевыпускаем ссылку') if connection.status == 'rotating'
 		return t('Архивируем') if connection.status == 'archiving'
 		return t('Онлайн') if fmt.connectionOnline(connection)
 		return t('Активность неизвестна') if connection.presence == 'unknown' and !connection.last_seen_at
-		fmt.seen(connection)
-	seen: do(connection)
+		fmt.seen(connection, zone)
+	seen: do(connection, zone = currentTimezone!)
 		return t('В сети') if fmt.connectionOnline(connection)
 		return t('Не использовалось') unless connection.last_seen_at
 		const value = new Date(connection.last_seen_at)
 		const today = new Date
-		const start = new Date(today.getFullYear!, today.getMonth!, today.getDate!).getTime!
-		const day = new Date(value.getFullYear!, value.getMonth!, value.getDate!).getTime!
-		return t('Был сегодня, {time}', {time: fmt.time(value)}) if day == start
-		return t('Был вчера, {time}', {time: fmt.time(value)}) if day == start - 86400000
-		t('Был {day}, {time}', {day: fmt.day(value), time: fmt.time(value)})
+		const key = dayKey(value, zone)
+		return t('Был сегодня, {time}', {time: fmt.time(value, zone)}) if key == dayKey(today, zone)
+		return t('Был вчера, {time}', {time: fmt.time(value, zone)}) if key == previousDayKey(today, zone)
+		t('Был {day}, {time}', {day: fmt.day(value, zone), time: fmt.time(value, zone)})
 	checked: do(value)
 		return t('Проверка ещё не выполнялась') unless value
 		const minutes = Math.max(0, Math.floor((Date.now! - new Date(value).getTime!) / 60000))
@@ -148,8 +182,8 @@ export const fmt = {
 		Math.max(2, Math.round((point.upload + point.download) / max * 100))
 	date: do(value = new Date)
 		new Intl.DateTimeFormat(intl!, {day: 'numeric', month: 'long', year: 'numeric'}).format(value)
-	day: do(value)
-		new Intl.DateTimeFormat(intl!, {day: 'numeric', month: 'short'}).format(value)
+	day: do(value, zone = currentTimezone!)
+		dateFormat({day: 'numeric', month: 'short'}, zone).format(new Date(value))
 	zone: do(zone)
 		const parts = new Intl.DateTimeFormat(intl!, {timeZone: zone, timeZoneName: 'longOffset', hour: '2-digit'}).formatToParts(new Date)
 		const offset = parts.find(do(part) part.type == 'timeZoneName')..value or 'GMT'
@@ -157,12 +191,12 @@ export const fmt = {
 	period: do(value)
 		const item = trafficPeriods.find(do(option) option.id == value) or trafficPeriods[5]
 		{...item, label: t(item.label), short: t(item.short)}
-	time: do(value)
+	time: do(value, zone = currentTimezone!)
 		return '' unless value
-		new Intl.DateTimeFormat(intl!, {hour: '2-digit', minute: '2-digit'}).format(new Date(value))
-	stamp: do(value)
+		dateFormat({hour: '2-digit', minute: '2-digit'}, zone).format(new Date(value))
+	stamp: do(value, zone = currentTimezone!)
 		return '' unless value
-		new Intl.DateTimeFormat(intl!, {dateStyle: 'medium', timeStyle: 'short'}).format(new Date(value))
+		dateFormat({dateStyle: 'medium', timeStyle: 'short'}, zone).format(new Date(value))
 	uptime: do(value)
 		const days = Math.floor(Number(value or 0) / 86400)
 		return t('Работает меньше дня') unless days

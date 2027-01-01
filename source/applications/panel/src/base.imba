@@ -58,6 +58,8 @@ global css html
 	&[dir="rtl"] code, &[dir="rtl"] pre, &[dir="rtl"] samp, &[dir="rtl"] kbd, &[dir="rtl"] input[type="url"], &[dir="rtl"] .mono, &[dir="rtl"] .technical, &[dir="rtl"] .cm-editor
 		direction: ltr
 		unicode-bidi: isolate
+
+	&[dir="rtl"] pre, &[dir="rtl"] .cm-editor, &[dir="rtl"] input[type="url"]
 		text-align: left
 
 	&[dir="rtl"] outpost-home-traffic .chart-dates span, &[dir="rtl"] outpost-home-traffic .chart-scale span
@@ -72,7 +74,7 @@ global css html
 	button
 		cursor: pointer
 		@disabled
-			cursor: not-allowed
+			cursor: default
 			opacity: .55
 
 	h1, h2, h3, p
@@ -104,13 +106,13 @@ global css html
 		font-size: 16px
 		font-weight: 650
 		transition: .18s ease
-		@hover background: $blue-dark
+		&:not(:disabled)@hover background: $blue-dark
 
 		&.secondary
 			background: #FFFFFF
 			color: $blue
 			border-color: #B8D0F9
-			@hover background: #F3F7FE
+			&:not(:disabled)@hover background: #F3F7FE
 
 		&.danger
 			background: #FFFFFF

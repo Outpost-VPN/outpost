@@ -2,7 +2,7 @@
 // @name         KinoPub Safari seek fix
 // @description  Use MediaSource to avoid Safari ManagedMediaSource seeking stalls.
 // @version      1.0.0
-// @match        https://0btn.cme.ovh/*
+// @match        https://YOUR-MIRROR.example/*
 // @run-at       document-start
 // @inject-into  page
 // @grant        none

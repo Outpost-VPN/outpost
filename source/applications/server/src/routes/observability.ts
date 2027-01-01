@@ -5,7 +5,7 @@ import { publicConnections } from "./connections";
 import type { ConnectionMethodService } from "@outpost/core/engines/connection-methods";
 import type { EngineConfigService } from "@outpost/core/engines/engines";
 import { ServiceError } from "@outpost/core/errors";
-import { actor, cookie, json, queryOptions, requireApiScope, type HttpRouter } from "../http-router";
+import { actor, cookie, json, queryOptions, requireApiScope, requireObjectBody, type HttpRouter } from "../http-router";
 import { localizePresentation } from "@outpost/core/i18n";
 import type { OperationService } from "@outpost/core/maintenance/operations";
 import type { SystemService } from "@outpost/core/maintenance/system";
@@ -106,7 +106,7 @@ export function registerObservabilityRoutes(
     return json(diagnostics.claim(ctx.params.id!, actor(ctx)));
   });
   router.post("/api/v1/diagnostics/:id/report", { scope: "diagnostics:run" }, async (ctx) => {
-    const body = await ctx.json<{ reportToken: string; report: unknown; complete?: boolean }>();
+    const body = requireObjectBody<{ reportToken?: unknown; report?: unknown; complete?: unknown }>(await ctx.json());
     if (typeof body.reportToken !== "string" || body.reportToken.length > 200) {
       throw new ServiceError(400, "Invalid report token", undefined, "diagnostic.invalid_report_token");
     }

@@ -51,7 +51,15 @@ export function registerRoutingRoutes(
   router.post("/api/v1/rulesets/refresh", "owner", async () => json(await rulesets.refresh(true)));
 
   router.get("/rulesets/:family/:code", "public", (ctx) => {
-    const result = rulesets.file(ctx.params.family!, ctx.params.code!);
+    let family: string;
+    let code: string;
+    try {
+      family = decodeURIComponent(ctx.params.family!);
+      code = decodeURIComponent(ctx.params.code!);
+    } catch {
+      throw new ServiceError(400, "Некорректный путь", undefined, "request.invalid_path");
+    }
+    const result = rulesets.file(family, code);
     if (ctx.request.headers.get("if-none-match") === result.etag) {
       return new Response(null, {
         status: 304,

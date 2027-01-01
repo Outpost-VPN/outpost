@@ -53,10 +53,20 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 
 	stagedArchive := filepath.Join(updateTmp, "release.tar.gz")
 	stagedSignature := filepath.Join(updateTmp, "release.tar.gz.minisig")
-	if err := copyFileRaw(archive, stagedArchive, 0600); err != nil {
+	archiveInIncoming := IsInsideDir(IncomingDir, archive)
+	signatureInIncoming := IsInsideDir(IncomingDir, signature)
+	if archiveInIncoming {
+		if err := CopyRegularBeneath(IncomingDir, archive, stagedArchive, 0600); err != nil {
+			return "", errors.New("Release archive not found")
+		}
+	} else if err := copyFileRaw(archive, stagedArchive, 0600); err != nil {
 		return "", errors.New("Release archive not found")
 	}
-	if err := copyFileRaw(signature, stagedSignature, 0600); err != nil {
+	if signatureInIncoming {
+		if err := CopyRegularBeneath(IncomingDir, signature, stagedSignature, 0600); err != nil {
+			return "", errors.New("Release signature not found")
+		}
+	} else if err := copyFileRaw(signature, stagedSignature, 0600); err != nil {
 		return "", errors.New("Release signature not found")
 	}
 
@@ -70,7 +80,7 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 		if operationID == "" {
 			return
 		}
-		_, _ = SQLiteExec(ctx, DatabasePath, fmt.Sprintf(
+		_, _ = SQLiteExecAsOutpost(ctx, DatabasePath, fmt.Sprintf(
 			"UPDATE operations SET status='running', progress=%d, message=%s, error=NULL, updated_at=strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') WHERE id=%s AND kind='update.apply';",
 			progress, SQLiteQuote(message), SQLiteQuote(operationID),
 		))
@@ -82,12 +92,12 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 		}
 		if status == "completed" {
 			resultJSON := fmt.Sprintf(`{"ok":true,"version":"%s"}`, resolvedVersion)
-			_, _ = SQLiteExec(ctx, DatabasePath, fmt.Sprintf(
+			_, _ = SQLiteExecAsOutpost(ctx, DatabasePath, fmt.Sprintf(
 				"UPDATE operations SET status='completed', progress=100, message='operation.completed', result_json=%s, error=NULL, updated_at=strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') WHERE id=%s AND kind='update.apply';",
 				SQLiteQuote(resultJSON), SQLiteQuote(operationID),
 			))
 		} else {
-			_, _ = SQLiteExec(ctx, DatabasePath, fmt.Sprintf(
+			_, _ = SQLiteExecAsOutpost(ctx, DatabasePath, fmt.Sprintf(
 				"UPDATE operations SET status='failed', error=%s, updated_at=strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') WHERE id=%s AND kind='update.apply';",
 				SQLiteQuote(rollbackReason), SQLiteQuote(operationID),
 			))
@@ -270,11 +280,15 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 	if out, err := Systemctl(ctx, "stop", "outpost"); err != nil {
 		return out, err
 	}
-	if _, err := SQLiteExec(ctx, DatabasePath, "PRAGMA wal_checkpoint(TRUNCATE);"); err != nil {
+	if _, err := SQLiteExecAsOutpost(ctx, DatabasePath, "PRAGMA wal_checkpoint(TRUNCATE);"); err != nil {
+		rollbackReason = "Database checkpoint failed before update"
+		markOperation("failed", "")
 		_, _ = Systemctl(ctx, "start", "outpost")
 		return "", err
 	}
-	if err := SQLiteBackup(ctx, DatabasePath, snapshot); err != nil {
+	if err := SQLiteBackupAsOutpost(ctx, DatabasePath, snapshot); err != nil {
+		rollbackReason = "Database snapshot failed before update"
+		markOperation("failed", "")
 		_, _ = Systemctl(ctx, "start", "outpost")
 		return "", err
 	}
@@ -333,7 +347,7 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 		_, _ = Systemctl(ctx, "restart", "outpost")
 	}()
 
-	if _, err := Outpostctl(ctx, filepath.Join(next, "bin", "outpost"), ProdOutpostEnv(), "migrate"); err != nil {
+	if _, err := OutpostctlAsOutpost(ctx, filepath.Join(next, "bin", "outpost"), ProdOutpostEnv(), "migrate"); err != nil {
 		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
 	}
 	if err := ReplaceSymlink(next, CurrentLink); err != nil {
@@ -378,7 +392,10 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 		"OUTPOST_RESTART_HYSTERIA=" + boolDigit(hysteriaWasActive),
 		"OUTPOST_RESTART_XRAY=" + boolDigit(xrayWasActive),
 	}
-	if _, err := Outpostctl(ctx, "/opt/outpost/current/infra/scripts/outpostctl", restartEnv, "reconcile-engine-presets"); err != nil {
+	if err := EnsureDir(RuntimeDir, 0700, "outpost", "outpost"); err != nil {
+		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
+	}
+	if _, err := OutpostctlAsOutpost(ctx, "/opt/outpost/current/infra/scripts/outpostctl", restartEnv, "reconcile-engine-presets"); err != nil {
 		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
 	}
 	for _, snap := range optionals {
@@ -389,11 +406,11 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 		}
 	}
 	rollbackReason = "Application failed to start; update rolled back"
+	markProgress(90, "operation.update_readiness")
 	if _, err := Systemctl(ctx, "start", "outpost"); err != nil {
 		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
 	}
 
-	markProgress(90, "operation.update_readiness")
 	if err := WaitReadyz(ctx, 30*time.Second); err != nil {
 		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
 	}
@@ -404,8 +421,16 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 	// Keep current plus two previous immutable releases and five latest DB snapshots.
 	pruneOldestDirs(ReleasesDir, 2, next)
 	pruneOldestFiles(SnapshotsDir, ".sqlite", 5)
-	_ = os.Remove(archive)
-	_ = os.Remove(signature)
+	if archiveInIncoming {
+		_ = RemoveBeneath(IncomingDir, archive)
+	} else {
+		_ = os.Remove(archive)
+	}
+	if signatureInIncoming {
+		_ = RemoveBeneath(IncomingDir, signature)
+	} else {
+		_ = os.Remove(signature)
+	}
 	return "Updated to " + version, nil
 }
 

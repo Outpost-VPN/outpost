@@ -49,12 +49,3 @@ export function href(locale: LocaleId, page: PageId): string {
   const prefix = locale === "en" ? "" : `/${locale}`;
   return item.path ? `${prefix}/${item.path}/` : `${prefix}/`;
 }
-
-export function parse(pathname: string): { locale: Locale; page: Page | null } {
-  const parts = pathname.split("/").filter(Boolean);
-  const localized = locales.find((locale) => locale.id !== "en" && locale.id === parts[0]);
-  const locale = localized ?? locales[0]!;
-  const path = (localized ? parts.slice(1) : parts).join("/");
-  const page = pages.find((candidate) => candidate.path === path) ?? null;
-  return { locale, page };
-}

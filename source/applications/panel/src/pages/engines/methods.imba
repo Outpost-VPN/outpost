@@ -238,6 +238,7 @@ tag outpost-method-editor
 	def save
 		return if busy or !draft.protocol
 		busy = true
+		store.hold = true
 		error = null
 		try
 			const settings = {...draft.settings, port: Number(draft.settings.port)}
@@ -280,24 +281,29 @@ tag outpost-method-editor
 			const path = editing? ? "/api/v1/methods/{draft.id}" : '/api/v1/methods'
 			await store.api(editing? ? 'PATCH' : 'POST', path, payload)
 			await store.load!
+			store.hold = false
 			store.close!
 		catch issue
 			error = issue.message
 		finally
+			store.hold = false
 			busy = false
 			imba.commit!
 
 	def remove
 		return if busy or !editing?
 		busy = true
+		store.hold = true
 		error = null
 		try
 			await store.api('DELETE', "/api/v1/methods/{draft.id}")
 			await store.load!
+			store.hold = false
 			store.close!
 		catch issue
 			error = issue.message
 		finally
+			store.hold = false
 			busy = false
 			imba.commit!
 
@@ -308,7 +314,7 @@ tag outpost-method-editor
 				<div>
 					<h2> editing? ? t('methods.edit') : t('methods.add')
 					<p> (editing? and draft and draft.protocol) ? "{protocols[draft.protocol].name} · {engines[draft.engine].name}" : t('methods.page_hint')
-				<button.outpost-modal-close type="button" @click=store.close aria-label=t('action.close')><outpost-icon name="x">
+				<button.outpost-modal-close type="button" disabled=busy @click=store.close aria-label=t('action.close')><outpost-icon name="x">
 			if draft
 				<div.outpost-modal-body>
 					if error

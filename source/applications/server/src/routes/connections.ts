@@ -1,7 +1,7 @@
 import type { ConnectionMethod } from "@outpost/shared/connection-methods";
 import type { EngineId } from "@outpost/shared/engines";
 import type { Locale } from "@outpost/shared/i18n";
-import { actor, json, type HttpRouter, type RequestContext } from "../http-router";
+import { actor, json, requireObjectBody, type HttpRouter, type RequestContext } from "../http-router";
 import type { ConnectionDiagnostics } from "@outpost/core/observability/connection-diagnostics";
 import { advanced, catalog, catalogVersion } from "@outpost/core/subscriptions/catalog";
 import type { ConnectionSyncService } from "@outpost/core/connections/connection-sync";
@@ -97,7 +97,7 @@ export function registerConnectionRoutes(
   });
 
   router.post("/internal/hysteria/auth", "public", async (ctx) => {
-    const body = await ctx.json<{ auth?: string }>();
+    const body = requireObjectBody<{ auth?: string }>(await ctx.json());
     return json(connections.authenticateHysteria(body.auth ?? ""));
   });
 }

@@ -125,12 +125,20 @@ export function clientProfileRequirements(id: ClientProfile, selected?: readonly
   return [profile.minimumCore, ...requirements].filter(Boolean).join(" · ");
 }
 
-export function methodClientProfiles(method: Pick<ConnectionMethod, "protocol">) {
-  return Object.entries(clientProfiles).filter(([, profile]) => (profile.protocols as readonly ProtocolId[]).includes(method.protocol))
-    .map(([id, profile]) => ({...profile, id: id as ClientProfile, minimumCore: clientProfileRequirements(id as ClientProfile, [method.protocol])}));
+export function methodClientProfiles(method: string | Pick<ConnectionMethod, "protocol" | "settings">) {
+  const protocol = (typeof method === "string" ? method : method.protocol) as ProtocolId;
+  const settings = typeof method === "string" ? undefined : method.settings;
+  const hasTlsWrapper = protocol === "anytls" && Boolean(settings?.tlsWrapper && settings.tlsWrapper !== "none");
+  return Object.entries(clientProfiles)
+    .filter(([id, profile]) => {
+      if (!(profile.protocols as readonly ProtocolId[]).includes(protocol)) return false;
+      if (hasTlsWrapper && clientProfileFormat(id as ClientProfile) === "sing-box") return false;
+      return true;
+    })
+    .map(([id, profile]) => ({...profile, id: id as ClientProfile, minimumCore: clientProfileRequirements(id as ClientProfile, [protocol])}));
 }
 
-export function methodUsage(method: Pick<ConnectionMethod, "protocol">) {
+export function methodUsage(method: string | Pick<ConnectionMethod, "protocol" | "settings">) {
   const profiles = methodClientProfiles(method);
   const routed = profiles.filter((profile) => profile.routing === "embedded");
   const clients = [...new Set(routed.map((profile) => profile.client))].map((client) => {

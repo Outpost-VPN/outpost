@@ -80,7 +80,10 @@ export class SetupService {
       claimToken: z.string().min(1),
       archive: z.string().min(1),
       restoreId: z.string().uuid(),
-      passphrase: z.string().min(12).max(200).optional(),
+      passphrase: z.string().refine((value) => {
+        const bytes = Buffer.byteLength(value, "utf8");
+        return bytes >= 12 && bytes <= 200;
+      }, "Пароль должен содержать от 12 до 200 символов").optional(),
     }).strict().parse(input);
     this.auth.authorizeClaim(body.claimToken);
     this.restoring = true;

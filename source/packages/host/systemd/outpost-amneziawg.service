@@ -14,6 +14,7 @@ LoadCredential=amneziawg.json:/etc/outpost/engines/amneziawg.json
 RuntimeDirectory=amneziawg
 RuntimeDirectoryMode=0750
 ExecStart=/opt/outpost/current/infra/scripts/amneziawg-service %d/amneziawg.json
+ExecStopPost=-/opt/outpost/current/infra/scripts/amneziawg-service --cleanup
 Restart=on-failure
 RestartSec=3
 KillMode=mixed

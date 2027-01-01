@@ -6,7 +6,7 @@ export interface UiOptions {
 
 export function renderUi(opts: UiOptions = {}): string {
   const basePath = (opts.basePath ?? "").replace(/\/+$/, "");
-  const version = opts.version ?? "2.1.2";
+  const version = opts.version ?? "2.2.0";
   const demo = Boolean(opts.demo);
 
   return `<!doctype html>
@@ -323,7 +323,10 @@ function setSecret(title, value) {
 
 async function loadAll() {
   state.auth = await api('GET', '/api/auth/state');
-  if (!state.auth.authenticated) return render();
+  if (!state.auth.authenticated) {
+    state.rules = null; state.revisions = []; state.feeds = []; state.passkeys = []; state.tokens = [];
+    return render();
+  }
   const [rules, rev, feeds, passkeys, tokens] = await Promise.all([
     api('GET', '/api/rules'),
     api('GET', '/api/revisions'),
@@ -428,7 +431,7 @@ function renderRulesTab() {
       '<input class="span2" id="f-value" placeholder="example.com, category-ru или 203.0.113.1/32" required>' +
       '<input class="span2" id="f-group" list="group-list" value="' + esc(addGroup) + '" placeholder="Группа (например Яндекс)">' +
       '<button class="btn small" type="submit">Добавить</button>' +
-    '</div><datalist id="group-list">' + groupOpts + '</datalist></form></div>' : '';
+    '</div></form></div>' : '';
 
   const qActive = search.trim().length > 0;
   const groupCards = groups.map(g => {
@@ -444,7 +447,7 @@ function renderRulesTab() {
       blockN ? '<span class="badge BLOCK">' + blockN + ' BLOCK</span>' : '',
     ].join('');
 
-    const rows = g.items.map(rule => {
+    const rows = g.items.map((rule, idx) => {
       if (editId === rule.id) {
         return '<form class="edit-row" data-edit-form="' + rule.id + '">' +
           '<select name="action"><option' + (rule.action === 'DIRECT' ? ' selected' : '') + '>DIRECT</option><option' + (rule.action === 'PROXY' ? ' selected' : '') + '>PROXY</option><option' + (rule.action === 'BLOCK' ? ' selected' : '') + '>BLOCK</option></select>' +
@@ -460,8 +463,8 @@ function renderRulesTab() {
         '<span class="rule-matcher">' + rule.matcher + '</span>' +
         '<span class="rule-value" title="' + esc(rule.value) + '">' + esc(rule.value) + '</span>' +
         '<div class="rule-actions">' +
-          '<button type="button" class="icon-btn" title="Выше" data-move="up" data-id="' + rule.id + '"' + (rule.position === 0 ? ' disabled' : '') + '>' + ICONS.up + '</button>' +
-          '<button type="button" class="icon-btn" title="Ниже" data-move="down" data-id="' + rule.id + '"' + (rule.position === r.draft.length - 1 ? ' disabled' : '') + '>' + ICONS.down + '</button>' +
+          '<button type="button" class="icon-btn" title="Выше" data-move="up" data-id="' + rule.id + '"' + (idx === 0 ? ' disabled' : '') + '>' + ICONS.up + '</button>' +
+          '<button type="button" class="icon-btn" title="Ниже" data-move="down" data-id="' + rule.id + '"' + (idx === g.items.length - 1 ? ' disabled' : '') + '>' + ICONS.down + '</button>' +
           '<button type="button" class="icon-btn" title="Редактировать" data-edit="' + rule.id + '">' + ICONS.edit + '</button>' +
           '<button type="button" class="icon-btn" title="' + (rule.enabled ? 'Отключить' : 'Включить') + '" data-toggle="' + rule.id + '" data-en="' + (!rule.enabled) + '">' + ICONS.eye + '</button>' +
           '<button type="button" class="icon-btn danger" title="Удалить" data-del="' + rule.id + '">' + ICONS.trash + '</button>' +
@@ -504,6 +507,7 @@ function renderRulesTab() {
         '<button type="button" class="btn small" id="btn-publish"' + (!r.dirty || !r.draft.length ? ' disabled' : '') + '>' + ICONS.upload + '<span>Опубликовать</span></button>' +
       '</div></div>' +
     addPanel +
+    '<datalist id="group-list">' + groupOpts + '</datalist>' +
     '<div class="toolbar">' +
       '<div class="search-wrap">' + ICONS.search + '<input id="search-input" value="' + esc(search) + '" placeholder="Поиск по домену, группе, действию…"></div>' +
       '<div class="toolbar-right">' +
@@ -532,7 +536,7 @@ function renderFeedsTab() {
     renderAlerts() +
     '<section class="card"><div class="card-head"><div><h2>Адрес подписки</h2><p>Укажите этот URL в разделе «Маршруты» на каждом сервере Outpost</p></div></div>' +
     '<div class="card-body"><div class="copy-field"><code>' + esc(feedUrl) + '</code><button type="button" class="btn small secondary" data-copy="' + esc(feedUrl) + '">' + ICONS.copy + '<span>Копировать</span></button></div>' +
-    '<form id="feed-form" class="inline-form" style="margin-top:14px"><input id="feed-name" placeholder="Имя сервера (например outpost.leaderbo.com)" required><button class="btn" type="submit">' + ICONS.plus + '<span>Создать токен чтения</span></button></form></div></section>' +
+    '<form id="feed-form" class="inline-form" style="margin-top:14px"><input id="feed-name" placeholder="Имя сервера (например outpost.example.com)" required><button class="btn" type="submit">' + ICONS.plus + '<span>Создать токен чтения</span></button></form></div></section>' +
     '<section class="card"><div class="card-head"><div><h2>Подключённые серверы</h2><p>Показываются только активные токены чтения</p></div><span class="badge neutral">' + state.feeds.length + '</span></div>' +
     (rows || '<div class="card-body" style="color:var(--muted)">Токенов пока нет.</div>') + '</section>';
 }
@@ -563,10 +567,40 @@ function renderAccessTab() {
     (toks || '<div class="card-body" style="color:var(--muted)">Активных API-токенов нет.</div>') + '</section>';
 }
 
+function bindAlertClose() {
+  const copySecret = document.getElementById('btn-copy-secret');
+  if (copySecret) copySecret.onclick = async () => {
+    const el = document.getElementById('secret-val');
+    try { await navigator.clipboard.writeText(state.secret.value); } catch { el.select(); document.execCommand('copy'); }
+    state.secret.copied = true; render();
+  };
+  const closeSecret = document.getElementById('btn-close-secret');
+  if (closeSecret) closeSecret.onclick = () => { state.secret = null; render(); };
+  const closeErr = document.getElementById('btn-close-err');
+  if (closeErr) closeErr.onclick = () => { state.err = null; render(); };
+  const closeMsg = document.getElementById('btn-close-msg');
+  if (closeMsg) closeMsg.onclick = () => { state.msg = null; render(); };
+}
+
 function render() {
-  if (!state.auth) return;
+  if (!state.auth) {
+    if (state.err) {
+      app.innerHTML = '<div class="auth-wrap"><div class="auth-card">' +
+        '<div class="brand"><div class="brand-mark">' + ICONS.logo + '</div><div class="brand-copy"><strong>Outpost Rules</strong><small>Версия ' + esc(VERSION) + '</small></div></div>' +
+        renderAlerts() +
+        '<button type="button" class="btn" id="btn-retry" style="width:100%">Повторить</button>' +
+        '</div></div>';
+      bindAlertClose();
+      const retry = document.getElementById('btn-retry');
+      if (retry) retry.onclick = () => { state.err = null; render(); loadAll().catch(setErr); };
+    } else {
+      app.textContent = 'Загрузка…';
+    }
+    return;
+  }
   if (!state.auth.authenticated) {
     app.innerHTML = renderAuth();
+    bindAlertClose();
     const reg = document.getElementById('btn-reg');
     if (reg) reg.onclick = () => doRegister(params.get('claim') || undefined, params.get('invite') || undefined, document.getElementById('pk-label').value || 'Passkey');
     const login = document.getElementById('btn-login');
@@ -614,18 +648,7 @@ function bind() {
     try { await navigator.clipboard.writeText(b.dataset.copy); } catch {}
     setMsg('Скопировано: ' + b.dataset.copy);
   });
-  const copySecret = document.getElementById('btn-copy-secret');
-  if (copySecret) copySecret.onclick = async () => {
-    const el = document.getElementById('secret-val');
-    try { await navigator.clipboard.writeText(state.secret.value); } catch { el.select(); document.execCommand('copy'); }
-    state.secret.copied = true; render();
-  };
-  const closeSecret = document.getElementById('btn-close-secret');
-  if (closeSecret) closeSecret.onclick = () => { state.secret = null; render(); };
-  const closeErr = document.getElementById('btn-close-err');
-  if (closeErr) closeErr.onclick = () => { state.err = null; render(); };
-  const closeMsg = document.getElementById('btn-close-msg');
-  if (closeMsg) closeMsg.onclick = () => { state.msg = null; render(); };
+  bindAlertClose();
 
   const toggleAdd = document.getElementById('btn-toggle-add');
   if (toggleAdd) toggleAdd.onclick = () => { showAdd = !showAdd; render(); };
@@ -706,10 +729,17 @@ function bind() {
     try { state.rules = await api('PATCH', '/api/rules/' + b.dataset.toggle, { enabled: b.dataset.en === 'true' }); state.err = null; render(); } catch (err) { setErr(err); }
   });
   document.querySelectorAll('[data-move]').forEach(b => b.onclick = async () => {
-    const ids = state.rules.draft.map(x => x.id);
+    const draft = state.rules.draft;
+    const ids = draft.map(x => x.id);
     const i = ids.indexOf(b.dataset.id);
-    const j = b.dataset.move === 'up' ? i - 1 : i + 1;
-    if (j < 0 || j >= ids.length) return;
+    if (i < 0) return;
+    const groupName = draft[i].group || 'Другое';
+    const step = b.dataset.move === 'up' ? -1 : 1;
+    let j = -1;
+    for (let k = i + step; k >= 0 && k < draft.length; k += step) {
+      if ((draft[k].group || 'Другое') === groupName) { j = k; break; }
+    }
+    if (j < 0) return;
     [ids[i], ids[j]] = [ids[j], ids[i]];
     try { state.rules = await api('POST', '/api/rules/reorder', { ids }); state.err = null; render(); } catch (err) { setErr(err); }
   });
@@ -754,7 +784,10 @@ function bind() {
     } catch (err) { setErr(err); }
   };
   document.querySelectorAll('[data-del-pk]').forEach(b => b.onclick = async () => {
-    try { await api('DELETE', '/api/auth/passkeys/' + encodeURIComponent(b.dataset.delPk)); state.passkeys = (await api('GET', '/api/auth/passkeys')).passkeys; render(); } catch (err) { setErr(err); }
+    try {
+      await api('DELETE', '/api/auth/passkeys/' + encodeURIComponent(b.dataset.delPk));
+      await loadAll();
+    } catch (err) { setErr(err); }
   });
   const tokForm = document.getElementById('tok-form');
   if (tokForm) tokForm.onsubmit = async e => {

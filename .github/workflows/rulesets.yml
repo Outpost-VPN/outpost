@@ -50,3 +50,38 @@ jobs:
             workspace/releases/builds/release/rulesets.json \
             workspace/releases/builds/release/rulesets.json.minisig \
             "$bundle"
+      - name: Prune old timestamped rule-set assets
+        run: |
+          release_id="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/rulesets" --jq '.id')"
+          bundle_name="$(basename "$(find workspace/releases/builds/release -maxdepth 1 -name 'rulesets-*.tar.gz' -type f -print -quit)")"
+          test -n "$bundle_name"
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases/${release_id}/assets?per_page=100" --jq '.[] | {id, name, updated_at, created_at}' \
+            | CURRENT_BUNDLE="$bundle_name" bun -e '
+              const text = await Bun.stdin.text();
+              const assets = text.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+              const timestamped = /^rulesets-\d{8}.*\.tar\.gz(?:\.minisig)?$/;
+              const groups = new Map<string, { newest: number; assets: Array<{ id: number; name: string }> }>();
+              for (const asset of assets) {
+                if (!timestamped.test(asset.name)) continue;
+                const key = asset.name.replace(/\.minisig$/, "");
+                const stamp = Date.parse(asset.updated_at || asset.created_at || "") || 0;
+                const current = groups.get(key) ?? { newest: 0, assets: [] };
+                current.newest = Math.max(current.newest, stamp);
+                current.assets.push({ id: asset.id, name: asset.name });
+                groups.set(key, current);
+              }
+              const currentBundle = process.env.CURRENT_BUNDLE ?? "";
+              const sorted = [...groups.entries()].sort((a, b) => {
+                if (a[0] === currentBundle) return -1;
+                if (b[0] === currentBundle) return 1;
+                return b[1].newest - a[1].newest || b[0].localeCompare(a[0]);
+              });
+              for (const [, group] of sorted.slice(14)) {
+                for (const asset of group.assets) console.log(`${asset.id}\t${asset.name}`);
+              }
+            ' \
+            | while IFS=$'\t' read -r asset_id asset_name; do
+                test -n "$asset_id" || continue
+                echo "Deleting old rule-set asset: $asset_name"
+                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" </dev/null
+              done

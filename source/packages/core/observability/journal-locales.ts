@@ -211,7 +211,7 @@ export function journalPresentation(type: string, data: Data, language: Locale, 
   if (language === "ru") return { title: fallbackTitle, description: fallbackDescription };
   const template = titles[language][type] ?? type;
   const title = interpolate(template, data);
-  return { title, description: description(data, language, fallbackDescription) };
+  return { title, description: description(type, data, language, fallbackDescription) };
 }
 
 export function journalActor(label: string, language: Locale) {
@@ -231,11 +231,27 @@ const uaLabels: Record<Exclude<Locale, "ru">, Record<string, string>> = {
   fa: { "Неизвестный браузер": "مرورگر ناشناخته", "Неизвестная система": "سیستم‌عامل ناشناخته", "Другой браузер": "مرورگر دیگر" },
 };
 
-function description(data: Data, language: Exclude<Locale, "ru">, fallback: string) {
+function description(type: string, data: Data, language: Exclude<Locale, "ru">, fallback: string) {
   if (typeof data.connectionName === "string") return data.connectionName;
   if (data.browser || data.os) {
     const mapUa = (v: unknown) => typeof v === "string" ? (uaLabels[language][v] ?? v) : "";
     return [mapUa(data.browser), mapUa(data.os)].filter(Boolean).join(" · ");
+  }
+  if (type === "method.configured" || type === "method.reordered") {
+    const parts: string[] = [];
+    if (data.engine !== undefined && data.engine !== null && data.engine !== "") {
+      parts.push(engineName(data.engine));
+    }
+    if (typeof data.count === "number") {
+      parts.push(
+        language === "en"
+          ? `${data.count} ${data.count === 1 ? "method" : "methods"}`
+          : language === "zh-CN"
+            ? `${data.count} 种方式`
+            : `${data.count} روش`,
+      );
+    }
+    if (parts.length) return parts.join(" · ");
   }
   if (data.fromVersion !== undefined || data.previousVersion !== undefined || data.version !== undefined || data.toVersion !== undefined) {
     const from = data.fromVersion ?? data.previousVersion;
@@ -243,14 +259,26 @@ function description(data: Data, language: Exclude<Locale, "ru">, fallback: stri
     if (from !== undefined && to !== undefined) return `${from} → ${to}`;
     if (to !== undefined) return `${language === "en" ? "Version" : language === "zh-CN" ? "版本" : "نسخه"} ${to}`;
   }
-  if (typeof data.count === "number") {
-    return language === "en" ? `${data.count} sessions` : language === "zh-CN" ? `${data.count} 个会话` : `${data.count} نشست`;
+  if (type === "sessions.revoked_others" && typeof data.revoked === "number") {
+    return language === "en"
+      ? `${data.revoked} ${data.revoked === 1 ? "session" : "sessions"}`
+      : language === "zh-CN"
+        ? `${data.revoked} 个会话`
+        : `${data.revoked} نشست`;
   }
-  if (typeof data.usedPercent === "number") {
-    return `${data.usedPercent}%`;
+  if (typeof data.percent === "number") {
+    return language === "en"
+      ? `${data.percent}% used`
+      : language === "zh-CN"
+        ? `已使用 ${data.percent}%`
+        : `${data.percent}% مصرف شده`;
   }
-  if (typeof data.daysLeft === "number") {
-    return language === "en" ? `${data.daysLeft} days left` : language === "zh-CN" ? `剩余 ${data.daysLeft} 天` : `${data.daysLeft} روز باقی‌مانده`;
+  if (typeof data.days === "number") {
+    return language === "en"
+      ? `${data.days} ${data.days === 1 ? "day" : "days"} left`
+      : language === "zh-CN"
+        ? `剩余 ${data.days} 天`
+        : `${data.days} روز باقی‌مانده`;
   }
   if (typeof data.size === "number" || typeof data.encrypted === "boolean") {
     const encrypted = data.encrypted !== false;

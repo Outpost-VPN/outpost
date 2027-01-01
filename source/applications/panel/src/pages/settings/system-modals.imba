@@ -203,7 +203,7 @@ tag outpost-backup-modal
 				<div>
 					<h2> t('backup.download')
 					<p> t('backup.card.subtitle')
-				<button.outpost-modal-close type="button" @click=store.close aria-label=t('action.close')><outpost-icon name="x">
+				<button.outpost-modal-close type="button" disabled=busy @click=store.close aria-label=t('action.close')><outpost-icon name="x">
 			<div.outpost-modal-body>
 				<p> t('backup.includes')
 				<div.backup-domain>
@@ -242,7 +242,7 @@ tag outpost-backup-modal
 						<span> t('backup.password_note')
 			<footer.outpost-modal-footer>
 				<div.modal-actions>
-					<button.outpost-button.quiet type="button" @click=store.close> t('action.cancel')
+					<button.outpost-button.quiet type="button" disabled=busy @click=store.close> t('action.cancel')
 					<button.outpost-button type="submit" disabled=(busy or !valid?)> busy ? t('Создаём…') : t('Создать и скачать')
 
 	css self
@@ -262,48 +262,6 @@ tag outpost-backup-modal
 		.modal-status mt:16px c:var(--outpost-muted) fs:13px
 		.password-note d:flex ai:flex-start g:8px mt:14px c:var(--outpost-muted) fs:11px lh:1.45
 		.password-note outpost-icon mt:1px fl:0 0 auto c:var(--outpost-brand) fs:14px
-
-tag outpost-domain-modal
-	store = null
-	error = null
-
-	def reload
-		error = null
-		try
-			store.selected = {payload: {}}
-			store.confirmation = await store.api('POST', '/api/v1/operations/preview', {action: 'nginx.reload', payload: {}})
-			store.open('confirm')
-		catch issue
-			error = issue.message
-			imba.commit!
-
-	<self.outpost-modal-backdrop role="dialog" aria-modal="true" aria-label=t('Домен и TLS') tabindex="-1" @click.self=store.close>
-		<div.outpost-modal.domain-modal>
-			<header.outpost-modal-header>
-				<span.outpost-modal-mark><outpost-icon name="globe">
-				<div>
-					<h2> t('Домен и TLS')
-					<p> t('Публичный адрес и сертификат сервера.')
-				<button.outpost-modal-close type="button" @click=store.close aria-label=t('action.close')><outpost-icon name="x">
-			<div.outpost-modal-body>
-				<p> t('Публичный адрес задаётся при установке сервера. Здесь можно проверить текущую конфигурацию Nginx и перечитать её без остановки прокси-движков.')
-				<div.domain-facts>
-					<div><span> t('Домен'); <strong.technical> store.data.system.domain
-					<div><span> 'TLS'; <strong.success> store.data.system.tls.status == 'valid' ? t('Действителен') : t('Требует проверки')
-				if error
-					<div.outpost-error role="alert" [mt:14px]> error
-			<footer.outpost-modal-footer>
-				<div.modal-actions>
-					<button.outpost-button.quiet type="button" @click=store.close> t('Закрыть')
-					<button.outpost-button type="button" @click=reload> t('Проверить Nginx')
-
-	css self
-		.domain-modal w:min(620px,100%)
-		.domain-facts mt:22px bd:1px solid var(--outpost-line) rd:10px of:hidden
-		.domain-facts > div mih:58px d:flex ai:center jc:space-between g:20px p:0 15px bdt:1px solid var(--outpost-line) c:var(--outpost-muted) fs:14px
-		.domain-facts > div@first-child bdt:0
-		.domain-facts strong c:var(--outpost-text)
-		.domain-facts strong.success c:var(--outpost-success)
 
 tag outpost-token-modal
 	store = null

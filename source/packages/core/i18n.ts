@@ -799,6 +799,12 @@ const catalog: Record<string, Entry> = {
     "zh-CN": "无法准备更新：{reason}",
     fa: "آماده‌سازی به‌روزرسانی ممکن نشد: {reason}",
   },
+  "update.check_failed": {
+    ru: "Не удалось проверить обновления",
+    en: "Could not check for updates.",
+    "zh-CN": "无法检查更新。",
+    fa: "بررسی به‌روزرسانی‌ها ممکن نشد.",
+  },
   "update.version_invalid": {
     ru: "Некорректная версия Outpost",
     en: "Invalid Outpost version.",

@@ -64,9 +64,9 @@ const definitions: Record<string, EventDefinition> = {
   "connection.created": change("connections", "Подключение создано", connectionDescription),
   "connection.updated": change("connections", "Подключение изменено", connectionDescription),
   "connection.activated": change("connections", "Подключение готово", connectionDescription),
-  "connection.rotation_started": started("connections", "Перевыпуск credentials начат"),
+  "connection.rotation_started": started("connections", "Перевыпуск credentials начат", connectionDescription),
   "connection.rotated": change("connections", "Credentials перевыпущены", connectionDescription, true),
-  "connection.rotation_failed": failed("connections", "Не удалось перевыпустить credentials"),
+  "connection.rotation_failed": failed("connections", "Не удалось перевыпустить credentials", connectionDescription),
   "connection.suspended": change("connections", "Подключение приостановлено", connectionDescription, true),
   "connection.resumed": change("connections", "Подключение возобновлено", connectionDescription),
   "connection.archived": change("connections", "Подключение перенесено в архив", connectionDescription, true),
@@ -214,18 +214,29 @@ export class JournalService {
     const language = query.language ?? "ru";
     const term = query.q?.trim().toLocaleLowerCase(language) ?? "";
     const actorCache = new Map<string, string>();
-    if (!term && !query.before) {
+    if (!term) {
       const total = this.db.raw.query<{ count: number }, SqlValue[]>(`
         SELECT COUNT(*) AS count FROM events ${where}
       `).get(...values)?.count ?? 0;
+      let pageWhere = where;
+      let pageValues = values;
+      if (query.before) {
+        const cursor = this.db.raw.query<{ occurred_at: string; id: number }, [number]>(
+          "SELECT occurred_at, id FROM events WHERE id = ?",
+        ).get(query.before);
+        if (!cursor) return { events: [], total, next: null };
+        const pageClauses = [...clauses, "(events.occurred_at < ? OR (events.occurred_at = ? AND events.id < ?))"];
+        pageWhere = `WHERE ${pageClauses.join(" AND ")}`;
+        pageValues = [...values, cursor.occurred_at, cursor.occurred_at, cursor.id];
+      }
       const pageRows = this.db.raw.query<EventRow, SqlValue[]>(`
         SELECT events.*, audit_log.before_json, audit_log.after_json
         FROM events
         LEFT JOIN audit_log ON audit_log.id = events.audit_id
-        ${where}
+        ${pageWhere}
         ORDER BY events.occurred_at DESC, events.id DESC
         LIMIT ?
-      `).all(...values, limit + 1);
+      `).all(...pageValues, limit + 1);
       const hasMore = pageRows.length > limit;
       const events = pageRows.slice(0, limit).map((row) => this.render(row, language, actorCache));
       return {
@@ -243,11 +254,9 @@ export class JournalService {
       ORDER BY events.occurred_at DESC, events.id DESC
     `).all(...values).map((row) => this.render(row, language, actorCache));
 
-    const searched: JournalEvent[] = term
-      ? rows.filter((event) => searchable(event).toLocaleLowerCase(language).includes(term))
-      : rows;
+    const searched: JournalEvent[] = rows.filter((event) => searchable(event).toLocaleLowerCase(language).includes(term));
     const beforeIndex = query.before ? searched.findIndex((event) => event.id === query.before) : -1;
-    const available = beforeIndex >= 0 ? searched.slice(beforeIndex + 1) : searched;
+    const available = query.before ? (beforeIndex >= 0 ? searched.slice(beforeIndex + 1) : []) : searched;
     const events = available.slice(0, limit);
     return {
       events,

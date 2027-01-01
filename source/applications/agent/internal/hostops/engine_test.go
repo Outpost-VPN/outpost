@@ -79,3 +79,16 @@ func TestIsInsideDirRejectsParentSymlinkAndNonExistentNested(t *testing.T) {
 		t.Fatal("ValidDomain accepted IPv4")
 	}
 }
+
+func TestRenderNginxConfigSubstitutesAdminPath(t *testing.T) {
+	tmpl := "host=__DOMAIN__ ip=__PUBLIC_IP__ loc=^/(__ADMIN_PATH_SEGMENT__|app\\.js) x=__XHTTP_PATH__ g=__GRPC_SERVICE__"
+	got := RenderNginxConfig(tmpl, "vpn.example.com", "203.0.113.10", "/panel.v2", "/xhttp-secret", "grpc-secret")
+	want := "host=vpn.example.com ip=203.0.113.10 loc=^/(panel\\.v2|app\\.js) x=/xhttp-secret g=grpc-secret"
+	if got != want {
+		t.Fatalf("RenderNginxConfig() = %q, want %q", got, want)
+	}
+	def := RenderNginxConfig(tmpl, "vpn.example.com", "203.0.113.10", "", "/xhttp-secret", "grpc-secret")
+	if !strings.Contains(def, "loc=^/(admin|app\\.js)") {
+		t.Fatalf("default admin segment missing: %q", def)
+	}
+}

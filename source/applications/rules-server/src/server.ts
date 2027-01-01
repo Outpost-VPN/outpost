@@ -1,6 +1,7 @@
+import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { z } from "zod";
 import pkg from "../package.json";
-import { apiScopes, type ApiScope, type Principal, type RulesAuth } from "./auth";
+import { apiScopes, normalizeBasePath, type ApiScope, type Principal, type RulesAuth } from "./auth";
 import { handleRulesMcp } from "./mcp";
 import { RulesError, type RulesStore } from "./rules";
 import { renderUi } from "./ui";
@@ -38,6 +39,10 @@ function decodeParam(value: string) {
 }
 
 async function readJson(request: Request, maxBytes = 256 * 1024): Promise<unknown> {
+  const contentType = (request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
+  if (contentType !== "application/json") {
+    throw new RulesError(415, "Ожидался Content-Type: application/json");
+  }
   const length = Number(request.headers.get("content-length") ?? "");
   if (Number.isFinite(length) && length > maxBytes) throw new RulesError(413, "Запрос слишком большой");
   const text = await request.text();
@@ -47,6 +52,19 @@ async function readJson(request: Request, maxBytes = 256 * 1024): Promise<unknow
     return JSON.parse(text);
   } catch {
     throw new RulesError(400, "Ожидался корректный JSON");
+  }
+}
+
+function verifySameOrigin(request: Request, expectedOrigin: string) {
+  const reqOrigin = request.headers.get("origin");
+  if (reqOrigin !== null) {
+    if (reqOrigin.toLowerCase() !== expectedOrigin.toLowerCase()) {
+      throw new RulesError(403, "Запрос с другого источника запрещён");
+    }
+    return;
+  }
+  if (request.headers.get("sec-fetch-site") !== "same-origin") {
+    throw new RulesError(403, "Запрос с другого источника запрещён");
   }
 }
 
@@ -70,9 +88,9 @@ function requirePrincipal(principal: Principal | null, scope?: ApiScope, session
 }
 
 export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: RulesHandlerOptions) {
-  const rawBase = (opts.basePath ?? "").replace(/\/+$/, "");
-  const basePath = rawBase && !rawBase.startsWith("/") ? `/${rawBase}` : rawBase;
-  const secureCookie = opts.origin.startsWith("https://");
+  const origin = new URL(opts.origin).origin;
+  const basePath = normalizeBasePath(opts.basePath);
+  const secureCookie = origin.startsWith("https://");
   const version = opts.version ?? pkg.version;
 
   const cookiePath = basePath || "/";
@@ -95,7 +113,7 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
 
     try {
       if (path === "/healthz" && method === "GET") return json({ ok: true, version });
-      if (path === "/mcp") return await handleRulesMcp(request, auth, rules, opts.origin);
+      if (path === "/mcp") return await handleRulesMcp(request, auth, rules, origin);
 
       if (path === "/feed/v1/routes" && method === "GET") {
         const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || request.headers.get("x-real-ip") || null;
@@ -107,6 +125,9 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
       }
 
       const rawPrincipal = auth.authenticate(getCookie(request, cookieName), request.headers.get("authorization") ?? undefined);
+      if (method !== "GET" && method !== "HEAD" && rawPrincipal?.kind === "session") {
+        verifySameOrigin(request, origin);
+      }
       const principal: Principal | null = opts.demo && !rawPrincipal
         ? { kind: "session", id: "demo", actor: "owner", scopes: new Set(apiScopes) }
         : rawPrincipal;
@@ -119,16 +140,33 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
         return json(await auth.registrationOptions(body, principal));
       }
       if (path === "/api/auth/register/verify" && method === "POST") {
-        const body = z.object({ challengeId: z.string().uuid(), response: z.any() }).parse(await readJson(request));
-        const res = await auth.verifyRegistration(body.challengeId, body.response, request.headers.get("user-agent") ?? undefined);
+        const body = z.object({
+          challengeId: z.string().uuid(),
+          response: z.record(z.string(), z.unknown()),
+        }).parse(await readJson(request));
+        const res = await auth.verifyRegistration(
+          body.challengeId,
+          body.response as unknown as RegistrationResponseJSON,
+          request.headers.get("user-agent") ?? undefined,
+        );
         return json({ ok: true }, 200, { "set-cookie": sessionCookieHeader(res.sessionToken) });
       }
       if (path === "/api/auth/login/options" && method === "POST") {
         return json(await auth.loginOptions());
       }
       if (path === "/api/auth/login/verify" && method === "POST") {
-        const body = z.object({ challengeId: z.string().uuid(), response: z.any() }).parse(await readJson(request));
-        const res = await auth.verifyLogin(body.challengeId, body.response, request.headers.get("user-agent") ?? undefined);
+        const body = z.object({
+          challengeId: z.string().uuid(),
+          response: z.record(z.string(), z.unknown()).refine(
+            (r) => typeof r.id === "string" && r.id.length > 0,
+            "Некорректный ответ Passkey",
+          ),
+        }).parse(await readJson(request));
+        const res = await auth.verifyLogin(
+          body.challengeId,
+          body.response as unknown as AuthenticationResponseJSON,
+          request.headers.get("user-agent") ?? undefined,
+        );
         return json({ ok: true }, 200, { "set-cookie": sessionCookieHeader(res.sessionToken) });
       }
       if (path === "/api/auth/logout" && method === "POST") {

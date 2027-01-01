@@ -1,8 +1,32 @@
-import type { ConnectionMethod } from "@outpost/shared/connection-methods";
+import type { AwgProfile, ConnectionMethod } from "@outpost/shared/connection-methods";
+import { protocols } from "@outpost/shared/protocols";
 import type { Connection, ConnectionCredential } from "../models";
 import { config } from "../config";
 import { anytlsWrapperCredentials, hy2ObfsPassword, protocolCredential, sudokuKey, sudokuPathRoot } from "../connections/protocol-credentials";
-import { amneziaProxy } from "../engines/amneziawg";
+import { amneziaIdentity, amneziaOptions, amneziaPeer, publicKey } from "../engines/amneziawg";
+
+const GECKO_MIN_PACKET_SIZE = 512;
+const GECKO_MAX_PACKET_SIZE = 1200;
+
+export function hysteriaClientConfig(method: ConnectionMethod) {
+  const { settings } = method;
+  const obfs = settings.obfs === "salamander" || settings.obfs === "gecko" ? settings.obfs : undefined;
+  const obfsPassword = obfs ? hy2ObfsPassword(method.id) : undefined;
+  const minPacketSize = obfs === "gecko" ? GECKO_MIN_PACKET_SIZE : undefined;
+  const maxPacketSize = obfs === "gecko" ? GECKO_MAX_PACKET_SIZE : undefined;
+  const hopPorts = settings.hopPorts?.trim() || undefined;
+  const maxHopInterval = settings.maxHopInterval;
+  const minHopInterval = settings.minHopInterval ?? (maxHopInterval !== undefined ? Math.min(30, maxHopInterval) : 30);
+  return { obfs, obfsPassword, minPacketSize, maxPacketSize, hopPorts, minHopInterval, maxHopInterval };
+}
+
+export function amneziaProxy(credential: ConnectionCredential, serial: number, host: string, server = amneziaIdentity(), profile: AwgProfile = "legacy") {
+  const peer = amneziaPeer(credential, serial);
+  return { name: "AmneziaWG 3.1", type: "wireguard", server: host, port: protocols.amneziawg.port,
+    ip: peer.address.split("/")[0], "private-key": peer.privateKey, "public-key": publicKey(server.privateKey),
+    "pre-shared-key": peer.presharedKey, udp: true, mtu: 1280, "persistent-keepalive": 25,
+    "amnezia-wg-option": { version: 3, ...amneziaOptions(server.headerProtectionKey, profile) } };
+}
 
 export interface ClientEndpoint {
   connection: Pick<Connection, "name" | "serial">;
@@ -27,12 +51,13 @@ export function methodLink(method: ConnectionMethod, context: ClientEndpoint) {
   const suffix = protocol === "hysteria2" ? "Hysteria" : protocol === "xhttp" ? "XHTTP" : "gRPC";
   const label = encodeURIComponent(legacy ? `${context.connection.name} ${suffix}` : `${context.connection.name} · ${method.name}`);
   if (protocol === "hysteria2") {
+    const hy2 = hysteriaClientConfig(method);
     const query = new URLSearchParams({ sni: context.serverName, insecure: "0" });
-    if (settings.obfs === "salamander" || settings.obfs === "gecko") {
-      query.set("obfs", settings.obfs);
-      query.set("obfs-password", hy2ObfsPassword(method.id));
+    if (hy2.obfs && hy2.obfsPassword) {
+      query.set("obfs", hy2.obfs);
+      query.set("obfs-password", hy2.obfsPassword);
     }
-    if (settings.hopPorts) query.set("mport", settings.hopPorts);
+    if (hy2.hopPorts) query.set("mport", hy2.hopPorts);
     return `hysteria2://${encodeURIComponent(context.credentials.hysteria.password)}@${host}:${settings.port}/?${query.toString()}#${label}`;
   }
   const fp = settings.fingerprint === "none" ? "" : `&fp=${settings.fingerprint ?? "chrome"}`;
@@ -44,20 +69,22 @@ export function mihomoOutbound(method: ConnectionMethod, context: ClientEndpoint
   const { protocol, settings } = method;
   const credential = context.credentials;
   if (protocol === "hysteria2") {
-    const obfs = settings.obfs;
+    const hy2 = hysteriaClientConfig(method);
     return { name: method.name, type: "hysteria2", server: host, port: settings.port,
       password: credential.hysteria.password, sni: context.serverName, "skip-cert-verify": false, alpn: ["h3"],
-      ...(obfs === "salamander" || obfs === "gecko"
+      ...(hy2.obfs && hy2.obfsPassword
         ? {
-            obfs,
-            "obfs-password": hy2ObfsPassword(method.id),
-            ...(obfs === "gecko" ? { "obfs-min-packet-size": 512, "obfs-max-packet-size": 1200 } : {}),
+            obfs: hy2.obfs,
+            "obfs-password": hy2.obfsPassword,
+            ...(hy2.minPacketSize !== undefined && hy2.maxPacketSize !== undefined
+              ? { "obfs-min-packet-size": hy2.minPacketSize, "obfs-max-packet-size": hy2.maxPacketSize }
+              : {}),
           }
         : {}),
-      ...(settings.hopPorts
+      ...(hy2.hopPorts
         ? {
-            ports: settings.hopPorts.trim(),
-            "hop-interval": settings.minHopInterval ?? (settings.maxHopInterval !== undefined ? Math.min(30, settings.maxHopInterval) : 30),
+            ports: hy2.hopPorts,
+            "hop-interval": hy2.minHopInterval,
           }
         : {}) };
   }
@@ -125,26 +152,26 @@ export function singBoxOutbound(method: ConnectionMethod, context: ClientEndpoin
   const fingerprint = settings.fingerprint ?? "chrome";
   const secure = { ...tls, ...(fingerprint !== "none" ? { utls: { enabled: true, fingerprint } } : {}) };
   if (protocol === "hysteria2") {
-    const obfs = settings.obfs;
+    const hy2 = hysteriaClientConfig(method);
     const { server_port: _port, ...withoutPort } = base;
-    const maxInterval = settings.maxHopInterval;
-    const minInterval = settings.minHopInterval ?? (maxInterval !== undefined ? Math.min(30, maxInterval) : 30);
     return {
-      ...(settings.hopPorts
+      ...(hy2.hopPorts
         ? {
             ...withoutPort,
-            server_ports: [settings.hopPorts.trim().replace("-", ":")],
-            hop_interval: `${minInterval}s`,
-            ...(maxInterval && maxInterval > minInterval ? { hop_interval_max: `${maxInterval}s` } : {}),
+            server_ports: [hy2.hopPorts.replace("-", ":")],
+            hop_interval: `${hy2.minHopInterval}s`,
+            ...(hy2.maxHopInterval && hy2.maxHopInterval > hy2.minHopInterval ? { hop_interval_max: `${hy2.maxHopInterval}s` } : {}),
           }
         : base),
       password: context.credentials.hysteria.password,
-      ...(obfs === "salamander" || obfs === "gecko"
+      ...(hy2.obfs && hy2.obfsPassword
         ? {
             obfs: {
-              type: obfs,
-              password: hy2ObfsPassword(method.id),
-              ...(obfs === "gecko" ? { min_packet_size: 512, max_packet_size: 1200 } : {}),
+              type: hy2.obfs,
+              password: hy2.obfsPassword,
+              ...(hy2.minPacketSize !== undefined && hy2.maxPacketSize !== undefined
+                ? { min_packet_size: hy2.minPacketSize, max_packet_size: hy2.maxPacketSize }
+                : {}),
             },
           }
         : {}),

@@ -26,11 +26,55 @@ const mime: Record<string, string> = {
 	".xml": "application/xml; charset=utf-8",
 };
 
+interface RedirectRule {
+	from: string;
+	to: string;
+	status: number;
+	splat: boolean;
+	prefix: string;
+}
+
+async function loadRedirects(rootDir: string): Promise<RedirectRule[]> {
+	const file = Bun.file(join(rootDir, "_redirects"));
+	if (!await file.exists()) return [];
+	const text = await file.text();
+	const rules: RedirectRule[] = [];
+	for (const rawLine of text.split(/\r?\n/)) {
+		const line = rawLine.trim();
+		if (!line || line.startsWith("#")) continue;
+		const [from, to, rawStatus] = line.split(/\s+/);
+		const status = rawStatus ? Number(rawStatus) : 302;
+		if (!from || !to || !Number.isInteger(status) || status < 300 || status >= 400) continue;
+		const splat = from.endsWith("/*");
+		rules.push({ from, to, status, splat, prefix: splat ? from.slice(0, -1) : from });
+	}
+	return rules;
+}
+
+function matchRedirect(rules: RedirectRule[], pathname: string, search: string): Response | null {
+	for (const rule of rules) {
+		if (rule.splat) {
+			if (pathname.startsWith(rule.prefix)) {
+				const target = rule.to.replace(":splat", pathname.slice(rule.prefix.length));
+				const safeTarget = target.startsWith("/") ? `/${target.replace(/^\/+/, "")}` : `/${target}`;
+				return new Response(null, { status: rule.status, headers: { location: `${safeTarget}${search}` } });
+			}
+		} else if (pathname === rule.from) {
+			return new Response(null, { status: rule.status, headers: { location: `${rule.to}${search}` } });
+		}
+	}
+	return null;
+}
+
+const redirects = await loadRedirects(dist);
+
 const server = Bun.serve({
 	port,
 	hostname,
 	async fetch(request) {
 		const url = new URL(request.url);
+		const redirect = matchRedirect(redirects, url.pathname, url.search);
+		if (redirect) return redirect;
 		let decoded: string;
 		try {
 			decoded = decodeURIComponent(url.pathname);

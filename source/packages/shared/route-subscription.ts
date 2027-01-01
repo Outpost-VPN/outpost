@@ -3,6 +3,26 @@ import { z } from "zod";
 export const routeActions = ["DIRECT", "PROXY", "BLOCK"] as const;
 export const routeMatchers = ["DOMAIN", "SUFFIX", "IP_CIDR", "GEOSITE", "GEOIP"] as const;
 
+export const localNetworks: readonly string[] = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
+const dnsLabel = String.raw`[\p{L}0-9](?:[\p{L}0-9-]{0,61}[\p{L}0-9])?`;
+export const domainPattern = new RegExp(`^${dnsLabel}(?:\\.${dnsLabel})+$`, "u");
+export const suffixPattern = new RegExp(`^${dnsLabel}(?:\\.${dnsLabel})*$`, "u");
+
+export function normalizeRouteRuleValue(matcher: string, raw: string): string {
+  let value = raw.trim().toLowerCase();
+  if (matcher === "SUFFIX" && value !== "*") value = value.replace(/^\./, "");
+  return value;
+}
+
+export function routeRuleIdentity(rule: { matcher: string; value: string }): string {
+  return `${rule.matcher}\u0000${normalizeRouteRuleValue(rule.matcher, rule.value)}`;
+}
+
+export function isSystemRouteRule(matcher: string, value: string): boolean {
+  const normalized = normalizeRouteRuleValue(matcher, value);
+  return (matcher === "SUFFIX" && normalized === "*") || (matcher === "IP_CIDR" && localNetworks.includes(normalized));
+}
+
 export const routeRuleActionSchema = z.enum(routeActions);
 export const routeRuleMatcherSchema = z.enum(routeMatchers);
 

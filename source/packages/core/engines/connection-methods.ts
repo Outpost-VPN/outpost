@@ -1,7 +1,7 @@
 import { engineIds, isEngine, type EngineId } from "@outpost/shared/engines";
 import { defaultMethods, methodInputSchema, engineCapabilities, managedEdge, methodNetworks, methodSettings, parsePortRange, singletonEngine, type ConnectionMethod, type MethodSettings } from "@outpost/shared/connection-methods";
 import { protocols } from "@outpost/shared/protocols";
-import { publicAddress } from "@outpost/diagnostics/probes";
+import { publicAddress } from "@outpost/shared/diagnostics";
 import { isIP } from "node:net";
 import type { OutpostDatabase } from "../db/database";
 import { config } from "../config";
@@ -243,16 +243,20 @@ export class ConnectionMethodService extends ConnectionMethodStore {
   private async commit(before: ConnectionMethod[], next: ConnectionMethod[], actor: string, engine?: EngineId) {
     if (engine) await this.apply(engine, next);
     try {
-      this.db.raw.transaction(() => {
-        this.replace(next);
-        const auditId = this.db.audit({ actor, action: engine ? "methods.configure" : "methods.reorder", resource: "connection_methods", before, after: next });
-        new JournalService(this.db).record(engine ? "method.configured" : "method.reordered", {
-          actor, auditId, source: engine ?? "engines", subjectType: "connection_methods", data: { engine, count: next.length },
-        });
-      })();
+      this.replace(next);
     } catch (error) {
       if (engine) {
-        try { await this.apply(engine, before); } catch {}
+        try {
+          await this.apply(engine, before);
+        } catch (rollbackError) {
+          console.error(`Failed to roll back ${engine} configuration after database error`, rollbackError);
+          throw new ServiceError(
+            500,
+            `Failed to persist connection methods and failed to roll back ${engine} configuration`,
+            { error: String(error), rollbackError: String(rollbackError) },
+            "method.rollback_failed",
+          );
+        }
       }
       throw error;
     }
@@ -265,10 +269,24 @@ export class ConnectionMethodService extends ConnectionMethodStore {
         try {
           this.replace(before);
           await this.apply(engine, before);
-        } catch {}
+        } catch (rollbackError) {
+          console.error(`Failed to roll back ${engine} methods and NAT after refresh error`, rollbackError);
+          throw new ServiceError(
+            500,
+            `Failed to refresh NAT rules and failed to roll back ${engine} configuration`,
+            { error: String(error), rollbackError: String(rollbackError) },
+            "method.rollback_failed",
+          );
+        }
         throw error;
       }
     }
+    this.db.raw.transaction(() => {
+      const auditId = this.db.audit({ actor, action: engine ? "methods.configure" : "methods.reorder", resource: "connection_methods", before, after: next });
+      new JournalService(this.db).record(engine ? "method.configured" : "method.reordered", {
+        actor, auditId, source: engine ?? "engines", subjectType: "connection_methods", data: { engine, count: next.length },
+      });
+    })();
   }
 
   private natChanged(engine: EngineId, before: readonly ConnectionMethod[], next: readonly ConnectionMethod[]) {

@@ -2,7 +2,7 @@
 Description=Outpost managed listener ingress
 Requires=ufw.service
 After=ufw.service
-Before=hysteria-server.service xray.service outpost-mihomo.service outpost-sing-box.service outpost-amneziawg.service
+Before=outpost.service hysteria-server.service xray.service outpost-mihomo.service outpost-sing-box.service outpost-amneziawg.service
 
 [Service]
 Type=oneshot

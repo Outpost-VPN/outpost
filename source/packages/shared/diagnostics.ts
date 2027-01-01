@@ -1,4 +1,20 @@
+import { BlockList, isIP } from "node:net";
 import {z} from "zod";
+import addressPolicy from "../../applications/agent/internal/policy/public-addresses.json";
+
+const blocked = new BlockList();
+const globalV6 = new BlockList();
+for (const prefix of addressPolicy.blocked) {
+  const [address, bits] = prefix.split("/");
+  blocked.addSubnet(address!, Number(bits), isIP(address!) === 6 ? "ipv6" : "ipv4");
+}
+const [globalAddress, globalBits] = addressPolicy.ipv6Global.split("/");
+globalV6.addSubnet(globalAddress!, Number(globalBits), "ipv6");
+
+export function publicAddress(address: string) {
+  const family = isIP(address);
+  return family === 4 ? !blocked.check(address, "ipv4") : family === 6 && globalV6.check(address, "ipv6") && !blocked.check(address, "ipv6");
+}
 
 const defaultTarget = "https://speed.cloudflare.com/__down?bytes=8388608";
 export const diagnosticSchema = z.object({

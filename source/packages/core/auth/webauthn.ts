@@ -109,6 +109,13 @@ export class AuthService {
       timezone: z.string().trim().min(1).max(80).optional(),
       language: z.enum(locales).optional(),
     }).strict().refine((value) => value.timezone !== undefined || value.language !== undefined).parse(input);
+    if (data.timezone !== undefined) {
+      try {
+        new Intl.DateTimeFormat(undefined, { timeZone: data.timezone });
+      } catch {
+        throw new ServiceError(400, "Укажите корректный часовой пояс");
+      }
+    }
     const timestamp = now();
     const updated = { ...owner, ...data };
     this.db.raw.query("UPDATE owners SET timezone = ?, language = ?, updated_at = ? WHERE id = ?")
@@ -170,16 +177,25 @@ export class AuthService {
   }
 
   async finishRegistration(challengeId: string, response: RegistrationResponseJSON, userAgent?: string) {
+    if (!response || typeof response !== "object" || typeof response.id !== "string" || response.id.length === 0) {
+      throw new ServiceError(400, "Passkey не прошёл проверку", undefined, "auth.passkey_verification_failed");
+    }
     const challenge = this.challenge(challengeId, "registration");
     const context = registrationChallengeContext.parse(challenge.context);
     this.verifyRegistrationAuthority(context);
-    const verification = await this.registrationVerifier({
-      response,
-      expectedChallenge: challenge.challenge,
-      expectedOrigin: config.origin,
-      expectedRPID: config.rpID,
-      requireUserVerification: true,
-    });
+    let verification: Awaited<ReturnType<RegistrationVerifier>>;
+    try {
+      verification = await this.registrationVerifier({
+        response,
+        expectedChallenge: challenge.challenge,
+        expectedOrigin: config.origin,
+        expectedRPID: config.rpID,
+        requireUserVerification: true,
+      });
+    } catch (error) {
+      if (error instanceof ServiceError) throw error;
+      throw new ServiceError(400, "Passkey не прошёл проверку", undefined, "auth.passkey_verification_failed");
+    }
     if (!verification.verified || !verification.registrationInfo) throw new ServiceError(400, "Passkey не прошёл проверку", undefined, "auth.passkey_verification_failed");
     const info = verification.registrationInfo;
     const timestamp = now();
@@ -191,25 +207,33 @@ export class AuthService {
         this.db.raw.query("INSERT INTO owners (id, timezone, language, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
           .run(context.ownerId, context.timezone, context.language, timestamp, timestamp);
       }
-      this.db.raw.query(`
-        INSERT INTO passkeys (id, owner_id, public_key, counter, transports_json, device_type, backed_up, created_at, label)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        info.credential.id,
-        context.ownerId,
-        info.credential.publicKey,
-        info.credential.counter,
-        JSON.stringify(info.credential.transports ?? []),
-        info.credentialDeviceType,
-        info.credentialBackedUp ? 1 : 0,
-        timestamp,
-        invitation?.name ?? null,
-      );
+      try {
+        this.db.raw.query(`
+          INSERT INTO passkeys (id, owner_id, public_key, counter, transports_json, device_type, backed_up, created_at, label)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          info.credential.id,
+          context.ownerId,
+          info.credential.publicKey,
+          info.credential.counter,
+          JSON.stringify(info.credential.transports ?? []),
+          info.credentialDeviceType,
+          info.credentialBackedUp ? 1 : 0,
+          timestamp,
+          invitation?.name ?? null,
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.includes("passkeys.id") && /UNIQUE|PRIMARY KEY|CONSTRAINT/i.test(message)) {
+          throw new ServiceError(409, "Этот passkey уже зарегистрирован");
+        }
+        throw error;
+      }
       this.consumeChallenge(challengeId, "registration");
       if (context.authority === "claim") this.db.setSetting(grantKeys.claim, null);
       if (context.authority === "recovery") this.db.setSetting(grantKeys.recovery, null);
       if (invitation) this.db.raw.query("UPDATE owner_invitations SET consumed_at = ? WHERE id = ?").run(timestamp, invitation.id);
-      return this.createSession(context.ownerId, userAgent, info.credential.id);
+      return context.authority === "session" ? null : this.createSession(context.ownerId, userAgent, info.credential.id);
     })();
     const auditId = this.db.audit({ actor: context.ownerId, action: "auth.passkey.register", resource: "passkey", resourceId: info.credential.id });
     this.journal.record("passkey.registered", {
@@ -238,23 +262,32 @@ export class AuthService {
   }
 
   async finishAuthentication(challengeId: string, response: AuthenticationResponseJSON, userAgent?: string) {
+    if (!response || typeof response !== "object" || typeof response.id !== "string" || response.id.length === 0) {
+      throw new ServiceError(401, "Не удалось подтвердить passkey", undefined, "auth.passkey_confirm_failed");
+    }
     const challenge = this.challenge(challengeId, "authentication");
     const context = z.object({ ownerId: z.string().uuid() }).parse(challenge.context);
     const passkey = this.db.raw.query<PasskeyRow, string>("SELECT * FROM passkeys WHERE id = ?").get(response.id);
     if (!passkey || passkey.owner_id !== context.ownerId) throw new ServiceError(401, "Passkey не зарегистрирован", undefined, "auth.passkey_not_registered");
-    const verification = await verifyAuthenticationResponse({
-      response,
-      expectedChallenge: challenge.challenge,
-      expectedOrigin: config.origin,
-      expectedRPID: config.rpID,
-      credential: {
-        id: passkey.id,
-        publicKey: new Uint8Array(passkey.public_key),
-        counter: passkey.counter,
-        transports: JSON.parse(passkey.transports_json),
-      },
-      requireUserVerification: true,
-    });
+    let verification: Awaited<ReturnType<typeof verifyAuthenticationResponse>>;
+    try {
+      verification = await verifyAuthenticationResponse({
+        response,
+        expectedChallenge: challenge.challenge,
+        expectedOrigin: config.origin,
+        expectedRPID: config.rpID,
+        credential: {
+          id: passkey.id,
+          publicKey: new Uint8Array(passkey.public_key),
+          counter: passkey.counter,
+          transports: JSON.parse(passkey.transports_json),
+        },
+        requireUserVerification: true,
+      });
+    } catch (error) {
+      if (error instanceof ServiceError) throw error;
+      throw new ServiceError(401, "Не удалось подтвердить passkey", undefined, "auth.passkey_confirm_failed");
+    }
     if (!verification.verified) throw new ServiceError(401, "Не удалось подтвердить passkey", undefined, "auth.passkey_confirm_failed");
     const session = this.db.raw.transaction(() => {
       const updated = this.db.raw.query("UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ? AND owner_id = ? AND counter = ?")
@@ -295,7 +328,8 @@ export class AuthService {
     `).get(hashToken(token));
     if (!api || (api.expires_at && api.expires_at <= now())) return null;
     this.db.raw.query("UPDATE api_tokens SET last_used_at = ? WHERE id = ?").run(now(), api.id);
-    return { id: `token:${api.id}`, timezone: "UTC", language: "en" as Locale, scopes: JSON.parse(api.scopes_json) as string[] };
+    const owner = this.owner();
+    return { id: `token:${api.id}`, timezone: owner?.timezone ?? "UTC", language: "en" as Locale, scopes: JSON.parse(api.scopes_json) as string[] };
   }
 
   logout(token?: string) {

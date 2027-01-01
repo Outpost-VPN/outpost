@@ -214,13 +214,17 @@ func execute(ctx context.Context, request policy.Request) (string, error) {
 		output, err := exec.CommandContext(ctx, "/opt/outpost/engines/amneziawg/current/awg", "show", "outpost-awg", "transfer").CombinedOutput()
 		return string(output), err
 	case "service.restart":
-		return run("systemctl", "restart", request.Payload["service"].(string))
+		service := request.Payload["service"].(string)
+		if service == "outpost" {
+			return run("systemd-run", "--on-active=1s", "--collect", "--quiet", "/bin/systemctl", "restart", "outpost")
+		}
+		return run("systemctl", "restart", service)
 	case "service.start":
 		return run("systemctl", "start", request.Payload["service"].(string))
 	case "service.stop":
 		return run("systemctl", "stop", request.Payload["service"].(string))
 	case "nginx.reload":
-		if output, err := run("nginx", "-t"); err != nil {
+		if output, err := run("systemd-run", "--wait", "--collect", "--pipe", "--quiet", "/usr/sbin/nginx", "-t"); err != nil {
 			return output, err
 		}
 		return run("systemctl", "reload", "nginx")
@@ -283,16 +287,13 @@ func execute(ctx context.Context, request policy.Request) (string, error) {
 		if !hostops.IsInsideDir(hostops.RuntimeDir, source) {
 			return "", errors.New("source path is outside runtime directory")
 		}
-		if err := hostops.RequireRegularFile(source); err != nil {
-			return "", err
-		}
 		stageDir, err := hostops.CreateRootTempDir("xray-add.")
 		if err != nil {
 			return "", err
 		}
 		defer os.RemoveAll(stageDir)
 		stagedSource := filepath.Join(stageDir, "add.json")
-		if err := hostops.AtomicCopyFile(source, stagedSource, 0600, "root", "root"); err != nil {
+		if err := hostops.CopyRegularBeneath(hostops.RuntimeDir, source, stagedSource, 0600); err != nil {
 			return "", err
 		}
 		installed, err := installXrayConfig(ctx, request.Payload["rendered"].(string))
@@ -453,18 +454,18 @@ func restoreBackup(ctx context.Context, archive, restoreID, passphrase string) (
 	if !hostops.IsInsideDir(hostops.IncomingDir, archive) {
 		return "", errors.New("backup archive is outside incoming directory")
 	}
-	defer os.Remove(archive)
+	defer func() { _ = hostops.RemoveBeneath(hostops.IncomingDir, archive) }()
 	if err := hostops.EnsureRootStagingDir(); err != nil {
 		return "", err
 	}
 	plain := filepath.Join(hostops.StagingDir, "restore-"+restoreID+".plain.tar")
 	_ = os.Remove(plain)
 	if passphrase != "" {
-		if err := hostops.DecryptAgeFile(archive, plain, passphrase); err != nil {
+		if err := hostops.DecryptAgeFileBeneath(hostops.IncomingDir, archive, plain, passphrase); err != nil {
 			return "", err
 		}
 	} else {
-		if err := hostops.AtomicCopyFile(archive, plain, 0600, "root", "root"); err != nil {
+		if err := hostops.CopyRegularBeneath(hostops.IncomingDir, archive, plain, 0600); err != nil {
 			return "", err
 		}
 	}
@@ -488,19 +489,16 @@ func installXrayConfig(ctx context.Context, source string) (string, error) {
 	if !hostops.IsInsideDir(hostops.RuntimeDir, source) {
 		return "", errors.New("rendered config path is outside runtime directory")
 	}
-	if err := hostops.RequireRegularFile(source); err != nil {
-		return "", fmt.Errorf("could not inspect rendered config: %w", err)
-	}
 	stageDir, err := hostops.CreateRootTempDir("xray-sync.")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(stageDir)
 	staged := filepath.Join(stageDir, "xray.json")
-	if err := hostops.AtomicCopyFile(source, staged, 0600, "root", "root"); err != nil {
+	if err := hostops.CopyRegularBeneath(hostops.RuntimeDir, source, staged, 0600); err != nil {
 		return "", fmt.Errorf("could not stage rendered config: %w", err)
 	}
-	if out, err := hostops.RunCmd(ctx, "/opt/outpost/engines/xray/current/xray", "run", "-test", "-config", staged); err != nil {
+	if out, err := hostops.ValidateEngineConfig(ctx, "xray", staged); err != nil {
 		return out, fmt.Errorf("rendered xray config failed validation: %w", err)
 	}
 	if err := hostops.AtomicCopyFile(staged, "/etc/outpost/engines/xray.json", 0640, "root", "outpost"); err != nil {

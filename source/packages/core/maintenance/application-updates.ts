@@ -164,7 +164,10 @@ export class ApplicationUpdateService {
     if (this.checking) await this.checking;
     let stored = this.stored();
     if (stored.current !== this.current || stored.channel !== this.channel() || !stored.release) {
-      await this.check(actor);
+      if (!this.checking) {
+        this.checking = this.discover(actor).finally(() => { this.checking = null; });
+      }
+      await this.checking;
       stored = this.stored();
     }
     if (!stored.release || !stored.available || compareVersions(stored.release.version, this.current) <= 0) {

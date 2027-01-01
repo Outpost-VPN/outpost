@@ -40,62 +40,98 @@ func ExportBackupPlainWithPerm(ctx context.Context, output string, mode fs.FileM
 	if output == "" {
 		return "", errors.New("output path is required")
 	}
-	if !IsInsideDir(DataDir, output) {
-		return "", errors.New("Output must be inside /var/lib/outpost")
+	cleanOutput := filepath.Clean(output)
+	parentDir := filepath.Dir(cleanOutput)
+	if parentDir != BackupsDir && parentDir != DataDir {
+		return "", errors.New("Output must be directly inside /var/lib/outpost/backups or /var/lib/outpost")
 	}
-	if err := EnsureDir(filepath.Dir(output), 0700, "outpost", "outpost"); err != nil {
-		return "", err
+	if parentDir == BackupsDir && !DirExists(BackupsDir) {
+		if err := EnsureDir(BackupsDir, 0700, "outpost", "outpost"); err != nil {
+			return "", err
+		}
 	}
-	return exportBackupPlainToPath(ctx, output, mode, groupName)
-}
-
-func exportBackupPlainToPath(ctx context.Context, output string, mode fs.FileMode, groupName string) (string, error) {
-	backupTmp, err := CreateRootTempDir("backup.")
+	backupTmp, err := stageBackupSnapshot(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(backupTmp)
 
-	if _, err := SQLiteExec(ctx, DatabasePath, "PRAGMA wal_checkpoint(TRUNCATE);"); err != nil {
+	if err := AtomicWriteFileBeneath(parentDir, cleanOutput, mode, "root", groupName, func(f *os.File) error {
+		return writeBackupTarTo(backupTmp, f)
+	}); err != nil {
 		return "", err
 	}
+	return cleanOutput, nil
+}
+
+func backupDatabaseAsOutpost(ctx context.Context, destPath string) error {
+	if _, err := SQLiteExecAsOutpost(ctx, DatabasePath, "PRAGMA wal_checkpoint(TRUNCATE);"); err != nil {
+		return err
+	}
+	if err := EnsureDir(SnapshotsDir, 0700, "outpost", "outpost"); err != nil {
+		return err
+	}
+	suffix, err := randomHex(8)
+	if err != nil {
+		return err
+	}
+	tmpSnap := filepath.Join(SnapshotsDir, ".backup-"+suffix+".sqlite")
+	defer func() { _ = RemoveBeneath(SnapshotsDir, tmpSnap) }()
+	if err := SQLiteBackupAsOutpost(ctx, DatabasePath, tmpSnap); err != nil {
+		return err
+	}
+	return CopyRegularBeneath(SnapshotsDir, tmpSnap, destPath, 0600)
+}
+
+func stageBackupSnapshot(ctx context.Context) (string, error) {
+	backupTmp, err := CreateRootTempDir("backup.")
+	if err != nil {
+		return "", err
+	}
+	cleanup := func() { _ = os.RemoveAll(backupTmp) }
+
 	sqliteDest := filepath.Join(backupTmp, "outpost.sqlite")
-	if err := SQLiteBackup(ctx, DatabasePath, sqliteDest); err != nil {
-		return "", err
-	}
-	if err := os.Chmod(sqliteDest, 0600); err != nil {
+	if err := backupDatabaseAsOutpost(ctx, sqliteDest); err != nil {
+		cleanup()
 		return "", err
 	}
 
 	if err := copyFileRaw(MasterKeyPath, filepath.Join(backupTmp, "master.key"), 0600); err != nil {
+		cleanup()
 		return "", err
 	}
 	enginesTmp := filepath.Join(backupTmp, "config", "engines")
 	if err := os.MkdirAll(enginesTmp, 0700); err != nil {
+		cleanup()
 		return "", err
 	}
 	if err := copyFileRaw(EnvFile, filepath.Join(backupTmp, "config", "outpost.env"), 0600); err != nil {
+		cleanup()
 		return "", err
 	}
 
 	engineIDs, err := ListEngines(ctx, OutpostctlBin, "--all")
 	if err != nil {
+		cleanup()
 		return "", err
 	}
 	for _, id := range engineIDs {
 		info, err := GetEngineInfo(ctx, OutpostctlBin, id)
 		if err != nil {
+			cleanup()
 			return "", err
 		}
 		src := filepath.Join(EnginesEtcDir, info.ConfigFile)
 		if FileExists(src) {
 			if err := copyFileRaw(src, filepath.Join(enginesTmp, info.ConfigFile), 0600); err != nil {
+				cleanup()
 				return "", err
 			}
 		}
 	}
 
 	if err := copyFileRaw(NginxSitePath, filepath.Join(backupTmp, "nginx.conf"), 0600); err != nil {
+		cleanup()
 		return "", err
 	}
 	manifestBytes, err := json.Marshal(backupManifest{
@@ -103,109 +139,82 @@ func exportBackupPlainToPath(ctx context.Context, output string, mode fs.FileMod
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
+		cleanup()
 		return "", err
 	}
 	if err := os.WriteFile(filepath.Join(backupTmp, "manifest.json"), append(manifestBytes, '\n'), 0600); err != nil {
+		cleanup()
 		return "", err
 	}
-
-	tmpArchive := output + ".tmp"
-	if err := writeBackupTar(backupTmp, tmpArchive, mode, groupName); err != nil {
-		_ = os.Remove(tmpArchive)
-		return "", err
-	}
-	if err := os.Rename(tmpArchive, output); err != nil {
-		_ = os.Remove(tmpArchive)
-		return "", err
-	}
-	return output, nil
+	return backupTmp, nil
 }
 
 func ExportBackup(ctx context.Context, output, passphrase string, mode fs.FileMode, groupName string) (string, error) {
 	if err := RequireRoot(); err != nil {
 		return "", err
 	}
-	if !IsInsideDir(DataDir, output) {
-		return "", errors.New("Output must be inside /var/lib/outpost")
+	cleanOutput := filepath.Clean(output)
+	parentDir := filepath.Dir(cleanOutput)
+	if parentDir != BackupsDir && parentDir != DataDir {
+		return "", errors.New("Output must be directly inside /var/lib/outpost/backups or /var/lib/outpost")
 	}
 	if len(passphrase) < 12 || len(passphrase) > 200 {
 		return "", errors.New("passphrase must contain 12 to 200 characters")
 	}
-	if err := EnsureDir(filepath.Dir(output), 0700, "outpost", "outpost"); err != nil {
+	if parentDir == BackupsDir && !DirExists(BackupsDir) {
+		if err := EnsureDir(BackupsDir, 0700, "outpost", "outpost"); err != nil {
+			return "", err
+		}
+	}
+	backupTmp, err := stageBackupSnapshot(ctx)
+	if err != nil {
 		return "", err
 	}
+	defer os.RemoveAll(backupTmp)
+
 	stageDir, err := CreateRootTempDir("backup-enc.")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(stageDir)
 	plain := filepath.Join(stageDir, "backup.tar")
-	if _, err := exportBackupPlainToPath(ctx, plain, 0600, ""); err != nil {
+	plainFile, err := os.OpenFile(plain, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
 		return "", err
 	}
+	if err := writeBackupTarTo(backupTmp, plainFile); err != nil {
+		_ = plainFile.Close()
+		return "", err
+	}
+	if err := plainFile.Close(); err != nil {
+		return "", err
+	}
+
 	in, err := os.OpenFile(plain, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return "", err
 	}
 	defer in.Close()
 
-	temporary := output + ".tmp"
-	_ = os.Remove(temporary)
-	file, err := os.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return "", err
-	}
-	cleanup := func() {
-		_ = file.Close()
-		_ = os.Remove(temporary)
-	}
 	recipient, err := age.NewScryptRecipient(passphrase)
 	if err != nil {
-		cleanup()
 		return "", err
 	}
 	recipient.SetWorkFactor(18)
-	writer, err := age.Encrypt(file, recipient)
-	if err != nil {
-		cleanup()
-		return "", err
-	}
-	if _, err := io.Copy(writer, in); err != nil {
-		cleanup()
-		return "", err
-	}
-	if err := writer.Close(); err != nil {
-		cleanup()
-		return "", err
-	}
-	if groupName != "" {
-		gid, err := LookupGroupGID(groupName)
+
+	if err := AtomicWriteFileBeneath(parentDir, cleanOutput, mode, "root", groupName, func(file *os.File) error {
+		writer, err := age.Encrypt(file, recipient)
 		if err != nil {
-			cleanup()
-			return "", err
+			return err
 		}
-		if err := file.Chown(-1, gid); err != nil {
-			cleanup()
-			return "", err
+		if _, err := io.Copy(writer, in); err != nil {
+			return err
 		}
-	}
-	if err := file.Chmod(mode); err != nil {
-		cleanup()
+		return writer.Close()
+	}); err != nil {
 		return "", err
 	}
-	if err := file.Sync(); err != nil {
-		cleanup()
-		return "", err
-	}
-	if err := file.Close(); err != nil {
-		_ = os.Remove(temporary)
-		return "", err
-	}
-	if err := os.Rename(temporary, output); err != nil {
-		_ = os.Remove(temporary)
-		return "", err
-	}
-	return output, nil
+	return cleanOutput, nil
 }
 
 func DecryptAgeFile(src, dst, passphrase string) error {
@@ -221,47 +230,10 @@ func DecryptAgeFile(src, dst, passphrase string) error {
 	if !info.Mode().IsRegular() {
 		return errors.New("backup archive must be a regular file")
 	}
-	identity, err := age.NewScryptIdentity(passphrase)
-	if err != nil {
-		return err
-	}
-	decrypted, err := age.Decrypt(in, identity)
-	if err != nil {
-		return errors.New("backup passphrase is incorrect or the archive is damaged")
-	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	written, err := io.Copy(out, io.LimitReader(decrypted, maxBackupTotalBytes+1))
-	if err != nil {
-		_ = out.Close()
-		_ = os.Remove(dst)
-		return err
-	}
-	if written > maxBackupTotalBytes {
-		_ = out.Close()
-		_ = os.Remove(dst)
-		return errors.New("decrypted backup exceeds maximum allowed size")
-	}
-	if err := out.Sync(); err != nil {
-		_ = out.Close()
-		_ = os.Remove(dst)
-		return err
-	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(dst)
-		return err
-	}
-	return nil
+	return decryptAgeReader(in, dst, passphrase)
 }
 
-func writeBackupTar(root, dest string, mode fs.FileMode, groupName string) error {
-	_ = os.Remove(dest)
-	out, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
+func writeBackupTarTo(root string, out *os.File) error {
 	tw := tar.NewWriter(out)
 	entries := []string{"manifest.json", "outpost.sqlite", "master.key", "config", "nginx.conf"}
 	for _, entry := range entries {
@@ -309,34 +281,10 @@ func writeBackupTar(root, dest string, mode fs.FileMode, groupName string) error
 		})
 		if err != nil {
 			_ = tw.Close()
-			_ = out.Close()
 			return err
 		}
 	}
-	if err := tw.Close(); err != nil {
-		_ = out.Close()
-		return err
-	}
-	if groupName != "" {
-		gid, err := LookupGroupGID(groupName)
-		if err != nil {
-			_ = out.Close()
-			return err
-		}
-		if err := out.Chown(0, gid); err != nil {
-			_ = out.Close()
-			return err
-		}
-	}
-	if err := out.Chmod(mode); err != nil {
-		_ = out.Close()
-		return err
-	}
-	if err := out.Sync(); err != nil {
-		_ = out.Close()
-		return err
-	}
-	return out.Close()
+	return tw.Close()
 }
 
 func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (string, error) {
@@ -362,7 +310,7 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 	}
 
 	if info, err := os.Stat(DatabasePath); err == nil && info.Size() > 0 {
-		out, qErr := SQLiteExec(ctx, DatabasePath, "SELECT COUNT(*) FROM owners;")
+		out, qErr := SQLiteExecAsOutpost(ctx, DatabasePath, "SELECT COUNT(*) FROM owners;")
 		owners := strings.TrimSpace(out)
 		if qErr != nil || owners != "0" {
 			return "", errors.New("Restore is allowed only on an installation without an owner")
@@ -662,7 +610,7 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 		return "", err
 	}
 	renderedEnv := RenderOutpostEnv(currentVersion, currentPublicIP, currentDomain, currentAdminPath, xhttpPath, grpcService, statsSecret)
-	renderedNginx := RenderNginxConfig(string(nginxTemplate), currentDomain, currentPublicIP, xhttpPath, grpcService)
+	renderedNginx := RenderNginxConfig(string(nginxTemplate), currentDomain, currentPublicIP, currentAdminPath, xhttpPath, grpcService)
 
 	if mode == "--check" {
 		return "Backup is valid for " + currentDomain, nil
@@ -676,7 +624,7 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 
 	if FileExists(DatabasePath) {
 		hadDatabase = true
-		if err := SQLiteBackup(ctx, DatabasePath, filepath.Join(restoreTmp, "current.sqlite")); err != nil {
+		if err := backupDatabaseAsOutpost(ctx, filepath.Join(restoreTmp, "current.sqlite")); err != nil {
 			return "", err
 		}
 	}
@@ -775,7 +723,10 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 		}
 	}
 
-	if _, err := Outpostctl(ctx, OutpostctlBin, ProdOutpostEnv(), "migrate"); err != nil {
+	if err := EnsureDir(RuntimeDir, 0700, "outpost", "outpost"); err != nil {
+		return "", err
+	}
+	if _, err := OutpostctlAsOutpost(ctx, OutpostctlBin, ProdOutpostEnv(), "migrate"); err != nil {
 		return "", err
 	}
 	if out, err := RunCmd(ctx, "nginx", "-t"); err != nil {
@@ -784,7 +735,7 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 	if out, err := Systemctl(ctx, "start", "outpost-agent"); err != nil {
 		return out, err
 	}
-	if _, err := Outpostctl(ctx, "/opt/outpost/current/infra/scripts/outpostctl", nil, "reconcile-runtime"); err != nil {
+	if _, err := OutpostctlAsOutpost(ctx, "/opt/outpost/current/infra/scripts/outpostctl", nil, "reconcile-runtime"); err != nil {
 		return "", err
 	}
 	// Config application may be a no-op for byte-identical restored files. Rebuild
@@ -808,7 +759,7 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 		return "", err
 	}
 	for _, opt := range optionals {
-		installed, err := SQLiteExec(ctx, DatabasePath, fmt.Sprintf("SELECT COALESCE(installed_version, '') FROM engine_versions WHERE engine = %s;", SQLiteQuote(opt.info.ID)))
+		installed, err := SQLiteExecAsOutpost(ctx, DatabasePath, fmt.Sprintf("SELECT COALESCE(installed_version, '') FROM engine_versions WHERE engine = %s;", SQLiteQuote(opt.info.ID)))
 		if err != nil {
 			if strings.Contains(err.Error(), "no such table") {
 				continue

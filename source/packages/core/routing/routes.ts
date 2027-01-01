@@ -3,7 +3,14 @@ import { isIP } from "node:net";
 import type { OutpostDatabase } from "../db/database";
 import { now } from "../db/database";
 import type { RouteRule } from "../models";
-import type { FeedRouteRule } from "@outpost/shared/route-subscription";
+import {
+  domainPattern,
+  localNetworks,
+  normalizeRouteRuleValue,
+  routeRuleIdentity,
+  suffixPattern,
+  type FeedRouteRule,
+} from "@outpost/shared/route-subscription";
 import { ServiceError } from "../errors";
 import { JournalService } from "../observability/journal";
 
@@ -27,10 +34,6 @@ const routeInput = z.object({
   enabled: z.boolean().default(true),
 });
 const routeUpdate = routeInput.partial().extend({ enabled: z.boolean().optional() });
-const localNetworks = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
-const dnsLabel = String.raw`[\p{L}0-9](?:[\p{L}0-9-]{0,61}[\p{L}0-9])?`;
-const domainPattern = new RegExp(`^${dnsLabel}(?:\\.${dnsLabel})+$`, "u");
-const suffixPattern = new RegExp(`^${dnsLabel}(?:\\.${dnsLabel})*$`, "u");
 
 export class RouteService {
   private journal: JournalService;
@@ -218,14 +221,15 @@ export class RouteService {
     if (rules.length === 0) throw new ServiceError(409, "Нельзя опубликовать пустой набор маршрутов", undefined, "route.empty");
     rules.forEach((rule) => this.validateValue(rule.matcher, rule.value));
     this.assertUnique(rules);
-    const activateRulesetCache = this.rulesets?.prepare(rules);
+    const mergedRules = this.subscription ? this.subscription.merge(rules) : rules;
+    const activateRulesetCache = this.rulesets?.prepare(mergedRules);
     const rulesetVersion = this.rulesets?.version(rules) ?? null;
     const version = (this.db.raw.query<{ version: number }, []>("SELECT MAX(version) AS version FROM route_revisions").get()?.version ?? 0) + 1;
     const id = crypto.randomUUID();
     this.journal.change(
       eventType,
       () => {
-        if (replacement) this.writeDraft(replacement);
+        if (replacement) this.writeDraft(replacement, true);
         this.db.raw.query(`
           INSERT INTO route_revisions (id, version, rules_json, note, created_at, actor, ruleset_version)
           VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -359,7 +363,7 @@ export class RouteService {
   }
 
   private identity(rule: Pick<RouteRule, "matcher" | "value">) {
-    return `${rule.matcher}\u0000${this.normalizeValue(rule.matcher, rule.value)}`;
+    return routeRuleIdentity(rule);
   }
 
   private local(rule: Pick<RouteRule, "source" | "matcher" | "value">) {
@@ -393,12 +397,7 @@ export class RouteService {
   }
 
   private normalizeValue(matcher: RouteRule["matcher"], raw: string) {
-    let value = raw.trim();
-    if (matcher === "SUFFIX" && value !== "*") value = value.replace(/^\./, "");
-    if (matcher === "DOMAIN" || matcher === "SUFFIX" || matcher === "GEOSITE" || matcher === "GEOIP" || matcher === "IP_CIDR") {
-      value = value.toLowerCase();
-    }
-    return value;
+    return normalizeRouteRuleValue(matcher, raw);
   }
 
   private normalize(rules: RouteRule[]) {

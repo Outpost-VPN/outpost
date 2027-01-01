@@ -1,4 +1,5 @@
 import {language, setLanguage, t} from './locales/i18n.imba'
+import {setTimezone} from './context.imba'
 
 export def adminBase
 	const first = window.location.pathname.match(/^(\/[^/]+)/)
@@ -76,7 +77,7 @@ export class Store
 		window.addEventListener 'keydown', do(event)
 			return if event.defaultPrevented or !dialog
 			if event.key == 'Escape'
-				return if window.document.querySelector('outpost-settings-select.open, outpost-route-select.open')
+				return if window.document.querySelector('outpost-settings-select.open, .diff-backdrop, .picker-popover')
 				event.preventDefault!
 				self.close!
 			elif event.key == 'Tab'
@@ -134,6 +135,7 @@ export class Store
 			return if runEpoch != epoch
 			data = snapshot
 			journalRevision = snapshot.revision or 0
+			setTimezone(snapshot.auth.owner.timezone) if snapshot.auth.owner and snapshot.auth.owner.timezone
 			await setLanguage(snapshot.auth.owner.language) if snapshot.auth.owner and snapshot.auth.owner.language
 			return if runEpoch != epoch
 			title!
@@ -212,19 +214,23 @@ export class Store
 
 	def period value
 		return if value == trafficPeriod
+		const previous = trafficPeriod
 		trafficPeriod = value
 		const seq = ++trafficSeq
 		const runEpoch = epoch
 		try
-			window.localStorage.setItem('outpost:traffic-period', value)
-		catch issue
-			console.warn '[STORAGE] Traffic period is not persisted:', issue
-		try
 			const traffic = await api('GET', "/api/v1/traffic?period={value}")
 			if seq == trafficSeq and runEpoch == epoch and data
 				data.traffic = traffic
+				try
+					window.localStorage.setItem('outpost:traffic-period', value)
+				catch issue
+					console.warn '[STORAGE] Traffic period is not persisted:', issue
 		catch issue
-			error = issue.message if seq == trafficSeq and runEpoch == epoch
+			if seq == trafficSeq and runEpoch == epoch
+				trafficPeriod = previous
+				error = issue.message
+				throw issue
 		finally
 			flush!
 
@@ -330,6 +336,7 @@ export class Store
 		hold = false
 		data = null
 		security = null
+		setTimezone(null)
 		loading = false
 		goto('/login', false) unless path.startsWith('/login')
 
@@ -383,7 +390,7 @@ export class Store
 		const base = adminBase!
 		const target = next.startsWith('/') ? next : "/{next}"
 		window.history.pushState({}, '', "{base}{target}")
-		path = target
+		path = canonical(target.split(/[?#]/)[0])
 		title!
 		dialog = null
 		flush!

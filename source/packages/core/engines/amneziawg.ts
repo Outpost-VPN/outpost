@@ -67,7 +67,8 @@ export function amneziaOptions(headerKey: string, profile: AwgProfile = "legacy"
   const s1 = 20 + (nextInt(1, 0) % 100);
   let s2 = 20 + (nextInt(1, 1) % 100);
   if (s1 + 56 === s2) s2 += 1;
-  const s3 = 12 + (nextInt(1, 2) % 56);
+  let s3 = 12 + (nextInt(1, 2) % 56);
+  if (s2 + 28 === s3) s3 += 1;
   const s4 = 8 + (nextInt(1, 3) % 32);
   let cursor = 100_000 + (nextInt(2, 0) % 50_000_000);
   const bands: string[] = [];
@@ -89,19 +90,11 @@ export function amneziaOptions(headerKey: string, profile: AwgProfile = "legacy"
     "header-protection-key": headerKey, "content-padding-addition": `0-${padMax}`, "random-trailers": true, "disable-cookies": true };
 }
 
-function obfuscation(headerKey: string, profile: AwgProfile = "legacy") {
+export function amneziaObfuscation(headerKey: string, profile: AwgProfile = "legacy") {
   return Object.entries(amneziaOptions(headerKey, profile)).map(([key, value]) => {
     const name = key.split("-").map((part) => part[0]!.toUpperCase() + part.slice(1)).join("");
     return `${name} = ${typeof value === "boolean" ? value ? "on" : "off" : value}`;
   });
-}
-
-export function amneziaProxy(credential: ConnectionCredential, serial: number, host: string, server = amneziaIdentity(), profile: AwgProfile = "legacy") {
-  const peer = amneziaPeer(credential, serial);
-  return { name: "AmneziaWG 3.1", type: "wireguard", server: host, port: protocols.amneziawg.port,
-    ip: peer.address.split("/")[0], "private-key": peer.privateKey, "public-key": publicKey(server.privateKey),
-    "pre-shared-key": peer.presharedKey, udp: true, mtu: 1280, "persistent-keepalive": 25,
-    "amnezia-wg-option": { version: 3, ...amneziaOptions(server.headerProtectionKey, profile) } };
 }
 
 export function amneziaNative(value: unknown) {
@@ -113,14 +106,6 @@ export function amneziaNative(value: unknown) {
     if (parts.some((part) => part > 255) || (parts[2] === 0 && parts[3]! < 2) || addresses.has(peer.address) || keys.has(peer.publicKey)) throw new Error("Invalid or duplicate AmneziaWG peer");
     addresses.add(peer.address); keys.add(peer.publicKey);
   }
-  return ["[Interface]", `PrivateKey = ${snapshot.server.privateKey}`, `ListenPort = ${snapshot.listenPort ?? protocols.amneziawg.port}`, ...obfuscation(snapshot.server.headerProtectionKey, snapshot.profile ?? "legacy"),
+  return ["[Interface]", `PrivateKey = ${snapshot.server.privateKey}`, `ListenPort = ${snapshot.listenPort ?? protocols.amneziawg.port}`, ...amneziaObfuscation(snapshot.server.headerProtectionKey, snapshot.profile ?? "legacy"),
     ...snapshot.peers.flatMap((peer) => ["", "[Peer]", `PublicKey = ${peer.publicKey}`, `PresharedKey = ${peer.presharedKey}`, `AllowedIPs = ${peer.address}`]), ""].join("\n");
-}
-
-export function amneziaClient(credential: ConnectionCredential, serial: number, host: string, server = amneziaIdentity(), port = protocols.amneziawg.port, profile: AwgProfile = "legacy") {
-  const peer = amneziaPeer(credential, serial);
-  const endpointHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
-  return ["[Interface]", `PrivateKey = ${peer.privateKey}`, `Address = ${peer.address}`, "DNS = 1.1.1.1, 9.9.9.9", "MTU = 1280",
-    ...obfuscation(server.headerProtectionKey, profile), "", "[Peer]", `PublicKey = ${publicKey(server.privateKey)}`,
-    `PresharedKey = ${peer.presharedKey}`, `Endpoint = ${endpointHost}:${port}`, "AllowedIPs = 0.0.0.0/0, ::/0", "PersistentKeepalive = 25", ""].join("\n");
 }

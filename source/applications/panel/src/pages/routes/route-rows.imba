@@ -216,7 +216,7 @@ tag outpost-route-create
 		.save
 			c:var(--outpost-brand) fs:17px
 			@hover bgc:var(--outpost-auth-start)
-			@disabled o:.45 cur:not-allowed
+			@disabled o:.45 cur:default
 		.save outpost-icon.ph-spinner-gap animation:spin 1s linear infinite
 		.error gc:3/-1 d:flex ai:flex-start g:7px p:8px 10px bd:1px solid red2 rd:8px bgc:red1 c:red7 fs:12px lh:1.4
 		.error outpost-icon fl:0 0 auto mt:1px fs:15px

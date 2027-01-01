@@ -3,6 +3,7 @@ import { engines, engineServices, isEngine, serviceNames, serviceName } from "@o
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import { createConnection } from "node:net";
+import { z } from "zod";
 import type { OutpostDatabase } from "../db/database";
 import { addHours, now } from "../db/database";
 import { config } from "../config";
@@ -12,6 +13,17 @@ import { formatServerCode, type LocalizedDescriptor } from "../i18n";
 import { JournalService } from "../observability/journal";
 
 export type OperationAction = "service.restart" | "service.start" | "service.stop" | "engine.update" | "nginx.reload" | "update.apply" | "backup.export" | "connection.rotate";
+
+const payloadSchemas: Record<OperationAction, z.ZodTypeAny> = {
+  "service.restart": z.object({ service: z.string() }).strict(),
+  "service.start": z.object({ service: z.string() }).strict(),
+  "service.stop": z.object({ service: z.string() }).strict(),
+  "engine.update": z.object({ engine: z.string(), version: z.string(), checksum: z.string() }).strict(),
+  "nginx.reload": z.object({}).strict(),
+  "update.apply": z.object({ version: z.string(), bundle: z.string(), signature: z.string() }).strict(),
+  "backup.export": z.object({ output: z.string(), passphrase: z.string().optional() }).strict(),
+  "connection.rotate": z.object({ connectionId: z.string() }).strict(),
+};
 
 type PreviewContext = { connectionName?: string; engineInstalled?: boolean };
 type ConnectionRotator = (connectionId: string, actor: string) => Promise<Record<string, unknown>>;
@@ -94,6 +106,7 @@ export class OperationService {
   ) {
     this.journal = journal ?? new JournalService(db);
     this.reconcileUpdates();
+    this.reconcileRestarts();
     this.db.raw.query("UPDATE operations SET status = 'failed', error = 'Diagnostic interrupted by application restart', updated_at = ? WHERE kind = 'diagnostic' AND status IN ('queued', 'running')").run(now());
   }
 
@@ -200,7 +213,7 @@ export class OperationService {
     if (!row || row.used_at || row.expires_at <= now() || row.action !== action || row.payload_hash !== hash) {
       throw new ServiceError(409, "Подтверждение недействительно, истекло или не соответствует операции", undefined, "operation.confirmation_invalid");
     }
-    this.validate(action, payload);
+    const context = this.validate(action, payload);
     const operation = this.db.raw.transaction(() => {
       const timestamp = now();
       const consumed = this.db.raw.query(`
@@ -220,12 +233,12 @@ export class OperationService {
           operationId: operation.id,
           subjectType: operationSubject(action),
           subjectId: operationSubjectId(action, payload),
-          data: operationData(action, payload),
+          data: operationData(action, payload, context),
         });
       }
       return operation;
     })();
-    void this.execute(operation.id, action, payload, actor);
+    void this.execute(operation.id, action, payload, actor, context);
     return operation;
   }
 
@@ -234,7 +247,7 @@ export class OperationService {
     return () => this.listeners.delete(listener);
   }
 
-  private async execute(id: string, action: OperationAction, payload: Record<string, unknown>, actor: string) {
+  private async execute(id: string, action: OperationAction, payload: Record<string, unknown>, actor: string, context: PreviewContext = {}) {
     try {
       const message = action === "connection.rotate" ? "operation.credentials_rotating"
         : action === "update.apply" ? "operation.update_verifying"
@@ -263,7 +276,7 @@ export class OperationService {
           operationId: id,
           subjectType: operationSubject(action),
           subjectId: operationSubjectId(action, payload),
-          data: { ...operationData(action, payload), ...operationResultData(action, result, payload) },
+          data: { ...operationData(action, payload, context), ...operationResultData(action, result, payload) },
         });
       }
     } catch (error) {
@@ -278,7 +291,7 @@ export class OperationService {
           operationId: id,
           subjectType: operationSubject(action),
           subjectId: operationSubjectId(action, payload),
-          data: { ...operationData(action, payload), error: safeError(error) },
+          data: { ...operationData(action, payload, context), error: safeError(error) },
         });
       }
     }
@@ -302,6 +315,7 @@ export class OperationService {
   }
 
   private validate(action: OperationAction, payload: Record<string, unknown>): PreviewContext {
+    payloadSchemas[action].parse(payload);
     const context: PreviewContext = {};
     if (action === "connection.rotate") {
       const connectionId = String(payload.connectionId ?? "");
@@ -366,6 +380,44 @@ export class OperationService {
       }
     }
     return context;
+  }
+
+  private reconcileRestarts() {
+    const rows = this.db.raw.query<{
+      id: string;
+      status: string;
+      actor: string | null;
+      after_json: string | null;
+    }, []>(`
+      SELECT operations.id, operations.status, audit_log.actor, audit_log.after_json
+      FROM operations
+      LEFT JOIN audit_log ON audit_log.id = (
+        SELECT id FROM audit_log
+        WHERE resource_id = operations.id AND action = 'service.restart.confirm'
+        ORDER BY id DESC LIMIT 1
+      )
+      WHERE operations.kind = 'service.restart' AND operations.status IN ('queued', 'running')
+    `).all();
+    const timestamp = now();
+    for (const row of rows) {
+      const payload = safeJson(row.after_json);
+      if (payload.service !== "outpost") continue;
+      this.db.raw.query(
+        "UPDATE operations SET status = 'completed', progress = 100, message = 'operation.completed', result_json = ?, updated_at = ? WHERE id = ? AND status IN ('queued', 'running')",
+      ).run(JSON.stringify({ ok: true, reconciled: true }), timestamp, row.id);
+      const exists = this.db.raw.query<{ id: number }, [string, string]>(
+        "SELECT id FROM events WHERE operation_id = ? AND type = ? LIMIT 1",
+      ).get(row.id, "service.restarted");
+      if (!exists) {
+        this.journal.record("service.restarted", {
+          actor: row.actor ?? "system",
+          operationId: row.id,
+          subjectType: "service",
+          subjectId: "outpost",
+          data: { service: "outpost" },
+        });
+      }
+    }
   }
 
   private reconcileUpdates() {
@@ -446,9 +498,14 @@ function operationEvent(action: OperationAction, phase: "started" | "completed" 
   return types[action][phase] ?? null;
 }
 
-function operationData(action: OperationAction, payload: Record<string, unknown>) {
+function operationData(action: OperationAction, payload: Record<string, unknown>, context: PreviewContext = {}) {
   if (action.startsWith("service.")) return { service: String(payload.service ?? "") };
-  if (action === "connection.rotate") return { connectionId: String(payload.connectionId ?? "") };
+  if (action === "connection.rotate") {
+    return {
+      connectionId: String(payload.connectionId ?? ""),
+      ...(context.connectionName ? { connectionName: context.connectionName } : {}),
+    };
+  }
   if (action === "engine.update") return { engine: String(payload.engine ?? ""), version: String(payload.version ?? "") };
   if (action === "update.apply") return { version: String(payload.version ?? "") || undefined };
   return {};

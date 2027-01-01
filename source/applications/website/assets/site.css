@@ -25,6 +25,9 @@ h1 { margin-bottom: 28px; font-size: clamp(4rem, 7.1vw, 7.35rem); }
 h2 { margin-bottom: 28px; font-size: clamp(3.2rem, 5.7vw, 6rem); }
 h3 { letter-spacing: -0.025em; line-height: 1.15; }
 
+:is(:lang(fa), [dir="rtl"]) :is(h1, h2, h3, .eyebrow, .install-url > span, .accent-copy h3, .article section h2) { letter-spacing: 0; }
+:is(:lang(fa), [dir="rtl"]) :is(h1, h2) { line-height: 1.25; }
+
 .site-header { position: relative; z-index: 30; display: flex; align-items: center; gap: 12px; width: min(100%, 1560px); min-height: 78px; margin-inline: auto; padding: 14px 32px; border-bottom: 1px solid var(--line); background: rgba(251, 250, 247, 0.96); }
 .header-identity { display: flex; align-items: center; gap: 12px; flex: 0 0 auto; }
 .brand { display: inline-flex; align-items: center; gap: 11px; flex: 0 0 auto; font-family: var(--sans); font-size: 24px; font-weight: 780; letter-spacing: -0.035em; }
@@ -194,7 +197,7 @@ h3 { letter-spacing: -0.025em; line-height: 1.15; }
 .not-found { min-height: 70vh; padding: 12vh 7vw; }
 
 @media (min-width: 1081px) {
-	.install h2, .install h2 span { display: inline; white-space: nowrap; }
+	.install h2, .install h2 span { display: inline; }
 }
 
 @media (max-width: 1080px) {

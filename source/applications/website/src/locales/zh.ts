@@ -16,7 +16,7 @@ const copy: Copy = {
     secondary: "了解工作方式",
     note: "免费开源。您只需支付 VPS 和可选域名的费用。",
   },
-  proof: ["一条命令完成安装", "多种独立传输方式", "不记录浏览历史", "签名发布版本"],
+  proof: ["一条命令完成安装", "五个代理引擎", "不记录浏览历史", "签名发布版本"],
   benefits: {
     eyebrow: "为什么选择 Outpost",
     title: "拥有自己的基础设施，不必承受复杂配置",
@@ -104,7 +104,7 @@ const copy: Copy = {
       { title: "共享路由订阅", text: ["如果您管理多台服务器，可以订阅带版本号的 HTTPS 路由源（例如 Outpost Rules Server），支持可选的 Bearer 令牌与轮询间隔。拉取的规则经校验后与本地规则合并，且本地规则始终优先。"] },
     ] },
     operations: { eyebrow: "文档", title: "运维与恢复", description: "了解健康状态、控制更新，并保留可迁移的备份。", sections: [
-      { title: "健康状态与诊断", text: ["“首页”、“协议”与“引擎”页面显示服务器资源、TLS、GeoIP/GeoSite 规则集、Outpost 与 Nginx 服务及所有已安装引擎（Hysteria 2、Xray、Mihomo、sing-box、AmneziaWG 3.1）的运行状态，并可通过面板或 outpostctl diagnose 运行内置网络诊断。"] },
+      { title: "健康状态与诊断", text: ["“首页”、“协议”与“引擎”页面显示服务器资源、TLS、GeoIP/GeoSite 规则集、Outpost 与 Nginx 服务及所有已安装引擎（Hysteria 2、Xray、Mihomo、sing-box、AmneziaWG 3.1）的运行状态。受限的网络诊断通过 HTTP API 或 MCP（diagnostic_run）启动；客户端侧执行则使用 outpostctl diagnose --operation <UUID> --interface <if>。"] },
       { title: "更新", text: ["Outpost 下载经 Minisign 验证的不可变发布版本，并保留上一版本在更新失败时自动回滚。各个代理引擎也可以通过 SHA-256 校验独立检查、安装和升级。"] },
       { title: "备份", text: ["首次设置和重要变更后创建使用 age 加密的备份，并把文件保存在 VPS 之外。备份有意不包含代理引擎二进制文件。"], bullets: ["SQLite 数据库、主密钥与可变设置", "环境配置、Nginx 配置和所有已安装引擎的私有配置", "所有者访问与已发布路由"] },
     ] },
@@ -116,7 +116,7 @@ const copy: Copy = {
     troubleshooting: { eyebrow: "文档", title: "故障排除", description: "按有效顺序检查常见安装与连接问题。", sections: [
       { title: "安装程序未显示设置链接", text: ["确认系统为 Ubuntu 24.04 amd64，TCP 与 UDP 的 80/443 端口未被占用，DNS 正常，并可访问外部 HTTPS。"] },
       { title: "域名配置无法完成", text: ["确认 A 记录直接指向服务器 IPv4，等待 DNS 传播，并在设置期间关闭隐藏源站的代理或 CDN。"] },
-      { title: "设备无法连接", text: ["刷新订阅，确认客户端支持已启用的协议（部分传输方式需要 Mihomo/sing-box 的 modern 配置或独立的 NaiveProxy/AmneziaWG 导出），分别测试 Wi-Fi 和移动网络，运行内置网络诊断，再查看“引擎”、“协议”和“日志”中的具体错误。"], note: "某些网络会封锁整个托管 IP 段，仅在同一 IP 上更换协议可能无效。" },
+      { title: "设备无法连接", text: ["刷新订阅，确认客户端支持已启用的协议（部分传输方式需要 Mihomo/sing-box 的 modern 配置或独立的 NaiveProxy/AmneziaWG 导出），分别测试 Wi-Fi 和移动网络，再查看“引擎”、“协议”和“日志”中的具体错误；也可通过 HTTP API 或 MCP（diagnostic_run）启动受限的网络诊断，并在客户端使用 outpostctl diagnose --operation <UUID> --interface <if> 执行检测。"], note: "某些网络会封锁整个托管 IP 段，仅在同一 IP 上更换协议可能无效。" },
     ] },
     privacy: { eyebrow: "法律信息", title: "隐私与限制", description: "本网站和 Outpost 收集什么，以及自托管无法承诺什么。", sections: [
       { title: "本网站", text: ["outpostvpn.xyz 不提供账户、表单、分析、广告、第三方字体或追踪脚本。Cloudflare 为提供静态文件会处理必要的网络请求。"] },

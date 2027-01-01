@@ -1,7 +1,9 @@
-import { accessSync, constants } from "node:fs";
+import { Database } from "bun:sqlite";
+import { accessSync, constants, existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { AuthService } from "@outpost/core/auth/webauthn";
+import { config } from "@outpost/core/config";
 import { ConnectionService } from "@outpost/core/connections/connections";
 import { OutpostDatabase } from "@outpost/core/db/database";
 import { amneziaNative } from "@outpost/core/engines/amneziawg";
@@ -41,12 +43,15 @@ export async function runCli(argv: string[]) {
       case "engine-nat-redirects": {
         const id = args[0];
         if (!isEngine(id)) throw new Error("Unknown engine");
-        const db = new OutpostDatabase();
+        if (!existsSync(config.databasePath)) break;
+        const raw = new Database(config.databasePath, { readonly: true, strict: true });
         try {
-          const redirects = engineNatRedirects(id, new ConnectionMethodStore(db).list());
+          const table = raw.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'connection_methods'").get();
+          if (!table) break;
+          const redirects = engineNatRedirects(id, new ConnectionMethodStore({ raw } as OutpostDatabase).list());
           if (redirects.length) console.log(redirects.join("\n"));
         } finally {
-          db.close();
+          raw.close();
         }
         break;
       }

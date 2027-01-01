@@ -75,18 +75,68 @@ func RunCmd(ctx context.Context, name string, args ...string) (string, error) {
 }
 
 func RunCmdEnv(ctx context.Context, extraEnv []string, stdin string, name string, args ...string) (string, error) {
+	return runCmdConfigured(ctx, -1, -1, extraEnv, stdin, "", name, args...)
+}
+
+func runCmdConfigured(ctx context.Context, uid, gid int, extraEnv []string, stdin, workDir, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	env := []string{DefaultPathEnv, "LANG=C.UTF-8", "LC_ALL=C"}
 	env = append(env, extraEnv...)
 	cmd.Env = env
+	if workDir != "" {
+		cmd.Dir = workDir
+	}
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
+	applyCommandCredential(cmd, uid, gid)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return string(out), fmt.Errorf("%s failed: %w", name, err)
 	}
 	return string(out), nil
+}
+
+func runCmdStdoutConfigured(ctx context.Context, uid, gid int, extraEnv []string, name string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	env := []string{DefaultPathEnv, "LANG=C.UTF-8", "LC_ALL=C"}
+	env = append(env, extraEnv...)
+	cmd.Env = env
+	applyCommandCredential(cmd, uid, gid)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return stdout.String(), fmt.Errorf("%s failed: %w: %s", name, err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.String(), nil
+}
+
+func outpostIdentity() (int, int) {
+	if os.Geteuid() != 0 {
+		return -1, -1
+	}
+	uid, errU := LookupUserUID("outpost")
+	gid, errG := LookupGroupGID("outpost")
+	if errU != nil || errG != nil {
+		return -1, -1
+	}
+	return uid, gid
+}
+
+func unprivilegedValidationIdentity() (int, int) {
+	if os.Geteuid() != 0 {
+		return -1, -1
+	}
+	if uid, err := LookupUserUID("nobody"); err == nil {
+		if gid, err := LookupGroupGID("nogroup"); err == nil {
+			return uid, gid
+		}
+		if gid, err := LookupGroupGID("nobody"); err == nil {
+			return uid, gid
+		}
+	}
+	return outpostIdentity()
 }
 
 func RunCmdStdout(ctx context.Context, name string, args ...string) (string, error) {
@@ -119,17 +169,15 @@ func Outpostctl(ctx context.Context, binary string, extraEnv []string, args ...s
 	if binary == "" {
 		binary = OutpostctlBin
 	}
-	cmd := exec.CommandContext(ctx, binary, args...)
-	env := []string{DefaultPathEnv, "LANG=C.UTF-8", "LC_ALL=C"}
-	env = append(env, extraEnv...)
-	cmd.Env = env
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return stdout.String(), fmt.Errorf("outpostctl %s failed: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	return runCmdStdoutConfigured(ctx, -1, -1, extraEnv, binary, args...)
+}
+
+func OutpostctlAsOutpost(ctx context.Context, binary string, extraEnv []string, args ...string) (string, error) {
+	if binary == "" {
+		binary = OutpostctlBin
 	}
-	return stdout.String(), nil
+	uid, gid := outpostIdentity()
+	return runCmdStdoutConfigured(ctx, uid, gid, extraEnv, binary, args...)
 }
 
 type EngineInfo struct {
@@ -212,11 +260,24 @@ func SQLiteExec(ctx context.Context, dbPath, query string) (string, error) {
 	return RunCmdStdout(ctx, "sqlite3", "-cmd", ".timeout 5000", dbPath, query)
 }
 
+func SQLiteExecAsOutpost(ctx context.Context, dbPath, query string) (string, error) {
+	uid, gid := outpostIdentity()
+	return runCmdStdoutConfigured(ctx, uid, gid, nil, "sqlite3", "-cmd", ".timeout 5000", dbPath, query)
+}
+
 func SQLiteBackup(ctx context.Context, dbPath, dest string) error {
 	if strings.ContainsRune(dest, '\'') {
 		return errors.New("invalid backup destination path")
 	}
 	_, err := SQLiteExec(ctx, dbPath, fmt.Sprintf(".backup '%s'", dest))
+	return err
+}
+
+func SQLiteBackupAsOutpost(ctx context.Context, dbPath, dest string) error {
+	if strings.ContainsRune(dest, '\'') {
+		return errors.New("invalid backup destination path")
+	}
+	_, err := SQLiteExecAsOutpost(ctx, dbPath, fmt.Sprintf(".backup '%s'", dest))
 	return err
 }
 

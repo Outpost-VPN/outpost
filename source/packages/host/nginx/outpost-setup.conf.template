@@ -63,6 +63,8 @@ server {
         limit_except POST { deny all; }
         access_log off;
         proxy_pass http://127.0.0.1:8181;
+        proxy_read_timeout 4m;
+        proxy_send_timeout 4m;
         proxy_set_header Host __PUBLIC_IP__;
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Real-IP $remote_addr;

@@ -1,7 +1,7 @@
 import { clientEndpoint, methodLink, mihomoOutbound, singBoxOutbound, xrayMethodOutbound } from "./method-outbounds";
-import { compatibleMethods, defaultMethods, clientProfileFormat, type ConnectionMethod, type ClientProfile } from "@outpost/shared/connection-methods";
-import { amneziaClient } from "../engines/amneziawg";
-import { type ProtocolId } from "@outpost/shared/protocols";
+import { compatibleMethods, defaultMethods, clientProfileFormat, type AwgProfile, type ConnectionMethod, type ClientProfile } from "@outpost/shared/connection-methods";
+import { amneziaIdentity, amneziaObfuscation, amneziaPeer, publicKey } from "../engines/amneziawg";
+import { protocols, type ProtocolId } from "@outpost/shared/protocols";
 import { protocolCredential } from "../connections/protocol-credentials";
 import YAML from "yaml";
 import { networkDefaults, type NetworkSettings } from "@outpost/shared/settings";
@@ -231,6 +231,14 @@ export const legacyXrayRenderer: SubscriptionRenderer = {
   },
 };
 
+export function amneziaClient(credential: ConnectionCredential, serial: number, host: string, server = amneziaIdentity(), port = protocols.amneziawg.port, profile: AwgProfile = "legacy") {
+  const peer = amneziaPeer(credential, serial);
+  const endpointHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  return ["[Interface]", `PrivateKey = ${peer.privateKey}`, `Address = ${peer.address}`, "DNS = 1.1.1.1, 9.9.9.9", "MTU = 1280",
+    ...amneziaObfuscation(server.headerProtectionKey, profile), "", "[Peer]", `PublicKey = ${publicKey(server.privateKey)}`,
+    `PresharedKey = ${peer.presharedKey}`, `Endpoint = ${endpointHost}:${port}`, "AllowedIPs = 0.0.0.0/0, ::/0", "PersistentKeepalive = 25", ""].join("\n");
+}
+
 export const renderers: Record<SubscriptionWireFormat, SubscriptionRenderer> = {
   mihomo: mihomoRenderer,
   "sing-box": singBoxRenderer,
@@ -290,7 +298,7 @@ function incyRoutingProfile(rules: ClientRouteRule[], network: NetworkSettings) 
   }
   return {
     Name: "Outpost",
-    GlobalProxy: "true",
+    GlobalProxy: catchAll(rules) === "direct" ? "false" : "true",
     RemoteDNSType: "DoH",
     RemoteDNSDomain: "https://cloudflare-dns.com/dns-query",
     RemoteDNSIP: "1.1.1.1",

@@ -75,7 +75,7 @@ try {
     writeFileSync(join(stage, "licenses", `sing-${family}.txt`), await download(current.license));
   }
   const materializedCodes = parseGeoSiteDatabase(geositeDatabase.bytes);
-  const missingCodes = codes.geosite.filter((code) => !materializedCodes.has(code));
+  const missingCodes = codes.geosite.filter((code) => !materializedCodes.get(code)?.length);
   if (missingCodes.length) throw new Error(`dlc.dat does not contain SagerNet categories: ${missingCodes.slice(0, 20).join(", ")}`);
   writeFileSync(join(stage, "licenses", "domain-list-community.txt"), await download(geositeDatabase.license));
 

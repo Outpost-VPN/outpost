@@ -18,33 +18,38 @@ export class OutpostDatabase {
   constructor(path = config.databasePath) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.raw = new Database(path, { create: true, strict: true });
-    this.raw.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
-    this.migrate();
-    this.engines = new EngineInventory(this);
-    this.methods = new ConnectionMethodStore(this);
-    this.seed();
-    this.backfillCredentialHashes();
+    try {
+      this.raw.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+      this.migrate();
+      this.engines = new EngineInventory(this);
+      this.methods = new ConnectionMethodStore(this);
+      this.seed();
+      this.backfillCredentialHashes();
+    } catch (error) {
+      this.raw.close();
+      throw error;
+    }
   }
 
   migrate() {
-    this.raw.exec(`
-      CREATE TABLE IF NOT EXISTS schema_migrations (
-        version INTEGER PRIMARY KEY,
-        name TEXT NOT NULL,
-        applied_at TEXT NOT NULL
+    this.raw.transaction(() => {
+      this.raw.exec(`
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+      const applied = new Set(
+        this.raw.query<{ version: number }, []>("SELECT version FROM schema_migrations").all().map((row) => row.version),
       );
-    `);
-    const applied = new Set(
-      this.raw.query<{ version: number }, []>("SELECT version FROM schema_migrations").all().map((row) => row.version),
-    );
-    for (const migration of migrations) {
-      if (applied.has(migration.version)) continue;
-      this.raw.transaction(() => {
+      for (const migration of migrations) {
+        if (applied.has(migration.version)) continue;
         this.raw.exec(migration.sql);
         this.raw.query("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)")
           .run(migration.version, migration.name, now());
-      })();
-    }
+      }
+    }).immediate();
   }
 
   seed() {

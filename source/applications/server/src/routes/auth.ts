@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { config } from "@outpost/core/config";
 import { ServiceError } from "@outpost/core/errors";
-import { actor, cookie, empty, json, type HttpRouter } from "../http-router";
+import { actor, cookie, empty, json, requireObjectBody, type HttpRouter } from "../http-router";
 import { expiredSessionCookie, sessionResponse } from "../http-static";
 import type { SetupService } from "@outpost/core/setup/setup";
 import type { AuthService } from "@outpost/core/auth/webauthn";
@@ -11,7 +11,14 @@ import type { AuthService } from "@outpost/core/auth/webauthn";
 export function registerAuthRoutes(router: HttpRouter, deps: { auth: AuthService; setup: SetupService }) {
   const { auth, setup } = deps;
 
-  router.get("/api/v1/auth/state", "public", () => json(auth.state()));
+  router.get("/api/v1/auth/state", "public", () => {
+    const state = auth.state();
+    return json({
+      initialized: state.initialized,
+      demo: state.demo,
+      owner: state.owner ? { language: state.owner.language } : null,
+    });
+  });
   router.get("/api/v1/setup", "public", () => json(setup.state()));
   router.post("/api/v1/setup/domain", "public", async (ctx) => json(await setup.finalize(await ctx.json())));
   router.post("/api/v1/setup/restore", "public", async (ctx) => restoreBackup(ctx.request, auth, setup));
@@ -30,7 +37,7 @@ export function registerAuthRoutes(router: HttpRouter, deps: { auth: AuthService
       body.response as unknown as Parameters<AuthService["finishRegistration"]>[1],
       ctx.request.headers.get("user-agent") ?? undefined,
     );
-    return sessionResponse(session);
+    return session ? sessionResponse(session) : json({ ok: true });
   });
   router.post("/api/v1/auth/login/options", "public", async () => json(await auth.authenticationOptions()));
   router.post("/api/v1/auth/login/verify", "public", async (ctx) => {
@@ -52,7 +59,7 @@ export function registerAuthRoutes(router: HttpRouter, deps: { auth: AuthService
 
   router.get("/api/v1/security", "owner", (ctx) => json(auth.security(cookie(ctx.request, "outpost_session"))));
   router.post("/api/v1/invitations", "owner", async (ctx) => {
-    const body = await ctx.json<{ name?: unknown }>();
+    const body = requireObjectBody<{ name?: unknown }>(await ctx.json());
     return json(auth.createInvitation(body.name, actor(ctx)), 201, { "cache-control": "private, no-store" });
   });
   router.delete("/api/v1/invitations/:id", "owner", (ctx) => {
@@ -97,6 +104,11 @@ async function restoreBackup(request: Request, auth: AuthService, setup: SetupSe
   if (auth.state().initialized) {
     throw new ServiceError(409, "Владелец уже создан — восстановление доступно только на чистой установке", undefined, "restore.owner_exists");
   }
+  const headerClaim = request.headers.get("x-outpost-claim") ?? undefined;
+  if (!headerClaim) {
+    throw new ServiceError(401, "Продолжение первоначальной настройки недействительно или истекло", undefined, "auth.claim_invalid");
+  }
+  auth.authorizeClaim(headerClaim);
   const limit = 256 * 1024 * 1024;
   const length = Number(request.headers.get("content-length") ?? "0");
   if (length > limit) throw new ServiceError(413, "Резервная копия слишком большая", undefined, "restore.too_large");
@@ -127,11 +139,12 @@ async function restoreBackup(request: Request, auth: AuthService, setup: SetupSe
     throw new ServiceError(400, "Не удалось прочитать резервную копию", undefined, "restore.unreadable");
   }
   const archive = form.get("archive");
-  const claimToken = form.get("claimToken");
+  const formClaim = form.get("claimToken");
   const passphrase = form.get("passphrase");
-  if (typeof claimToken !== "string" || !claimToken) {
+  if (typeof formClaim === "string" && formClaim && formClaim !== headerClaim) {
     throw new ServiceError(401, "Продолжение первоначальной настройки недействительно или истекло", undefined, "auth.claim_invalid");
   }
+  const claimToken = headerClaim;
   auth.authorizeClaim(claimToken);
   if (!(archive instanceof File) || !archive.size) {
     throw new ServiceError(400, "Выберите резервную копию Outpost", undefined, "restore.file_required");
@@ -147,7 +160,7 @@ async function restoreBackup(request: Request, auth: AuthService, setup: SetupSe
   if (!extension) {
     throw new ServiceError(400, "Выберите файл Outpost в формате .age или .tar", undefined, "restore.format_invalid");
   }
-  const password = typeof passphrase === "string" && passphrase ? passphrase : undefined;
+  const password = extension === "age" && typeof passphrase === "string" && passphrase ? passphrase : undefined;
   const passwordBytes = password ? Buffer.byteLength(password, "utf8") : 0;
   if (extension === "age" && (!password || passwordBytes < 12 || passwordBytes > 200)) {
     throw new ServiceError(400, "Введите пароль резервной копии", undefined, "restore.password_required");
@@ -159,7 +172,7 @@ async function restoreBackup(request: Request, auth: AuthService, setup: SetupSe
   await Bun.write(path, archive);
   await chmod(path, 0o600);
   try {
-    const result = await setup.restore({ claimToken, archive: path, restoreId, passphrase: password });
+    const result = await setup.restore({ claimToken, archive: path, restoreId, passphrase: extension === "tar" ? undefined : password });
     return json(result, 202);
   } catch (error) {
     await unlink(path).catch(() => undefined);

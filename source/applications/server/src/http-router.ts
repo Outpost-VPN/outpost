@@ -171,6 +171,13 @@ export async function contentResponse(
   return new Response(head ? null : body, { headers });
 }
 
+export function requireObjectBody<T extends Record<string, unknown> = Record<string, unknown>>(value: unknown): T {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new ServiceError(400, "Ожидался корректный JSON", undefined, "request.invalid_json");
+  }
+  return value as T;
+}
+
 export function createRequestContext(
   request: Request,
   url: URL,

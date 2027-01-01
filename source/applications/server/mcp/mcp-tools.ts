@@ -140,7 +140,10 @@ export function createMcpServer(api: OutpostApi) {
     description: "Включает/выключает и настраивает подписку на центральный сервер правил (URL, Bearer-токен чтения, интервал опроса в минутах). Если URL не менялся и token не передан, прежний токен сохраняется; при смене URL прежний токен очищается. Требует routes:write.",
     inputSchema: routeSubscriptionConfigSchema.shape,
     annotations: { destructiveHint: false, idempotentHint: true },
-  }, async (input) => result(await api.put("/api/v1/routes/subscription", input)));
+  }, async (input) => {
+    const data = await api.put<{ status?: string }>("/api/v1/routes/subscription", input);
+    return result(data, data.status === "error");
+  });
 
   server.registerTool("routes_subscription_refresh", {
     title: "Обновить правила из подписки",

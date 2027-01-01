@@ -87,7 +87,11 @@ export class EngineRuntimeService {
     const credentials = this.activeCredentials({});
     for (const engine of this.db.engines.installed()) {
       const source = this.renderSnapshot(engine, credentials);
-      await this.runner({ action: "config.apply", payload: { source, target: join(config.configDir, "engines", engineFile(engine)), engine, restart: false } });
+      try {
+        await this.runner({ action: "config.apply", payload: { source, target: join(config.configDir, "engines", engineFile(engine)), engine, restart: false } });
+      } finally {
+        rmSync(source, { force: true });
+      }
     }
   }
 

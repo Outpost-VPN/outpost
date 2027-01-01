@@ -175,12 +175,22 @@ export class HttpApplication {
       const matched = this.router.match(request.method, url);
       if (matched) {
         const { route, params } = matched;
-        const owner: Owner | null = this.auth.authenticate(
-          cookie(request, "outpost_session"),
-          request.headers.get("authorization") ?? undefined,
-        );
+        const authorization = request.headers.get("authorization") ?? undefined;
+        const sessionCookie = cookie(request, "outpost_session");
+        const isBearer = Boolean(authorization && /^Bearer(?:\s|$)/i.test(authorization));
+        const owner: Owner | null = this.auth.authenticate(sessionCookie, authorization);
         language = requestLanguage(request, url, owner);
         enforceRouteAccess(request.method, route.access, owner);
+        if (
+          request.method !== "GET" &&
+          request.method !== "HEAD" &&
+          !isBearer &&
+          sessionCookie &&
+          owner &&
+          !owner.scopes
+        ) {
+          verifySameOrigin(request);
+        }
         const response = await route.handler(createRequestContext(request, url, params, owner, language));
         const reason = dashboardMutation(request.method, url.pathname, route.access === "public", response.status);
         if (reason) this.dashboardEvents.publish(reason);
@@ -250,6 +260,17 @@ export class HttpApplication {
       methodAvailability,
     });
   }
+}
+
+function verifySameOrigin(request: Request) {
+  const expectedOrigin = new URL(config.origin).origin;
+  const origin = request.headers.get("origin");
+  if (origin !== null) {
+    if (origin === expectedOrigin) return;
+    throw new ServiceError(403, "Запрос с другого источника отклонён");
+  }
+  if (request.headers.get("sec-fetch-site") === "same-origin") return;
+  throw new ServiceError(403, "Запрос с другого источника отклонён");
 }
 
 function errorResponse(error: unknown, requestId: string, language: Locale) {

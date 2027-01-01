@@ -16,10 +16,14 @@ tag outpost-onboarding
 	preview = false
 
 	def setup
-		const mode = new URLSearchParams(window.location.search).get('preview')
+		const params = new URLSearchParams(window.location.search)
+		const mode = params.get('preview')
 		preview = mode == 'setup' or mode == 'restore'
 		if mode == 'restore'
 			intent = 'restore'
+			step = 1
+		elif params.get('recovery')
+			intent = 'new'
 			step = 1
 
 	get encrypted? do archive and archive.name.toLowerCase!.endsWith('.age')
@@ -58,11 +62,13 @@ tag outpost-onboarding
 				move 2, 1
 				return
 			const params = new URLSearchParams(window.location.search)
+			const claim = params.get('claim') or ''
 			const body = new window.FormData
 			body.append('archive', archive)
-			body.append('claimToken', params.get('claim') or '')
+			body.append('claimToken', claim)
 			body.append('passphrase', password) if encrypted?
-			const response = await window.fetch('/api/v1/setup/restore', {method: 'POST', body: body})
+			const headers = claim ? {'X-Outpost-Claim': claim} : {}
+			const response = await window.fetch('/api/v1/setup/restore', {method: 'POST', headers: headers, body: body})
 			unless response.ok
 				let failure = t('restore.failed')
 				try

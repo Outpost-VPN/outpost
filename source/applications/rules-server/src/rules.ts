@@ -1,7 +1,15 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { z } from "zod";
-import { feedRouteRuleSchema, type RouteFeed } from "@outpost/shared/route-subscription";
+import {
+  domainPattern,
+  feedRouteRuleSchema,
+  isSystemRouteRule,
+  normalizeRouteRuleValue,
+  routeRuleIdentity,
+  suffixPattern,
+  type RouteFeed,
+} from "@outpost/shared/route-subscription";
 import { nowIso, type RulesDatabase } from "./db";
 import { hashToken, newToken } from "./auth";
 
@@ -43,10 +51,6 @@ export interface FeedTokenInfo {
 }
 
 const maxRulesCount = 10_000;
-const localNetworks = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
-const dnsLabel = String.raw`[\p{L}0-9](?:[\p{L}0-9-]{0,61}[\p{L}0-9])?`;
-const domainPattern = new RegExp(`^${dnsLabel}(?:\\.${dnsLabel})+$`, "u");
-const suffixPattern = new RegExp(`^${dnsLabel}(?:\\.${dnsLabel})*$`, "u");
 
 const ruleInputSchema = feedRouteRuleSchema.extend({
   group: z.string().trim().max(80).optional(),
@@ -177,12 +181,27 @@ export class RulesStore {
     }
     const id = crypto.randomUUID();
     const timestamp = nowIso();
-    const position = current.length;
     const group = data.group || suggestGroup({ action: data.action, matcher: data.matcher, value });
-    this.db.raw.query(`
-      INSERT INTO draft_rules (id, position, action, matcher, value, group_name, enabled, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, position, data.action, data.matcher, value, group, data.enabled ? 1 : 0, timestamp, timestamp);
+    const displayGroup = group || "Другое";
+    let insertAt = current.length;
+    for (let i = current.length - 1; i >= 0; i--) {
+      if ((current[i]!.group || "Другое") === displayGroup) {
+        insertAt = i + 1;
+        break;
+      }
+    }
+    this.db.raw.transaction(() => {
+      if (insertAt < current.length) {
+        const update = this.db.raw.query("UPDATE draft_rules SET position = ? WHERE id = ?");
+        for (let i = current.length - 1; i >= insertAt; i--) {
+          update.run(i + 1, current[i]!.id);
+        }
+      }
+      this.db.raw.query(`
+        INSERT INTO draft_rules (id, position, action, matcher, value, group_name, enabled, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, insertAt, data.action, data.matcher, value, group, data.enabled ? 1 : 0, timestamp, timestamp);
+    })();
     this.db.audit(actor, "rules.add", "rule", id, { action: data.action, matcher: data.matcher, value, group, enabled: data.enabled });
     return this.state();
   }
@@ -244,7 +263,9 @@ export class RulesStore {
     const src = z.string().trim().min(1).max(80).parse(from);
     const dst = z.string().trim().min(1).max(80).parse(to);
     const ts = nowIso();
-    const res = this.db.raw.query("UPDATE draft_rules SET group_name = ?, updated_at = ? WHERE group_name = ?").run(dst, ts, src);
+    const res = this.db.raw
+      .query("UPDATE draft_rules SET group_name = ?, updated_at = ? WHERE group_name = ? OR (? = 'Другое' AND group_name = '')")
+      .run(dst, ts, src, src);
     this.db.audit(actor, "rules.group_rename", "group", src, { to: dst, count: res.changes });
     return this.state();
   }
@@ -438,8 +459,7 @@ export class RulesStore {
 }
 
 export function validateRuleValue(matcher: StoredRule["matcher"], raw: string): string {
-  let value = raw.trim().toLowerCase();
-  if (matcher === "SUFFIX" && value !== "*") value = value.replace(/^\./, "");
+  const value = normalizeRouteRuleValue(matcher, raw);
   if (matcher === "IP_CIDR") {
     const fam = isIP(value);
     if (fam) return `${value}/${fam === 4 ? 32 : 128}`;
@@ -463,7 +483,7 @@ export function validateRuleValue(matcher: StoredRule["matcher"], raw: string): 
 }
 
 function isSystemRule(matcher: StoredRule["matcher"], value: string) {
-  return (matcher === "SUFFIX" && value === "*") || (matcher === "IP_CIDR" && localNetworks.includes(value));
+  return isSystemRouteRule(matcher, value);
 }
 
 function assertAllowedSharedRule(matcher: StoredRule["matcher"], value: string) {
@@ -473,9 +493,7 @@ function assertAllowedSharedRule(matcher: StoredRule["matcher"], value: string) 
 }
 
 function identity(rule: Pick<StoredRule, "matcher" | "value">) {
-  let value = rule.value.trim().toLowerCase();
-  if (rule.matcher === "SUFFIX" && value !== "*") value = value.replace(/^\./, "");
-  return `${rule.matcher}\u0000${value}`;
+  return routeRuleIdentity(rule);
 }
 
 // Note: group is purely visual metadata on the Rules Server; Outpost feed order/content depends only on action/matcher/value/enabled/position.
