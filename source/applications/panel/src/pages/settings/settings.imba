@@ -1,6 +1,6 @@
-import {trafficPeriods} from '../../context.imba'
-import '../engines/network-settings.imba'
-import {intl, language as currentLanguage, languages, setLanguage, t} from '../../locales/i18n.imba'
+import {currentTimezone, dateFormat, trafficPeriods} from '../../context.imba'
+import './network-settings.imba'
+import {language as currentLanguage, languages, setLanguage, t} from '../../locales/i18n.imba'
 
 const clock = {
 	offset: do(name)
@@ -25,132 +25,45 @@ const channels = [
 
 const preview = new URLSearchParams(window.location.search).get('preview')
 
-tag outpost-settings-select
-	value = ''
-	label = ''
-	items = []
-	change = null
-	searchable = false
-	disabled = false
-	open = false
-	above = false
-	query = ''
-	placeholder = 'Найти'
-
-	get selected
-		items.find(do(item) item.id == value) or items[0] or {id: '', label: '—'}
-
-	get visible
-		const term = query.trim!.toLowerCase!
-		return items unless term
-		items.filter do(item) "{t(item.label)} {item.id}".toLowerCase!.includes(term)
-
-	def toggle
-		return if disabled
-		open = !open
-		query = ''
-		if open
-			above = false
-			imba.commit!
-			window.requestAnimationFrame do
-				align!
-				if searchable
-					const input = self.querySelector('.search input')
-					input.focus! if input
-
-	def align
-		return unless open
-		const trigger = self.querySelector('.trigger')
-		const menu = self.querySelector('.menu')
-		return unless trigger and menu
-		const rect = trigger.getBoundingClientRect!
-		const container = self.closest('.outpost-modal-body')
-		const bounds = container ? container.getBoundingClientRect! : null
-		const bottomBound = bounds ? Math.min(window.innerHeight, bounds.bottom) : window.innerHeight
-		const topBound = bounds ? Math.max(0, bounds.top) : 0
-		const room = bottomBound - rect.bottom
-		const topRoom = rect.top - topBound
-		above = room < menu.offsetHeight + 12 and topRoom > room
-		imba.commit!
-
-	def close
-		open = false
-		query = ''
-
-	def choose item
-		close!
-		change(item.id) if change and item.id != value
-
-	def search
-		imba.commit!
-		window.requestAnimationFrame do align!
-
-	<self .open=open .above=above>
-		if open
-			<global @click.outside=close @keydown.esc=close @resize=align>
-		<button.trigger type="button" disabled=disabled @click.stop=toggle aria-label=(label or t(selected.label)) aria-haspopup="listbox" aria-expanded=open>
-			<span dir=(selected.ltr ? 'ltr' : null)> t(selected.label)
-			<outpost-icon name="caret-down">
-		if open
-			<div.menu role="listbox" ease>
-				if searchable
-					<label.search>
-						<outpost-icon name="magnifying-glass">
-						<input type="search" bind=query @input=search dir="auto" placeholder=t(placeholder) aria-label=t(placeholder) @click.stop>
-				<div.options>
-					if visible.length
-						for item in visible
-							<button.option type="button" role="option" aria-selected=(item.id == value) .active=(item.id == value) @click.stop=(do choose(item))>
-								<span dir=(item.ltr ? 'ltr' : null)> t(item.label)
-								if item.id == value
-									<outpost-icon name="check">
-					else
-						<p.empty> t('Ничего не найдено')
-
-	css self
-		d:block pos:relative miw:0
-		&.open zi:90
-		.trigger w:100% h:42px box-sizing:border-box d:grid gtc:minmax(0, 1fr) 14px ai:center g:8px p:0 12px bd:1px solid var(--outpost-line) rd:9px bgc:var(--outpost-white) c:var(--outpost-text) ta:start fs:13px fw:550 cursor:pointer tween:border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease
-		.trigger bc@hover:var(--outpost-brand) bgc@hover:var(--outpost-soft)
-		.trigger@disabled cursor:default o:.62
-		.trigger@disabled bc@hover:var(--outpost-line) bgc@hover:var(--outpost-white)
-		.trigger > span of:hidden text-overflow:ellipsis white-space:nowrap
-		.trigger > outpost-icon c:var(--outpost-muted) fs:13px tween:transform 150ms ease
-		&.open .trigger bc:var(--outpost-brand) bxs:0 0 0 2px var(--outpost-auth-start)
-		&.open .trigger > outpost-icon transform:rotate(180deg)
-		.menu pos:absolute t:calc(100% + 6px) inset-inline-start:0 zi:80 w:100% miw:250px p:6px bd:1px solid var(--outpost-line) rd:11px bgc:var(--outpost-white) bxs:0 16px 36px black/15 ease:180ms cubic-bezier(.22,1,.36,1) o@off:0 y@off:-6px scale@off:.98 transform-origin:top var(--inline-start-side) box-sizing:border-box
-		&.above .menu t:auto b:calc(100% + 6px) y@off:6px transform-origin:bottom var(--inline-start-side)
-		.search h:38px d:grid gtc:18px minmax(0,1fr) ai:center g:7px px:9px mb:5px bd:1px solid var(--outpost-line) rd:8px bgc:var(--outpost-white) c:var(--outpost-muted)
-		.search outpost-icon fs:15px
-		.search input w:100% miw:0 p:0 bd:0 ol:none bgc:transparent c:var(--outpost-text) fs:12px
-		.options mah:244px ofy:auto d:grid g:2px
-		.option w:100% mih:38px d:grid gtc:minmax(0,1fr) 16px ai:center g:8px p:7px 9px bd:0 rd:7px bgc:var(--outpost-white) c:var(--outpost-text) ta:start fs:12px cursor:pointer
-		.option bgc@hover:var(--outpost-soft)
-		.option.active bgc:var(--outpost-auth-start) c:var(--outpost-brand)
-		.option span of:hidden text-overflow:ellipsis white-space:nowrap
-		.option outpost-icon fs:14px
-		.empty p:12px 8px c:var(--outpost-muted) fs:11px ta:center
-
 tag outpost-settings
 	store = null
 	busy = null
+	dirty = false
 	error = null
 	zones = []
 	draft = {period: '30d', language: 'en', timezone: 'UTC', channel: 'stable'}
 
-	def mount
-		draft = {
+	def sourceDraft
+		{
 			period: store.trafficPeriod
 			language: owner.language or 'en'
 			timezone: owner.timezone or 'UTC'
 			channel: settings.system.updateChannel or 'stable'
 		}
+
+	def ensureZone zone
+		return unless zone and !zones.some(do(item) item.id == zone)
+		zones = [{id: zone, label: clock.label(zone), ltr: true}].concat(zones)
+
+	def syncDraft force = false
+		return if !force and (busy or dirty)
+		const next = sourceDraft!
+		if draft.period != next.period or draft.language != next.language or draft.timezone != next.timezone or draft.channel != next.channel
+			draft = next
+			ensureZone(draft.timezone)
+			imba.commit! unless force
+
+	def mount
+		draft = sourceDraft!
 		const supported = Intl['supportedValuesOf'] ? Intl['supportedValuesOf']('timeZone') : ['UTC']
 		const values = [draft.timezone]
 		for value in supported when value != draft.timezone
 			values.push(value)
 		zones = values.map do(value) {id: value, label: clock.label(value), ltr: true}
 		imba.commit!
+
+	def rendered
+		syncDraft!
 
 	get owner do store.data.auth.owner
 	get settings do store.data.settings or {interface: {}, system: {}}
@@ -182,7 +95,7 @@ tag outpost-settings
 
 	def expiry
 		return tls.error or t('Не удалось проверить сертификат') unless tls.expiresAt
-		t('settings.certificate.until', {date: new Intl.DateTimeFormat(intl!, {day: 'numeric', month: 'long', year: 'numeric'}).format(new Date(tls.expiresAt))})
+		t('settings.certificate.until', {date: dateFormat({day: 'numeric', month: 'long', year: 'numeric'}, currentTimezone!).format(new Date(tls.expiresAt))})
 
 	def upgrade
 		return unless update.available
@@ -202,6 +115,7 @@ tag outpost-settings
 			imba.commit!
 
 	def check
+		return if busy
 		busy = 'check'
 		error = null
 		try
@@ -218,6 +132,7 @@ tag outpost-settings
 	def period value
 		const previous = draft.period
 		draft.period = value
+		dirty = true
 		busy = 'period'
 		error = null
 		try
@@ -226,17 +141,19 @@ tag outpost-settings
 			draft.period = previous
 			error = issue.message
 		finally
+			dirty = false
 			busy = null
 			imba.commit!
 
 	def language value
 		const previous = currentLanguage!
 		draft.language = value
+		dirty = true
 		error = null
-		await setLanguage(value)
-		store.title!
-		busy = 'language'
 		try
+			await setLanguage(value)
+			store.title!
+			busy = 'language'
 			await store.mutate('PATCH', '/api/v1/me', {language: value})
 		catch issue
 			await setLanguage(previous)
@@ -244,12 +161,14 @@ tag outpost-settings
 			draft.language = previous
 			error = issue.message
 		finally
+			dirty = false
 			busy = null
 			imba.commit!
 
 	def timezone value
 		const previous = draft.timezone
 		draft.timezone = value
+		dirty = true
 		busy = 'timezone'
 		error = null
 		try
@@ -258,12 +177,14 @@ tag outpost-settings
 			draft.timezone = previous
 			error = issue.message
 		finally
+			dirty = false
 			busy = null
 			imba.commit!
 
 	def channel value
 		const previous = draft.channel
 		draft.channel = value
+		dirty = true
 		busy = 'channel'
 		error = null
 		try
@@ -272,6 +193,7 @@ tag outpost-settings
 			draft.channel = previous
 			error = issue.message
 		finally
+			dirty = false
 			busy = null
 			imba.commit!
 

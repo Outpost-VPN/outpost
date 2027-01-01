@@ -175,9 +175,13 @@ tag outpost-method-editor
 			draft = window.structuredClone(method)
 			normalize!
 		else
-			const available = installed.find do(engine)
-				!singletonEngine(engine.id) and (engine.id != 'xray' or store.data.methods.items.filter(do(method) method.engine == engine.id).length < 2)
-			const engine = available..id or installed[0]..id or 'hysteria'
+			const items = store.data.methods.items
+			const hasFree = do(id)
+				(store.data.methods.capabilities[id] or []).some do(protocol)
+					!items.some do(method) method.engine == id and (singletonEngine(id) or (id == 'xray' and method.protocol == protocol))
+			const available = installed.find do(engine) !singletonEngine(engine.id) and hasFree(engine.id)
+			const emptyAmnezia = installed.find do(engine) engine.id == 'amneziawg' and !items.some(do(method) method.engine == 'amneziawg')
+			const engine = available..id or emptyAmnezia..id or installed[0]..id or 'hysteria'
 			draft = {engine: engine, protocol: '', name: '', enabled: true, settings: {port: 1443}}
 			choose!
 
@@ -246,7 +250,9 @@ tag outpost-method-editor
 				delete settings.obfs unless obfs?
 			if settings.masqueradeUrl == '' or !fields.masquerade or (settings.obfs and settings.obfs != 'none')
 				delete settings.masqueradeUrl
-			if settings.hopPorts == '' or !hop?
+			if typeof settings.hopPorts == 'string'
+				settings.hopPorts = settings.hopPorts.trim!
+			if !settings.hopPorts or !hop?
 				delete settings.hopPorts
 				delete settings.minHopInterval
 				delete settings.maxHopInterval
@@ -292,6 +298,7 @@ tag outpost-method-editor
 
 	def remove
 		return if busy or !editing?
+		return unless window.confirm(t('methods.delete_confirm', {name: draft.name}))
 		busy = true
 		store.hold = true
 		error = null
@@ -372,7 +379,7 @@ tag outpost-method-editor
 											<label.field>
 												<span.field-label> t('methods.hop_ports')
 												<input dir="ltr" bind=draft.settings.hopPorts placeholder="20000-29999">
-											if draft.settings.hopPorts
+											if draft.settings.hopPorts and String(draft.settings.hopPorts).trim!
 												<div.pair>
 													<label.field>
 														<span.field-label> t('methods.hop_interval_min')

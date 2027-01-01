@@ -33,9 +33,9 @@ await command(["bun", "build", join(serverRoot, "src/index.ts"), "--compile", "-
 const suppliedAgent = process.env.OUTPOST_AGENT_BINARY;
 if (suppliedAgent) {
   const sourceAgent = resolve(monorepoRoot, suppliedAgent);
+  if (!existsSync(sourceAgent)) throw new Error(`Linux agent binary not found: ${sourceAgent}`);
   const targetAgent = join(dist, "outpost-agent");
   if (sourceAgent !== targetAgent) cpSync(sourceAgent, targetAgent);
-  if (!existsSync(targetAgent)) throw new Error(`Linux agent binary not found: ${sourceAgent}`);
 } else if (Bun.which("go")) {
   await command(["go", "build", "-trimpath", "-ldflags", "-s -w", "-o", join(dist, "outpost-agent"), "./cmd/outpost-agent"], agentRoot, {
     GOOS: "linux",

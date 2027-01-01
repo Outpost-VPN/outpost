@@ -117,7 +117,9 @@ export async function latency(target: ProbeTarget, count: number, signal: AbortS
     ...(networkInterface ? [mac ? ipv6 ? "-B" : "-b" : "-I", networkInterface] : []), "-n", "-c", String(count), "-i", "0.2",
     // macOS ping6 uses -W for a different ICMP query, without a timeout argument.
     ...(!mac || !ipv6 ? ["-W", mac ? "1000" : "1"] : []), target.address];
-  const {code, output} = await command(argv, signal, count * 1200 + 2000);
+  // macOS ping6 waits ~10s after the final probe when packets are lost; give it time to emit the summary.
+  const timeoutMs = mac && ipv6 ? Math.max(count * 1200 + 2000, count * 200 + 12_000) : count * 1200 + 2000;
+  const {code, output} = await command(argv, signal, timeoutMs);
   return icmpMeasurement({code, output});
 }
 

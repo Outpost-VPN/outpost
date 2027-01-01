@@ -78,6 +78,7 @@ func main() {
 	if err := os.Chmod(socket, 0660); err != nil {
 		log.Fatal(err)
 	}
+	notifySystemdReady()
 	defer listener.Close()
 	verifier := func(conn net.Conn) error {
 		return verifyUnixPeer(conn, allowedUIDs)
@@ -211,8 +212,17 @@ func execute(ctx context.Context, request policy.Request) (string, error) {
 	case "telemetry.read":
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		output, err := exec.CommandContext(ctx, "/opt/outpost/engines/amneziawg/current/awg", "show", "outpost-awg", "transfer").CombinedOutput()
-		return string(output), err
+		var stdout, stderr bytes.Buffer
+		cmd := exec.CommandContext(ctx, "/opt/outpost/engines/amneziawg/current/awg", "show", "outpost-awg", "transfer")
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			if detail := strings.TrimSpace(stderr.String()); detail != "" {
+				return stdout.String(), fmt.Errorf("%w: %s", err, detail)
+			}
+			return stdout.String(), err
+		}
+		return stdout.String(), nil
 	case "service.restart":
 		service := request.Payload["service"].(string)
 		if service == "outpost" {
@@ -296,7 +306,7 @@ func execute(ctx context.Context, request policy.Request) (string, error) {
 		if err := hostops.CopyRegularBeneath(hostops.RuntimeDir, source, stagedSource, 0600); err != nil {
 			return "", err
 		}
-		installed, err := installXrayConfig(ctx, request.Payload["rendered"].(string))
+		tags, installed, err := installXrayConfig(ctx, request.Payload["rendered"].(string))
 		if err != nil {
 			return installed, err
 		}
@@ -304,23 +314,34 @@ func execute(ctx context.Context, request policy.Request) (string, error) {
 			return installed, nil
 		}
 		output, err := run("/opt/outpost/engines/xray/current/xray", "api", "adu", "--server=127.0.0.1:10085", stagedSource)
-		if err == nil && xrayUserUpdateSucceeded(output, "Added", 2) {
+		if err == nil && len(tags) > 0 && xrayUserUpdateSucceeded(output, "Added", len(tags)) {
 			return installed + "; " + output, nil
 		}
 		restarted, restartErr := run("systemctl", "restart", "xray")
 		return installed + "; API hot-add failed, loaded recovery config; " + restarted, restartErr
 	case "xray.user.revoke":
-		installed, err := installXrayConfig(ctx, request.Payload["rendered"].(string))
+		tags, installed, err := installXrayConfig(ctx, request.Payload["rendered"].(string))
 		if err != nil {
 			return installed, err
 		}
 		if _, err := run("systemctl", "is-active", "--quiet", "xray"); err != nil {
 			return installed, nil
 		}
-		xhttpOutput, xhttpErr := run("/opt/outpost/engines/xray/current/xray", "api", "rmu", "--server=127.0.0.1:10085", "-tag=vless-xhttp", request.Payload["email"].(string))
-		grpcOutput, grpcErr := run("/opt/outpost/engines/xray/current/xray", "api", "rmu", "--server=127.0.0.1:10085", "-tag=vless-grpc", request.Payload["email"].(string))
-		output := xhttpOutput + grpcOutput
-		if xhttpErr == nil && grpcErr == nil && xrayUserUpdateSucceeded(output, "Removed", 2) {
+		if len(tags) == 0 {
+			return installed, nil
+		}
+		email := request.Payload["email"].(string)
+		var outputs strings.Builder
+		allOK := true
+		for _, tag := range tags {
+			out, err := run("/opt/outpost/engines/xray/current/xray", "api", "rmu", "--server=127.0.0.1:10085", "-tag="+tag, email)
+			outputs.WriteString(out)
+			if err != nil {
+				allOK = false
+			}
+		}
+		output := outputs.String()
+		if allOK && xrayUserUpdateSucceeded(output, "Removed", len(tags)) {
 			return installed + "; " + output, nil
 		}
 		restarted, restartErr := run("systemctl", "restart", "xray")
@@ -485,26 +506,71 @@ func restoreBackup(ctx context.Context, archive, restoreID, passphrase string) (
 	return "backup validated; restore scheduled", nil
 }
 
-func installXrayConfig(ctx context.Context, source string) (string, error) {
+func notifySystemdReady() {
+	sock := os.Getenv("NOTIFY_SOCKET")
+	if sock == "" {
+		return
+	}
+	conn, err := net.Dial("unixgram", sock)
+	if err != nil {
+		log.Printf("systemd notify dial: %v", err)
+		return
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("READY=1")); err != nil {
+		log.Printf("systemd notify write: %v", err)
+	}
+}
+
+func xrayVlessInboundTags(configPath string) ([]string, error) {
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return nil, err
+	}
+	var config struct {
+		Inbounds []struct {
+			Tag      string `json:"tag"`
+			Protocol string `json:"protocol"`
+		} `json:"inbounds"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		return nil, err
+	}
+	var tags []string
+	for _, inbound := range config.Inbounds {
+		if inbound.Protocol == "vless" {
+			if tag := strings.TrimSpace(inbound.Tag); tag != "" {
+				tags = append(tags, tag)
+			}
+		}
+	}
+	return tags, nil
+}
+
+func installXrayConfig(ctx context.Context, source string) ([]string, string, error) {
 	if !hostops.IsInsideDir(hostops.RuntimeDir, source) {
-		return "", errors.New("rendered config path is outside runtime directory")
+		return nil, "", errors.New("rendered config path is outside runtime directory")
 	}
 	stageDir, err := hostops.CreateRootTempDir("xray-sync.")
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	defer os.RemoveAll(stageDir)
 	staged := filepath.Join(stageDir, "xray.json")
 	if err := hostops.CopyRegularBeneath(hostops.RuntimeDir, source, staged, 0600); err != nil {
-		return "", fmt.Errorf("could not stage rendered config: %w", err)
+		return nil, "", fmt.Errorf("could not stage rendered config: %w", err)
 	}
 	if out, err := hostops.ValidateEngineConfig(ctx, "xray", staged); err != nil {
-		return out, fmt.Errorf("rendered xray config failed validation: %w", err)
+		return nil, out, fmt.Errorf("rendered xray config failed validation: %w", err)
+	}
+	tags, err := xrayVlessInboundTags(staged)
+	if err != nil {
+		return nil, "", fmt.Errorf("could not parse rendered xray inbound tags: %w", err)
 	}
 	if err := hostops.AtomicCopyFile(staged, "/etc/outpost/engines/xray.json", 0640, "root", "outpost"); err != nil {
-		return "", fmt.Errorf("could not install rendered config: %w", err)
+		return nil, "", fmt.Errorf("could not install rendered config: %w", err)
 	}
-	return "recovery config installed", nil
+	return tags, "recovery config installed", nil
 }
 
 func run(name string, args ...string) (string, error) {

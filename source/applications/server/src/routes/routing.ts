@@ -28,7 +28,7 @@ export function registerRoutingRoutes(
     return json(routes.reorder(body.ids, actor(ctx)));
   });
   router.post("/api/v1/routes/publish", { scope: "routes:write" }, async (ctx) => {
-    const body = z.object({ note: z.string().max(500).optional() }).parse(await ctx.json());
+    const body = z.object({ note: z.string().max(500).optional() }).parse(await ctx.json({ allowEmpty: true }));
     return json(routes.publish(body.note ?? "", actor(ctx)));
   });
   router.post("/api/v1/routes/discard", { scope: "routes:write" }, (ctx) => json(routes.discard(actor(ctx))));
@@ -51,16 +51,12 @@ export function registerRoutingRoutes(
   router.post("/api/v1/rulesets/refresh", "owner", async () => json(await rulesets.refresh(true)));
 
   router.get("/rulesets/:family/:code", "public", (ctx) => {
-    let family: string;
-    let code: string;
-    try {
-      family = decodeURIComponent(ctx.params.family!);
-      code = decodeURIComponent(ctx.params.code!);
-    } catch {
-      throw new ServiceError(400, "Некорректный путь", undefined, "request.invalid_path");
-    }
+    const family = ctx.params.family!;
+    const code = ctx.params.code!;
     const result = rulesets.file(family, code);
-    if (ctx.request.headers.get("if-none-match") === result.etag) {
+    const inm = ctx.request.headers.get("if-none-match") ?? "";
+    const matched = inm.split(",").map((tag) => tag.trim().replace(/^W\//i, "")).includes(result.etag);
+    if (matched) {
       return new Response(null, {
         status: 304,
         headers: { etag: result.etag, "cache-control": "public, max-age=86400, stale-if-error=604800" },

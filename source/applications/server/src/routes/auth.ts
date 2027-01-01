@@ -1,4 +1,4 @@
-import { chmod, mkdir, unlink } from "node:fs/promises";
+import { chmod, mkdir, open, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { config } from "@outpost/core/config";
@@ -109,73 +109,103 @@ async function restoreBackup(request: Request, auth: AuthService, setup: SetupSe
     throw new ServiceError(401, "Продолжение первоначальной настройки недействительно или истекло", undefined, "auth.claim_invalid");
   }
   auth.authorizeClaim(headerClaim);
-  const limit = 256 * 1024 * 1024;
-  const length = Number(request.headers.get("content-length") ?? "0");
-  if (length > limit) throw new ServiceError(413, "Резервная копия слишком большая", undefined, "restore.too_large");
-  let form: FormData;
-  let exceeded = false;
-  try {
-    let targetRequest = request;
-    if (request.body) {
-      let seen = 0;
-      const limited = request.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, controller) {
-          seen += chunk.byteLength;
-          if (seen > limit) {
-            exceeded = true;
-            controller.error(new ServiceError(413, "Резервная копия слишком большая", undefined, "restore.too_large"));
-            return;
-          }
-          controller.enqueue(chunk);
-        },
-      }));
-      targetRequest = new Request(request.url, { method: request.method, headers: request.headers, body: limited });
+  return setup.withRestoreLock(async () => {
+    const limit = 256 * 1024 * 1024;
+    const length = Number(request.headers.get("content-length") ?? "0");
+    if (length > limit) throw new ServiceError(413, "Резервная копия слишком большая", undefined, "restore.too_large");
+    let form: FormData;
+    let exceeded = false;
+    try {
+      let targetRequest = request;
+      if (request.body) {
+        let seen = 0;
+        const limited = request.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            seen += chunk.byteLength;
+            if (seen > limit) {
+              exceeded = true;
+              controller.error(new ServiceError(413, "Резервная копия слишком большая", undefined, "restore.too_large"));
+              return;
+            }
+            controller.enqueue(chunk);
+          },
+        }));
+        targetRequest = new Request(request.url, { method: request.method, headers: request.headers, body: limited });
+      }
+      form = await targetRequest.formData();
+    } catch (error) {
+      if (exceeded || (error instanceof ServiceError && error.status === 413)) {
+        throw new ServiceError(413, "Резервная копия слишком большая", undefined, "restore.too_large");
+      }
+      throw new ServiceError(400, "Не удалось прочитать резервную копию", undefined, "restore.unreadable");
     }
-    form = await targetRequest.formData();
-  } catch (error) {
-    if (exceeded || (error instanceof ServiceError && error.status === 413)) {
+    const archive = form.get("archive");
+    const formClaim = form.get("claimToken");
+    const passphrase = form.get("passphrase");
+    if (typeof formClaim === "string" && formClaim && formClaim !== headerClaim) {
+      throw new ServiceError(401, "Продолжение первоначальной настройки недействительно или истекло", undefined, "auth.claim_invalid");
+    }
+    const claimToken = headerClaim;
+    auth.authorizeClaim(claimToken);
+    if (!(archive instanceof File) || !archive.size) {
+      throw new ServiceError(400, "Выберите резервную копию Outpost", undefined, "restore.file_required");
+    }
+    if (archive.size > limit) {
       throw new ServiceError(413, "Резервная копия слишком большая", undefined, "restore.too_large");
     }
-    throw new ServiceError(400, "Не удалось прочитать резервную копию", undefined, "restore.unreadable");
-  }
-  const archive = form.get("archive");
-  const formClaim = form.get("claimToken");
-  const passphrase = form.get("passphrase");
-  if (typeof formClaim === "string" && formClaim && formClaim !== headerClaim) {
-    throw new ServiceError(401, "Продолжение первоначальной настройки недействительно или истекло", undefined, "auth.claim_invalid");
-  }
-  const claimToken = headerClaim;
-  auth.authorizeClaim(claimToken);
-  if (!(archive instanceof File) || !archive.size) {
-    throw new ServiceError(400, "Выберите резервную копию Outpost", undefined, "restore.file_required");
-  }
-  if (archive.size > limit) {
-    throw new ServiceError(413, "Резервная копия слишком большая", undefined, "restore.too_large");
-  }
-  const extension = archive.name.toLowerCase().endsWith(".age")
-    ? "age"
-    : archive.name.toLowerCase().endsWith(".tar")
-      ? "tar"
-      : null;
-  if (!extension) {
-    throw new ServiceError(400, "Выберите файл Outpost в формате .age или .tar", undefined, "restore.format_invalid");
-  }
-  const password = extension === "age" && typeof passphrase === "string" && passphrase ? passphrase : undefined;
-  const passwordBytes = password ? Buffer.byteLength(password, "utf8") : 0;
-  if (extension === "age" && (!password || passwordBytes < 12 || passwordBytes > 200)) {
-    throw new ServiceError(400, "Введите пароль резервной копии", undefined, "restore.password_required");
-  }
-  const restoreId = crypto.randomUUID();
-  const directory = join(config.dataDir, "incoming");
-  const path = join(directory, `restore-${restoreId}.${extension}`);
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  await Bun.write(path, archive);
-  await chmod(path, 0o600);
-  try {
-    const result = await setup.restore({ claimToken, archive: path, restoreId, passphrase: extension === "tar" ? undefined : password });
-    return json(result, 202);
-  } catch (error) {
-    await unlink(path).catch(() => undefined);
-    throw error;
-  }
+    const extension = archive.name.toLowerCase().endsWith(".age")
+      ? "age"
+      : archive.name.toLowerCase().endsWith(".tar")
+        ? "tar"
+        : null;
+    if (!extension) {
+      throw new ServiceError(400, "Выберите файл Outpost в формате .age или .tar", undefined, "restore.format_invalid");
+    }
+    const password = extension === "age" && typeof passphrase === "string" && passphrase ? passphrase : undefined;
+    if (extension === "age" && !password) {
+      throw new ServiceError(400, "Введите пароль резервной копии", undefined, "restore.password_required");
+    }
+    const passwordBytes = password ? Buffer.byteLength(password, "utf8") : 0;
+    if (extension === "age" && (passwordBytes < 12 || passwordBytes > 200)) {
+      throw new ServiceError(400, "Пароль должен содержать от 12 до 200 символов", undefined, "operation.backup_password_length");
+    }
+    const restoreId = crypto.randomUUID();
+    const directory = join(config.dataDir, "incoming");
+    const path = join(directory, `restore-${restoreId}.${extension}`);
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await chmod(directory, 0o700);
+    const handle = await open(path, "wx", 0o600);
+    let saved = false;
+    try {
+      const reader = archive.stream().getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          let offset = 0;
+          while (offset < value.byteLength) {
+            const { bytesWritten } = await handle.write(value, offset, value.byteLength - offset);
+            if (bytesWritten <= 0) throw new Error("Short write while saving backup");
+            offset += bytesWritten;
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      saved = true;
+    } finally {
+      await handle.close().catch(() => undefined);
+      if (!saved) await unlink(path).catch(() => undefined);
+    }
+    try {
+      const result = await setup.restore(
+        { claimToken, archive: path, restoreId, passphrase: extension === "tar" ? undefined : password },
+        { lockHeld: true },
+      );
+      return json(result, 202);
+    } catch (error) {
+      await unlink(path).catch(() => undefined);
+      throw error;
+    }
+  });
 }

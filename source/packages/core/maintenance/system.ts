@@ -9,7 +9,7 @@ import { now } from "../db/database";
 import { config } from "../config";
 import { engineMetadata } from "@outpost/shared/engines";
 import type { ConnectionMethod } from "@outpost/shared/connection-methods";
-import { JournalService, type JournalQuery } from "../observability/journal";
+import { JournalService, type JournalQuery } from "../journal/journal";
 import { ApplicationUpdateService } from "./application-updates";
 import type {ResourceService} from "../observability/resources";
 
@@ -178,13 +178,38 @@ function xrayTransportStatus(protocol: "xhttp" | "grpc", methods: ConnectionMeth
   return transportStatus(observed);
 }
 
+const dnsCacheTtlMs = 30_000;
+const dnsTimeoutMs = 2_000;
+let dnsCache: { domain: string; address: string | null; expiresAt: number } | null = null;
+let dnsInFlight: { domain: string; promise: Promise<string | null> } | null = null;
+
 async function resolve() {
   if (config.demo) return "203.0.113.42";
-  try {
-    return (await lookup(config.domain, { family: 4 })).address;
-  } catch {
-    return null;
+  const domain = config.domain;
+  const nowMs = Date.now();
+  if (dnsCache && dnsCache.domain === domain && dnsCache.expiresAt > nowMs) {
+    return dnsCache.address;
   }
+  if (dnsInFlight && dnsInFlight.domain === domain) {
+    return dnsInFlight.promise;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const promise = Promise.race([
+    lookup(domain, { family: 4 }).then((result) => result.address),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("DNS lookup timeout")), dnsTimeoutMs);
+      timer.unref?.();
+    }),
+  ])
+    .catch(() => null)
+    .then((address) => {
+      if (timer) clearTimeout(timer);
+      dnsCache = { domain, address, expiresAt: Date.now() + dnsCacheTtlMs };
+      if (dnsInFlight?.promise === promise) dnsInFlight = null;
+      return address;
+    });
+  dnsInFlight = { domain, promise };
+  return promise;
 }
 
 function listBackups() {

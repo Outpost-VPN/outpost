@@ -3,6 +3,10 @@ set -euo pipefail
 
 target=${1:-}
 test -n "$target" || { echo "Usage: deploy-remote root@server" >&2; exit 1; }
+if [[ ! "$target" =~ ^root@[A-Za-z0-9][A-Za-z0-9._:-]*$ ]]; then
+  echo "Invalid target: $target (expected root@host)" >&2
+  exit 1
+fi
 
 repo_root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$repo_root"
@@ -18,10 +22,10 @@ test -f "$signature" || { echo "Release signature not found: $signature" >&2; ex
 
 remote_archive="/tmp/$(basename "$archive")"
 remote_signature="${remote_archive}.minisig"
-scp "$archive" "$signature" "$target:/tmp/"
+scp -- "$archive" "$signature" "$target:/tmp/"
 printf -v escaped_archive '%q' "$remote_archive"
 printf -v escaped_signature '%q' "$remote_signature"
 printf -v escaped_dir '%q' "outpost-${version}"
 # All variables in the remote command are escaped with printf %q above.
 # shellcheck disable=SC2029
-ssh "$target" "set -euo pipefail; work=\$(mktemp -d); trap 'rm -rf \"\$work\" $escaped_archive $escaped_signature' EXIT; tar --no-same-owner -xzf $escaped_archive -C \"\$work\"; \"\$work\"/$escaped_dir/infra/scripts/install $escaped_archive $escaped_signature"
+ssh -- "$target" "set -euo pipefail; work=\$(mktemp -d); trap 'rm -rf \"\$work\" $escaped_archive $escaped_signature' EXIT; tar --no-same-owner -xzf $escaped_archive -C \"\$work\"; \"\$work\"/$escaped_dir/infra/scripts/install $escaped_archive $escaped_signature"

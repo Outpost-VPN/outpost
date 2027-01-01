@@ -14,7 +14,7 @@ revoke a passkey; revocation also ends sessions created with that passkey.
 Proxy users should receive individual connections and subscription links instead
 of panel access.
 
-> **Status:** `2.2.0` supports five proxy engines (Hysteria 2, Xray-core, Mihomo,
+> **Status:** `2.2.1` supports five proxy engines (Hysteria 2, Xray-core, Mihomo,
 > sing-box, and AmneziaWG), shared route subscriptions, built-in network diagnostics,
 > and a scoped MCP server.
 
@@ -97,7 +97,7 @@ beside existing services or selecting alternative public ports is not supported.
 To install a specific version instead of the latest stable release:
 
 ```bash
-curl -fsSLo /tmp/outpost-install https://raw.githubusercontent.com/Outpost-VPN/outpost/main/source/packages/host/scripts/bootstrap && sudo env OUTPOST_VERSION=2.2.0 bash /tmp/outpost-install
+curl -fsSLo /tmp/outpost-install https://raw.githubusercontent.com/Outpost-VPN/outpost/main/source/packages/host/scripts/bootstrap && sudo env OUTPOST_VERSION=2.2.1 bash /tmp/outpost-install
 ```
 
 ### Run locally

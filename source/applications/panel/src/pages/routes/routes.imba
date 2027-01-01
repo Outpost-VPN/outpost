@@ -1,7 +1,7 @@
 import {Reorder} from '../../reorder.imba'
 import {reorder} from '@outpost/shared/reorder'
-import {intl, t} from '../../locales/i18n.imba'
-import {fmt, localNetworkValues} from '../../context.imba'
+import {t} from '../../locales/i18n.imba'
+import {currentTimezone, dateFormat, fmt, localNetworkValues} from '../../context.imba'
 import './route-rows.imba'
 
 tag outpost-route-modes
@@ -131,7 +131,7 @@ tag outpost-ruleset-banner
 	get detail
 		return error or rulesets.lastError if failed?
 		return t('routes.rulesets.never') unless rulesets.checkedAt
-		t('routes.rulesets.checked', {date: new Intl.DateTimeFormat(intl!, {dateStyle: 'medium', timeStyle: 'short'}).format(new Date(rulesets.checkedAt))})
+		t('routes.rulesets.checked', {date: dateFormat({dateStyle: 'medium', timeStyle: 'short'}, currentTimezone!).format(new Date(rulesets.checkedAt))})
 
 	def sync
 		return if busy
@@ -209,18 +209,18 @@ tag outpost-route-subscription
 
 	def rendered
 		const next = signature
-		if next and next != seen and !loading
+		if next and next != seen and !loading and !editing and !saving
 			seen = next
 			fetch!
 
 	def fetch
-		return if loading
+		return if loading or editing or saving
 		loading = true
 		try
 			const data = await store.api('GET', '/api/v1/routes/subscription')
-			apply(data)
+			apply(data) unless editing or saving
 		catch issue
-			error = issue.message
+			error = issue.message unless editing or saving
 		finally
 			loading = false
 			imba.commit!
@@ -240,14 +240,21 @@ tag outpost-route-subscription
 
 	def save
 		return if saving
-		saving = true
 		error = null
+		const raw = interval == null ? '' : String(interval).trim!
+		const minutes = raw.length ? Number(raw) : NaN
+		if !Number.isInteger(minutes) or minutes < 5 or minutes > 1440
+			error = t('routes.subscription.interval_invalid')
+			imba.commit!
+			return
+		saving = true
 		try
-			const payload = {enabled: enabled, url: url.trim!, intervalMinutes: Number(interval) or 30}
+			const payload = {enabled: enabled, url: url.trim!, intervalMinutes: minutes}
 			payload.token = token.trim! if token.trim!.length > 0
 			const data = await store.api('PUT', '/api/v1/routes/subscription', payload)
 			apply(data)
 			editing = false
+			await store.load!
 		catch issue
 			error = issue.message
 		finally
@@ -261,6 +268,7 @@ tag outpost-route-subscription
 		try
 			const data = await store.api('POST', '/api/v1/routes/subscription/refresh')
 			apply(data)
+			await store.load!
 		catch issue
 			error = issue.message
 		finally
@@ -277,7 +285,7 @@ tag outpost-route-subscription
 	get detail
 		return error or state..lastError if failed?
 		return '' unless state and state.checkedAt
-		t('routes.rulesets.checked', {date: new Intl.DateTimeFormat(intl!, {dateStyle: 'medium', timeStyle: 'short'}).format(new Date(state.checkedAt))})
+		t('routes.rulesets.checked', {date: dateFormat({dateStyle: 'medium', timeStyle: 'short'}, currentTimezone!).format(new Date(state.checkedAt))})
 
 	get remoteRules
 		state..rules or []
@@ -497,7 +505,7 @@ tag outpost-routes
 		rule.matcher == 'SUFFIX' and rule.value == '*'
 
 	def slot rule
-		shown.findIndex(do(item) item.id == rule.id) + 1 + (creating ? 1 : 0)
+		shown.findIndex(do(item) item.id == rule.id) + (locals.length ? 1 : 0) + (creating ? 1 : 0)
 
 	def position rule
 		store.data.routes.draft.findIndex do(item) item.id == rule.id
@@ -577,7 +585,7 @@ tag outpost-routes
 			if locals.length
 				<outpost-route-system routes=self rules=locals changed=grouped?>
 			if creating
-				<outpost-route-create key="new-route" store=store routes=self index=2>
+				<outpost-route-create key="new-route" store=store routes=self index=(locals.length ? 2 : 1)>
 			for rule in shown
 				<outpost-route-row key=rule.id routes=self rule=rule index=slot(rule) changed=changed(rule) exception=exception(rule,position(rule)) drag=ordering.drag over=ordering.over busy=removing.has(rule.id)>
 			if error

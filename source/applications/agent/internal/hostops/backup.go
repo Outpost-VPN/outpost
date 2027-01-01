@@ -20,8 +20,9 @@ import (
 )
 
 const (
-	maxBackupEntryBytes = 2 << 30 // 2 GiB
-	maxBackupTotalBytes = 4 << 30 // 4 GiB
+	maxBackupEntryBytes            = 2 << 30 // 2 GiB
+	maxBackupTotalBytes            = 4 << 30 // 4 GiB
+	restoreTransientAuthCleanupSQL = "DELETE FROM sessions; DELETE FROM webauthn_challenges; DELETE FROM confirmations; DELETE FROM owner_invitations; DELETE FROM settings WHERE key IN ('setup_claim', 'owner_recovery');"
 )
 
 type backupManifest struct {
@@ -302,6 +303,9 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 	}
 	unlock, err := AcquireFlock(RestoreLockPath)
 	if err != nil {
+		if errors.Is(err, ErrLockHeld) {
+			return "", errors.New("Another restore is already running")
+		}
 		return "", err
 	}
 	defer unlock()
@@ -571,8 +575,20 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 	if !strings.Contains(hysteriaText, statsSecret) || (!hasTLSCredential && !hasTLSMirror && !hasLetsEncrypt) {
 		return "", errors.New("Backup Hysteria config does not match environment")
 	}
-	if out, err := RunCmd(ctx, "/opt/outpost/engines/xray/current/xray", "run", "-test", "-config", filepath.Join(restoreTmp, "config", "engines", "xray.json")); err != nil {
+	if out, err := ValidateEngineConfig(ctx, "xray", filepath.Join(restoreTmp, "config", "engines", "xray.json")); err != nil {
 		return out, err
+	}
+	mihomoBackupCfg := filepath.Join(restoreTmp, "config", "engines", "mihomo.yaml")
+	if FileExists(mihomoBackupCfg) && IsExecutable("/opt/outpost/engines/mihomo/current/mihomo") {
+		if out, err := ValidateEngineConfig(ctx, "mihomo", mihomoBackupCfg); err != nil {
+			return out, err
+		}
+	}
+	singBoxBackupCfg := filepath.Join(restoreTmp, "config", "engines", "sing-box.json")
+	if FileExists(singBoxBackupCfg) && IsExecutable("/opt/outpost/engines/sing-box/current/sing-box") {
+		if out, err := ValidateEngineConfig(ctx, "sing-box", singBoxBackupCfg); err != nil {
+			return out, err
+		}
 	}
 
 	// Read the source inventory before migration reconciles it with this host's
@@ -609,7 +625,11 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 	if err != nil {
 		return "", err
 	}
-	renderedEnv := RenderOutpostEnv(currentVersion, currentPublicIP, currentDomain, currentAdminPath, xhttpPath, grpcService, statsSecret)
+	hostEnvBytes, err := os.ReadFile(EnvFile)
+	if err != nil {
+		return "", err
+	}
+	renderedEnv := MergeOutpostEnv(hostEnvBytes, RenderOutpostEnv(currentVersion, currentPublicIP, currentDomain, currentAdminPath, xhttpPath, grpcService, statsSecret))
 	renderedNginx := RenderNginxConfig(string(nginxTemplate), currentDomain, currentPublicIP, currentAdminPath, xhttpPath, grpcService)
 
 	if mode == "--check" {
@@ -729,11 +749,17 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 	if _, err := OutpostctlAsOutpost(ctx, OutpostctlBin, ProdOutpostEnv(), "migrate"); err != nil {
 		return "", err
 	}
+	if _, err := SQLiteExecAsOutpost(ctx, DatabasePath, restoreTransientAuthCleanupSQL); err != nil {
+		return "", err
+	}
 	if out, err := RunCmd(ctx, "nginx", "-t"); err != nil {
 		return out, err
 	}
 	if out, err := Systemctl(ctx, "start", "outpost-agent"); err != nil {
 		return out, err
+	}
+	if err := WaitAgentSocket(ctx, "/run/outpost/agent.sock", 10*time.Second); err != nil {
+		return "", err
 	}
 	if _, err := OutpostctlAsOutpost(ctx, "/opt/outpost/current/infra/scripts/outpostctl", nil, "reconcile-runtime"); err != nil {
 		return "", err

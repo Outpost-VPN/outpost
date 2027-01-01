@@ -1,6 +1,6 @@
 import {intl, t} from '../../locales/i18n.imba'
 import {currentTimezone, dateFormat, dayKey, previousDayKey, webauthn} from '../../context.imba'
-import '../settings/mcp.imba'
+import './mcp.imba'
 
 const calendar = do(value, zone = currentTimezone!)
 	dateFormat({day: 'numeric', month: 'long', year: 'numeric'}, zone).format(value)
@@ -149,6 +149,7 @@ tag outpost-access
 
 	def finish
 		return if busy or sessions.length < 2
+		return unless window.confirm(t('security.sessions.end_others_confirm'))
 		busy = 'sessions'
 		error = null
 		try
@@ -166,6 +167,13 @@ tag outpost-access
 
 	def revoke kind, item
 		return if busy or item.current or (kind == 'passkeys' and passkeys.length < 2)
+		const message = if kind == 'passkeys'
+			t('security.passkey_revoke_confirm', {name: credential(item).name})
+		elif kind == 'sessions'
+			t('security.session_revoke_confirm', {name: client(item).name})
+		else
+			t('security.token_revoke_confirm', {name: item.name})
+		return unless window.confirm(message)
 		busy = item.id
 		error = null
 		try

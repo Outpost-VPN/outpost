@@ -5,4 +5,24 @@ set -a
 # shellcheck source=/dev/null
 . /etc/outpost/outpost.env
 set +a
+
+if [ "$(id -u)" -eq 0 ]; then
+  case "${1:-}" in
+    bootstrap-reset|migrate|reconcile-runtime|reconcile-engine-presets|engine-nat-redirects)
+      has_database=0
+      for arg in "$@"; do
+        case "$arg" in
+          --database|--database=*)
+            has_database=1
+            break
+            ;;
+        esac
+      done
+      if [ "$has_database" -eq 0 ] && id -u outpost >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then
+        exec runuser -u outpost -m -- env HOME=/var/lib/outpost USER=outpost LOGNAME=outpost /opt/outpost/current/bin/outpost "$@"
+      fi
+      ;;
+  esac
+fi
+
 exec /opt/outpost/current/bin/outpost "$@"

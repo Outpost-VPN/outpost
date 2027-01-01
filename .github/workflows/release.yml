@@ -61,8 +61,9 @@ jobs:
       - name: Test applications, packages and agent
         run: |
           bunx tsc --noEmit
+          bun test workspace/actions/verification/regression.test.ts
           (cd source/applications/panel && bun run build)
-          (cd source/applications/agent && go test ./...)
+          (cd source/applications/agent && go vet ./... && go test -race ./...)
       - name: Build release archive
         run: |
           version="${RELEASE_TAG#v}"

@@ -1,6 +1,6 @@
 import type {OutpostDatabase} from "../db/database";
 import {ConnectionService} from "../connections/connections";
-import {callAgent} from "../maintenance/operations";
+import {callAgent} from "../agent-client";
 import {engines, type EngineId} from "@outpost/shared/engines";
 
 export class ConnectionDiagnostics {
@@ -14,15 +14,18 @@ export class ConnectionDiagnostics {
       let error: string | null = null;
       if (monitor?.status === "unavailable") {
         // The collector already stores safeCollectorError; never return engine secrets or raw responses.
-        const stored = JSON.parse(monitor.data_json) as {error?: string};
-        error = typeof stored.error === "string" && !/(?:https?:\/\/|password|bearer|secret|token)/i.test(stored.error) ? stored.error.slice(0, 300) : "Collector unavailable";
+        let stored: {error?: unknown} = {};
+        try {stored = JSON.parse(monitor.data_json) as {error?: unknown};} catch {}
+        const candidate = typeof stored?.error === "string" ? stored.error : "";
+        const sanitized = candidate.replace(/Bearer\s+\[redacted\](?=\s|$)/gi, "");
+        error = candidate && !/(?:https?:\/\/|password|bearer|secret|token)/i.test(sanitized) ? candidate.slice(0, 300) : "Collector unavailable";
       }
       const sampledAt = monitor ? Date.parse(monitor.observed_at) : null;
       return {engine, presence: presence ?? null, collector: {status: monitor?.status ?? "unknown", failures: monitor?.failures ?? 0,
         sampledAt, ageMs: sampledAt === null ? null : Math.max(0, at - sampledAt), stale: sampledAt === null || at - sampledAt > 90_000, error}};
     });
     const reasons = telemetry.filter(row => row.collector.status !== "available" || row.collector.stale || !row.presence)
-      .map(row => ({engine: row.engine, reason: row.collector.stale ? "stale_telemetry" : !row.presence ? "no_observation" : "collector_unavailable"}));
+      .map(row => ({engine: row.engine, reason: row.collector.status !== "available" ? "collector_unavailable" : row.collector.stale ? "stale_telemetry" : "no_observation"}));
     const recentEvents = includeEvents ? await Promise.all(this.db.engines.installed().map(async (engine: EngineId) => {
       try {
         const result = await this.agent({action: "logs.read", payload: {engine, connectionId: id, since: at - 60 * 60_000, limit: 25}});

@@ -16,6 +16,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       ENGINE_VERSION: ${{ inputs.version }}
+      GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -67,5 +68,5 @@ jobs:
           minisign -S -W -s "$key" -m "$archive" -t "AmneziaWG $ENGINE_VERSION linux-amd64"
           minisign -Vm "$archive" -p source/packages/host/release/minisign.pub
           gh release create "engine-amneziawg-v${ENGINE_VERSION}" "$archive" "${archive}.minisig" \
-            --target "$GITHUB_SHA" --title "AmneziaWG $ENGINE_VERSION" \
+            --target "$GITHUB_SHA" --latest=false --title "AmneziaWG $ENGINE_VERSION" \
             --notes "Standalone signed engine runtime. No Outpost panel update required. Source archives and provenance are included."

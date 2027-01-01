@@ -1,5 +1,3 @@
-import {tokenScopes} from '@outpost/shared/api-scopes'
-import './mcp.imba'
 import {t} from '../../locales/i18n.imba'
 
 tag outpost-confirm-modal
@@ -8,6 +6,36 @@ tag outpost-confirm-modal
 	error = null
 	stage = null
 	progress = 0
+	active = false
+	pollTimer = null
+	pollResolve = null
+	holding = false
+
+	def mount
+		active = true
+
+	def unmount
+		active = false
+		if pollTimer
+			window.clearTimeout(pollTimer)
+			pollTimer = null
+		if pollResolve
+			const done = pollResolve
+			pollResolve = null
+			done!
+		if holding
+			store.hold = false
+			holding = false
+
+	def pause ms
+		return Promise.resolve! unless active
+		new Promise do(resolve)
+			pollResolve = resolve
+			const finish = do
+				pollTimer = null
+				pollResolve = null
+				resolve!
+			pollTimer = window.setTimeout(finish, ms)
 
 	get payload
 		return store.selected.payload if store.selected and store.selected.payload
@@ -21,25 +49,45 @@ tag outpost-confirm-modal
 		[]
 
 	def confirm
+		return if saving or !store.confirmation
 		const updating = updating?
 		const action = store.confirmation.action
+		const currentPayload = payload
 		const longRunning = updating or action == 'engine.update' or action.startsWith('service.')
 		saving = true
 		error = null
 		if longRunning
 			store.hold = true
+			holding = true
 		if updating
 			stage = t('operation.update_verifying')
 			progress = 15
 		try
-			const operation = await store.api('POST', '/api/v1/operations/confirm', {confirmationId: store.confirmation.confirmationId, action: action, payload: payload})
+			let confirmationId = store.confirmation.confirmationId
+			unless confirmationId
+				const fresh = await store.api('POST', '/api/v1/operations/preview', {action: action, payload: currentPayload})
+				return unless active
+				store.confirmation = fresh
+				confirmationId = fresh.confirmationId
+			let operation = null
+			try
+				operation = await store.api('POST', '/api/v1/operations/confirm', {confirmationId: confirmationId, action: action, payload: currentPayload})
+			catch issue
+				if active and store.confirmation
+					store.confirmation = {...store.confirmation, confirmationId: null}
+				throw issue
+			if active and store.confirmation
+				store.confirmation = {...store.confirmation, confirmationId: null}
+			return unless active
 			if updating
 				let completed = false
 				for attempt in [0 ... 180]
-					await new Promise(do(resolve) setTimeout(resolve, 750))
+					await pause(750)
+					return unless active
 					let failure = null
 					try
 						const state = await store.api('GET', '/api/v1/operations')
+						return unless active
 						const current = state.operations.find do(item) item.id == operation.id
 						if current
 							stage = t(current.message) if current.message
@@ -47,50 +95,66 @@ tag outpost-confirm-modal
 							imba.commit!
 						failure = t(current.error or 'settings.update.failed') if current and current.status == 'failed'
 					catch issue
+						return unless active
 						# The control plane is expected to disappear briefly during the switch.
 						failure = null
 					throw new Error(failure) if failure
 					try
 						const response = await window.fetch('/healthz', {cache: 'no-store', signal: window.AbortSignal.timeout(3000)})
+						return unless active
 						if response.ok
 							const state = await response.json!
-							if state.version == payload.version
+							return unless active
+							if state.version == currentPayload.version
 								completed = true
 								break
 					catch
+						return unless active
 						continue
 				throw new Error(t('settings.update.restart_wait')) unless completed
 			elif action == 'engine.update' or action.startsWith('service.')
 				let completed = false
 				const limit = action == 'engine.update' ? 240 : 60
 				for attempt in [0 ... limit]
-					await new Promise(do(resolve) setTimeout(resolve, 500))
+					await pause(500)
+					return unless active
 					let current = null
 					try
 						const state = await store.api('GET', '/api/v1/operations')
+						return unless active
 						current = state.operations.find do(item) item.id == operation.id
 					catch
+						return unless active
 						continue
 					if current and current.status == 'completed'
 						completed = true
 						break
 					throw new Error(current.error or t('Операция завершилась ошибкой')) if current and current.status == 'failed'
 				throw new Error(t('Операция выполняется дольше ожидаемого')) unless completed
+			return unless active
 			if updating
 				store.hold = false
+				holding = false
 				window.location.reload!
 				return
 			await store.load!
+			return unless active
 			if action == 'engine.update' or action.startsWith('service.')
-				store.data.system = await store.api('GET', '/api/v1/system')
+				const system = await store.api('GET', '/api/v1/system')
+				return unless active
+				store.data.system = system if store.data
 			store.hold = false
+			holding = false
 			store.close!
 		catch issue
-			error = issue.message
+			error = issue.message if active
 		finally
-			store.hold = false if longRunning
-			saving = false
-			imba.commit!
+			if holding
+				store.hold = false
+				holding = false
+			if active
+				saving = false
+				imba.commit!
 
 	<self.outpost-modal-backdrop role="dialog" aria-modal="true" aria-label=store.confirmation.preview.title tabindex="-1" @click.self=store.close>
 		<div.outpost-modal>
@@ -155,6 +219,33 @@ tag outpost-backup-modal
 	repeat = ''
 	busy = false
 	error = null
+	active = true
+	holding = false
+	pollTimer = null
+	pollResolve = null
+
+	def unmount
+		active = false
+		if pollTimer
+			window.clearTimeout(pollTimer)
+			pollTimer = null
+		if pollResolve
+			const done = pollResolve
+			pollResolve = null
+			done!
+		if holding
+			store.hold = false
+			holding = false
+
+	def pause ms
+		return Promise.resolve! unless active
+		new Promise do(resolve)
+			pollResolve = resolve
+			const finish = do
+				pollTimer = null
+				pollResolve = null
+				resolve!
+			pollTimer = window.setTimeout(finish, ms)
 
 	get passwordBytes
 		new window.TextEncoder!.encode(password).length
@@ -163,38 +254,50 @@ tag outpost-backup-modal
 		!locked or (passwordBytes >= 12 and passwordBytes <= 200 and password == repeat)
 
 	def exportBackup
-		return unless valid?
+		return unless valid? and !busy
+		const runEpoch = store.epoch
 		busy = true
 		store.hold = true
+		holding = true
 		error = null
 		try
 			const name = "outpost-{crypto.randomUUID!}.{locked ? 'age' : 'tar'}"
 			const output = "/var/lib/outpost/backups/{name}"
 			const payload = locked ? {output: output, passphrase: password} : {output: output}
 			const preview = await store.api('POST', '/api/v1/operations/preview', {action: 'backup.export', payload: payload})
+			return if !active or store.epoch != runEpoch or !store.data
 			const operation = await store.api('POST', '/api/v1/operations/confirm', {confirmationId: preview.confirmationId, action: 'backup.export', payload: payload})
+			return if !active or store.epoch != runEpoch or !store.data
 			for attempt in [0 .. 59]
-				await new Promise(do(resolve) setTimeout(resolve, 500))
+				await pause(500)
+				return if !active or store.epoch != runEpoch or !store.data
 				let current = null
 				try
 					const state = await store.api('GET', '/api/v1/operations')
+					return if !active or store.epoch != runEpoch or !store.data
 					current = state.operations.find(do(item) item.id == operation.id)
 				catch
+					return if !active or store.epoch != runEpoch or !store.data
 					continue
 				if current and current.status == 'completed'
 					await store.load!
+					return if !active or store.epoch != runEpoch or !store.data
 					store.hold = false
+					holding = false
 					window.location.assign("/api/v1/backups/{name}")
 					store.close!
 					return
 				throw new Error(current.error or t('Не удалось создать резервную копию')) if current and current.status == 'failed'
-			throw new Error(t('Резервная копия создаётся дольше ожидаемого. Проверьте операции в Системе.'))
+			throw new Error(t('backup.timeout'))
 		catch issue
-			error = issue.message
+			error = issue.message if active and store.epoch == runEpoch
 		finally
-			store.hold = false
-			busy = false
-			imba.commit!
+			if holding
+				store.hold = false
+				holding = false
+			if active
+				busy = false
+				imba.commit!
 
 	<self.outpost-modal-backdrop role="dialog" aria-modal="true" aria-label=t('Экспорт резервной копии') tabindex="-1" @click.self=store.close>
 		<form.outpost-modal @submit.prevent=exportBackup>
@@ -262,126 +365,3 @@ tag outpost-backup-modal
 		.modal-status mt:16px c:var(--outpost-muted) fs:13px
 		.password-note d:flex ai:flex-start g:8px mt:14px c:var(--outpost-muted) fs:11px lh:1.45
 		.password-note outpost-icon mt:1px fl:0 0 auto c:var(--outpost-brand) fs:14px
-
-tag outpost-token-modal
-	store = null
-	name = 'Codex MCP'
-	access = 'manage'
-	created = null
-	busy = false
-	copied = false
-	error = null
-
-	get permissions
-		tokenScopes[access]
-
-	get summary
-		return t('network.token.read') if access == 'read'
-		t('network.token.manage')
-
-	def create
-		busy = true
-		error = null
-		try
-			created = await store.api('POST', '/api/v1/tokens', {
-				name: name
-				scopes: permissions
-			})
-			await store.load!
-			await store.secure!
-		catch issue
-			error = issue.message
-		finally
-			busy = false
-			imba.commit!
-
-	def copy
-		try
-			await window.navigator.clipboard.writeText(created.token)
-			copied = true
-		catch issue
-			error = issue.message
-		imba.commit!
-
-	<self.outpost-modal-backdrop role="dialog" aria-modal="true" aria-label=t('API-токен') tabindex="-1" @click.self=store.close>
-		<div.outpost-modal.token-modal>
-			<header.outpost-modal-header>
-				<span.outpost-modal-mark .success=created>
-					<outpost-icon name=(created ? 'check' : 'key')>
-				<div>
-					<h2> created ? t('Токен готов') : t('Создать токен')
-					<p> created ? t('Скопируйте токен — после закрытия он исчезнет.') : t('Токен для приложения или автоматизации.')
-				<button.outpost-modal-close type="button" @click=store.close aria-label=t('action.close')><outpost-icon name="x">
-			if created
-				<div.outpost-modal-body>
-					<div.token-label>
-						<span> t('Ваш токен')
-						<small> t('Показывается один раз')
-					<div.token-secret>
-						<code> created.token
-						<button.token-copy type="button" @click=copy aria-label=(copied ? t('Токен скопирован') : t('Скопировать токен')) title=(copied ? t('Скопировано') : t('Скопировать'))>
-							<outpost-icon name=(copied ? 'check' : 'copy')>
-					<div.token-reminder.outpost-inline-note>
-						<outpost-icon name=(access == 'read' ? 'eye' : 'wrench')>
-						<span> summary
-					<outpost-mcp-connection>
-				<footer.outpost-modal-footer>
-					<div.modal-actions>
-						<button.outpost-button type="button" @click=store.close> t('Готово')
-			else
-				<div.outpost-modal-body>
-					<div.modal-form>
-						<label.outpost-field>
-							<span> t('Название')
-							<input bind=name autofocus autocomplete="off" placeholder=t('Например, Codex MCP')>
-						<fieldset.access-options>
-							<legend> t('Доступ')
-							<div.access-grid>
-								<label.access-option .selected=(access == 'read')>
-									<span.access-icon><outpost-icon name="eye">
-									<span.access-copy>
-										<strong> t('Только чтение')
-										<small> t('Состояние, трафик, подключения и маршруты без изменений')
-									<input type="radio" bind=access value="read">
-								<label.access-option .selected=(access == 'manage')>
-									<span.access-icon><outpost-icon name="wrench">
-									<span.access-copy>
-										<strong> t('Управление')
-										<small> t('Подключения и секретные ссылки, маршруты и подтверждаемые операции')
-									<input type="radio" bind=access value="manage">
-					if error
-						<div.outpost-error role="alert" [mt:14px]> error
-				<footer.outpost-modal-footer>
-					<div.modal-actions>
-						<button.outpost-button.quiet type="button" @click=store.close> t('action.cancel')
-						<button.outpost-button type="button" disabled=(busy or !name.trim!) @click=create>
-							<outpost-icon name=(busy ? 'spinner-gap' : 'key')>
-							<span> busy ? t('Создаём…') : t('Создать токен')
-
-	css self
-		.token-modal w:min(540px,100%)
-		.token-reminder p:12px 13px rd:10px fs:12px lh:1.45
-		.access-options miw:0 m:0 p:0 bd:0
-		.access-options legend mb:8px c:var(--outpost-muted) fs:13px fw:650
-		.access-grid d:grid gtc:repeat(2,minmax(0,1fr)) g:10px
-		.access-option d:grid gtc:34px minmax(0,1fr) 18px ai:start g:10px p:12px bd:1px solid var(--outpost-line) rd:11px bgc:var(--outpost-white) cursor:pointer tween:border-color 160ms ease, background-color 160ms ease
-		.access-option.selected bc:var(--outpost-brand) bgc:var(--outpost-soft)
-		.access-icon s:34px d:grid ja:center rd:9px bgc:var(--outpost-auth-start) c:var(--outpost-brand) fs:16px
-		.access-copy strong, .access-copy small d:block
-		.access-copy strong c:var(--outpost-text) fs:12px
-		.access-copy small mt:4px c:var(--outpost-muted) fs:11px fw:500 lh:1.4
-		.access-option input s:17px mt:8px accent-color:var(--outpost-brand)
-		.token-label d:flex ai:baseline jc:space-between g:12px mb:8px
-		.token-label span c:var(--outpost-text) fs:13px fw:700
-		.token-label small c:var(--outpost-muted) fs:11px
-		.token-secret d:grid gtc:minmax(0,1fr) 34px ai:center g:8px padding-block:8px padding-inline:14px 8px bd:1px solid var(--outpost-line) rd:11px bgc:var(--outpost-soft)
-		.token-secret code min-width:0 c:var(--outpost-navy) font-family:"SFMono-Regular", "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace; font-variant-ligatures:none fs:13px lh:1.45 white-space:nowrap ofx:auto
-		.token-copy s:34px d:grid ja:center p:0 bd:1px solid blue2 rd:9px bgc:var(--outpost-white) c:var(--outpost-brand) cursor:pointer tween:background-color 160ms ease, border-color 160ms ease
-		.token-copy@hover bgc:var(--outpost-auth-start) bc:var(--outpost-brand)
-		.token-copy > outpost-icon fs:15px
-		.token-reminder mt:12px bgc:var(--outpost-auth-start) c:var(--outpost-muted)
-		.token-reminder > outpost-icon c:var(--outpost-brand) fs:16px
-		.outpost-modal-footer .outpost-button outpost-icon.ph-spinner-gap animation:spin 1s linear infinite
-		@media(max-width: 520px)
-			.access-grid gtc:1fr
-			.token-secret code white-space:normal word-break:break-all

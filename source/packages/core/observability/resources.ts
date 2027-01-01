@@ -79,7 +79,9 @@ async function processCounters(): Promise<ProcessCounter[]> {
       if (!service || !serviceNames.includes(service)) return [];
       const pid = Number(row.MainPID ?? 0);
       let rss: number | null = null;
-      try {rss = Number(readFileSync(`/proc/${pid}/status`, "utf8").match(/^VmRSS:\s+(\d+)/m)?.[1]) * 1024; if (!Number.isFinite(rss)) rss = null;} catch {}
+      if (pid > 0) {
+        try {rss = Number(readFileSync(`/proc/${pid}/status`, "utf8").match(/^VmRSS:\s+(\d+)/m)?.[1]) * 1024; if (!Number.isFinite(rss)) rss = null;} catch {}
+      }
       const memory = Number(row.MemoryCurrent);
       return [{service, pid, cpuNs: /^\d+$/.test(row.CPUUsageNSec ?? "") && row.CPUUsageNSec !== "18446744073709551615" ? row.CPUUsageNSec! : null,
         memory: Number.isSafeInteger(memory) && memory >= 0 ? memory : null, rss}];
@@ -88,7 +90,7 @@ async function processCounters(): Promise<ProcessCounter[]> {
 }
 
 export class ResourceService {
-  private previous?: {at: number; cpu: Cpu | null; network: ReturnType<typeof parseNetwork> | null; processes: ProcessCounter[]};
+  private previous?: {at: number; cpu: Cpu | null; network: ReturnType<typeof parseNetwork> | null; networkAt?: number; processes: ProcessCounter[]};
   private latest: ReturnType<ResourceService["read"]> | null = null;
   private history: Array<{sampledAt: number; cpu: number | null; memoryAvailable: number | null; download: number | null; upload: number | null}> = [];
   private pending: Promise<void> | null = null;
@@ -138,19 +140,27 @@ export class ResourceService {
     const deltas = (current: Counters, old: Counters | undefined) => Object.fromEntries(Object.entries(current).map(([name, value]) => [name, old && value >= old[name]! ? value - old[name]! : null]));
     const interfaces = network ? Object.entries(network.interfaces).map(([name, counters]) => ({name, counters, delta: deltas(counters, previous?.network?.interfaces[name])})) : [];
     // The default-route interface avoids double counting forwarded traffic on VPN interfaces.
-    const primary = safely("Default interface", () => this.reader("/proc/net/route").split("\n").slice(1)
-      .map(line => line.trim().split(/\s+/)).find(row => row[1] === "00000000" && (Number.parseInt(row[3] ?? "0", 16) & 1))?.[0]
-      ?? this.reader("/proc/net/ipv6_route").split("\n").map(line => line.trim().split(/\s+/))
-        .find(row => row[0] === "0".repeat(32) && row[1] === "00" && (Number.parseInt(row[8] ?? "0", 16) & 1))?.at(-1) ?? null);
+    const route4 = safely("Default interface", () => this.reader("/proc/net/route").split("\n").slice(1)
+      .map(line => line.trim().split(/\s+/)).find(row => row[1] === "00000000" && row[7] === "00000000" && (Number.parseInt(row[3] ?? "0", 16) & 1))?.[0] ?? null);
+    const route6 = route4 ? null : safely("Default IPv6 interface", () => this.reader("/proc/net/ipv6_route").split("\n").map(line => line.trim().split(/\s+/))
+      .find(row => row[0] === "0".repeat(32) && row[1] === "00" && (Number.parseInt(row[8] ?? "0", 16) & 1))?.at(-1) ?? null);
+    const primary = route4 ?? route6;
     const active = interfaces.find(iface => iface.name === primary);
-    const rate = (value: number | null | undefined) => value !== null && value !== undefined && intervalMs && intervalMs > 0 ? value * 1000 / intervalMs : null;
+    const networkIntervalMs = previous?.networkAt !== undefined ? at - previous.networkAt : intervalMs;
+    const rate = (value: number | null | undefined) => value !== null && value !== undefined && networkIntervalMs && networkIntervalMs > 0 ? value * 1000 / networkIntervalMs : null;
     const services = processes.map(row => {
       const old = previous?.processes.find(old => old.service === row.service && old.pid === row.pid);
       const delta = row.cpuNs !== null && old?.cpuNs !== null && old?.cpuNs !== undefined ? BigInt(row.cpuNs) - BigInt(old.cpuNs) : null;
       return {service: row.service, pid: row.pid, rss: row.rss, memory: row.memory,
         cpuPercent: delta !== null && delta >= 0 && intervalMs && intervalMs > 0 ? Number(delta) / (intervalMs * 10_000) : null};
     });
-    this.previous = {at, cpu, network, processes};
+    this.previous = {
+      at,
+      cpu: cpu ?? previous?.cpu ?? null,
+      network: network ?? previous?.network ?? null,
+      networkAt: network ? at : previous?.networkAt,
+      processes,
+    };
     return {sampledAt: at, intervalMs, platform: this.platform, uptime: uptime(), cpu: {percent: cpuPercent, stealPercent: validCpu ? percent(cpu!.steal - previous!.cpu!.steal, total) : null, count: cpus().length, load: loadavg()},
       memory, disk, network: network ? {primary, download: rate(active?.delta.received), upload: rate(active?.delta.transmitted), interfaces,
         counters: network.counters, delta: deltas(network.counters, previous?.network?.counters), lossPercent: null} : null, services, errors};

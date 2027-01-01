@@ -1,7 +1,7 @@
 import type { ConnectionSyncService } from "./connections/connection-sync";
 import type { ConnectionService } from "./connections/connections";
 import type { OutpostDatabase } from "./db/database";
-import type { JournalService } from "./observability/journal";
+import type { JournalService } from "./journal/journal";
 import type { TrafficService } from "./observability/traffic";
 
 export type DemoTarget = {

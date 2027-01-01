@@ -119,11 +119,12 @@ export const mihomoRenderer: SubscriptionRenderer = {
         },
       },
       proxies,
-      "proxy-groups": [{ name: "PROXY", type: "fallback", url: "http://1.1.1.1", interval: 300, proxies: names }],
+      "proxy-groups": [{ name: "PROXY", type: "fallback", url: "https://www.gstatic.com/generate_204", interval: 300, proxies: names }],
       rules: [
-        ...rules.filter((rule) => !isCatchAll(rule)).map(mihomoRule),
+        ...rules.filter((rule) => !isCatchAll(rule) && isSystemLocalNetwork(rule)).map(mihomoRule),
         ...(!network.ipv6 ? [MIHOMO_IPV6_REJECT_RULE] : []),
         ...(network.blockQuic ? [MIHOMO_QUIC_REJECT_RULE] : []),
+        ...rules.filter((rule) => !isCatchAll(rule) && !isSystemLocalNetwork(rule)).map(mihomoRule),
         ...rules.filter(isCatchAll).map(mihomoRule),
       ],
     };
@@ -151,7 +152,7 @@ export const singBoxRenderer: SubscriptionRenderer = {
           { type: "https", tag: "remote", server: "1.1.1.1", server_port: 443, path: "/dns-query", detour: "proxy" },
         ],
         ...(dnsRules.length ? { rules: dnsRules } : {}),
-        final: finalAction === "direct" ? "local" : "remote",
+        final: finalAction === "proxy" ? "remote" : "local",
         strategy: "prefer_ipv4",
       },
       inbounds: [{ type: "tun", tag: "tun-in", address: network.ipv6 ? ["172.19.0.1/30", "fdfe:dcba:9876::1/126"] : ["172.19.0.1/30"], auto_route: true, strict_route: true }],
@@ -174,9 +175,10 @@ export const singBoxRenderer: SubscriptionRenderer = {
         rules: [
           { action: "sniff" },
           { protocol: "dns", action: "hijack-dns" },
-          ...rules.filter((rule) => !isCatchAll(rule)).map(singBoxRule),
+          ...rules.filter((rule) => !isCatchAll(rule) && isSystemLocalNetwork(rule)).map(singBoxRule),
           ...(!network.ipv6 ? [SING_BOX_IPV6_REJECT_RULE] : []),
           ...(network.blockQuic ? [SING_BOX_QUIC_REJECT_RULE] : []),
+          ...rules.filter((rule) => !isCatchAll(rule) && !isSystemLocalNetwork(rule)).map(singBoxRule),
           ...(finalAction === "block" ? [{ action: "reject" }] : []),
         ],
         final: finalAction === "block" ? "direct" : finalAction,
@@ -209,9 +211,10 @@ export const xrayJsonRenderer: SubscriptionRenderer = {
         domainStrategy: "IPIfNonMatch",
         balancers: [{ tag: "proxy", selector: ["proxy-"], strategy: { type: "leastPing" } }],
         rules: [
-          ...rules.filter((rule) => !isCatchAll(rule)).map(xrayRule),
+          ...rules.filter((rule) => !isCatchAll(rule) && isSystemLocalNetwork(rule)).map(xrayRule),
           ...(!network.ipv6 ? [XRAY_IPV6_REJECT_RULE] : []),
           ...(network.blockQuic ? [XRAY_QUIC_REJECT_RULE] : []),
+          ...rules.filter((rule) => !isCatchAll(rule) && !isSystemLocalNetwork(rule)).map(xrayRule),
           ...rules.filter(isCatchAll).map(xrayRule),
         ],
       },
@@ -271,6 +274,10 @@ function isCatchAll(rule: ClientRouteRule) {
   return rule.matcher === "SUFFIX" && rule.value === "*";
 }
 
+function isSystemLocalNetwork(rule: ClientRouteRule) {
+  return rule.source === "system" && rule.matcher === "IP_CIDR";
+}
+
 function utf8Header(value: string) {
   return `base64:${Buffer.from(value, "utf8").toString("base64")}`;
 }
@@ -296,9 +303,10 @@ function incyRoutingProfile(rules: ClientRouteRule[], network: NetworkSettings) 
     else if (rule.matcher === "DOMAIN_REGEX") target.sites.push(`regexp:${rule.value}`);
     else target.sites.push(`domain:${rule.value.replace(/^\./, "")}`);
   }
+  const fallbackAction = catchAll(rules);
   return {
     Name: "Outpost",
-    GlobalProxy: catchAll(rules) === "direct" ? "false" : "true",
+    GlobalProxy: fallbackAction === "proxy" ? "true" : "false",
     RemoteDNSType: "DoH",
     RemoteDNSDomain: "https://cloudflare-dns.com/dns-query",
     RemoteDNSIP: "1.1.1.1",
@@ -310,7 +318,10 @@ function incyRoutingProfile(rules: ClientRouteRule[], network: NetworkSettings) 
     ProxySites: groups.PROXY.sites,
     ProxyIp: groups.PROXY.ips,
     BlockSites: groups.BLOCK.sites,
-    BlockIp: [...groups.BLOCK.ips, ...(!network.ipv6 ? ["::/0"] : [])],
+    BlockIp: [...new Set([
+      ...groups.BLOCK.ips,
+      ...(fallbackAction === "block" ? ["0.0.0.0/0", "::/0"] : !network.ipv6 ? ["::/0"] : []),
+    ])],
     DomainStrategy: "IPIfNonMatch",
     FakeDNS: "false",
     useChunkFiles: true,

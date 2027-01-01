@@ -1,12 +1,11 @@
 import { engineIds, isEngine, type EngineId } from "@outpost/shared/engines";
 import { defaultMethods, methodInputSchema, engineCapabilities, managedEdge, methodNetworks, methodSettings, parsePortRange, singletonEngine, type ConnectionMethod, type MethodSettings } from "@outpost/shared/connection-methods";
 import { protocols } from "@outpost/shared/protocols";
-import { publicAddress } from "@outpost/shared/diagnostics";
-import { isIP } from "node:net";
+import { isPublicHttpsUrl } from "@outpost/shared/diagnostics";
 import type { OutpostDatabase } from "../db/database";
 import { config } from "../config";
 import { ServiceError } from "../errors";
-import { JournalService } from "../observability/journal";
+import { JournalService } from "../journal/journal";
 import { engineApi } from "./engine-api";
 
 const paths = () => ({ xhttp: config.xhttpPath, grpc: config.grpcService });
@@ -109,7 +108,7 @@ export class ConnectionMethodStore {
         );
       });
       this.db.setSetting("methods_initialized", true);
-    })();
+    }).immediate();
   }
 
   seedDefaults() {
@@ -126,7 +125,23 @@ export class ConnectionMethodStore {
         const settings = methodSettings(engine, protocol, paths());
         if (!managedEdge({ engine }) && !singletonEngine(engine)) {
           const reserved = reservedPorts();
-          while (reserved.includes(settings.port) || items.some((method) => method.settings.port === settings.port && methodNetworks(method).some((network) => protocols[protocol].networks.includes(network)))) settings.port++;
+          const targetNetworks = protocols[protocol].networks;
+          const usesUdp = targetNetworks.includes("udp");
+          while (
+            settings.port < 65535 && (
+              reserved.includes(settings.port) ||
+              items.some((method) => {
+                const peerNetworks = methodNetworks(method);
+                if (!peerNetworks.some((network) => targetNetworks.includes(network))) return false;
+                if (method.settings.port === settings.port) return true;
+                if (usesUdp && peerNetworks.includes("udp") && method.settings.hopPorts) {
+                  const range = parsePortRange(method.settings.hopPorts);
+                  return Boolean(range && settings.port >= range.start && settings.port <= range.end);
+                }
+                return false;
+              })
+            )
+          ) settings.port++;
         }
         return [protocol, settings];
       })),
@@ -144,7 +159,10 @@ export class ConnectionMethodService extends ConnectionMethodStore {
     const before = this.list();
     const previous = id ? before.find((method) => method.id === id) : undefined;
     if (id && !previous) throw new ServiceError(404, "Connection method not found", undefined, "method.not_found");
-    const method: ConnectionMethod = { ...parsed.data, id: previous?.id ?? crypto.randomUUID(), updatedAt: Date.now() };
+    const settings = parsed.data.settings.hopPorts === ""
+      ? (() => { const { hopPorts: _empty, ...rest } = parsed.data.settings; return rest; })()
+      : parsed.data.settings;
+    const method: ConnectionMethod = { ...parsed.data, settings, id: previous?.id ?? crypto.randomUUID(), updatedAt: Date.now() };
     if (previous && (previous.engine !== method.engine || previous.protocol !== method.protocol)) throw new ServiceError(400, "Create a new method to change its engine or protocol", undefined, "method.identity_locked");
     const next = previous ? before.map((item) => item.id === id ? method : item) : [...before, method];
     this.validate(next, method);
@@ -179,7 +197,7 @@ export class ConnectionMethodService extends ConnectionMethodStore {
     if (!managedEdge(method) && method.settings.port < 1024 && !(method.engine === "hysteria" && method.settings.port === 443)) throw new ServiceError(400, "Use an unprivileged public port (1024–65535)", undefined, "method.invalid_port");
     const reserved = reservedPorts();
     if (reserved.includes(method.settings.port)) throw new ServiceError(409, "Port is reserved for an existing service", undefined, "method.reserved_port");
-    if (method.protocol === "xhttp" && !/^\/[A-Za-z0-9_./-]+$/.test(method.settings.path ?? "")) throw new ServiceError(400, "Invalid XHTTP path", undefined, "method.invalid_xhttp_path");
+    if (method.protocol === "xhttp" && (!/^\/[A-Za-z0-9_./-]+$/.test(method.settings.path ?? "") || (method.settings.path ?? "").includes(".."))) throw new ServiceError(400, "Invalid XHTTP path", undefined, "method.invalid_xhttp_path");
     if (method.protocol === "grpc" && !/^[A-Za-z0-9_.-]+$/.test(method.settings.path ?? "")) throw new ServiceError(400, "Invalid gRPC service name", undefined, "method.invalid_grpc_path");
     if (method.settings.path && !["xhttp", "grpc"].includes(method.protocol)) throw new ServiceError(400, "This protocol has no transport path", undefined, "method.unused_path");
     const { obfs, masqueradeUrl, hopPorts, minHopInterval, maxHopInterval, awgProfile, fragment, quic, congestionController } = method.settings;
@@ -189,20 +207,13 @@ export class ConnectionMethodService extends ConnectionMethodStore {
     if (masqueradeUrl !== undefined && (method.engine !== "hysteria" || method.protocol !== "hysteria2")) {
       throw new ServiceError(400, "Masquerade URL applies only to the native Hysteria 2 engine", undefined, "method.unused_option");
     }
-    if (masqueradeUrl && masqueradeUrl !== "local") {
-      let validUrl = false;
-      try {
-        const parsed = new URL(masqueradeUrl);
-        const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-        const ipVersion = isIP(host);
-        const safeHost = ipVersion ? publicAddress(host) : (host !== "localhost" && !host.endsWith(".localhost") && !host.endsWith(".local") && !host.endsWith(".internal"));
-        validUrl = parsed.protocol === "https:" && !parsed.username && !parsed.password && Boolean(host) && safeHost;
-      } catch { validUrl = false; }
-      if (!validUrl) throw new ServiceError(400, "Masquerade URL must be a valid public https:// URL or 'local'", undefined, "method.invalid_masquerade");
+    if (masqueradeUrl && masqueradeUrl !== "local" && !isPublicHttpsUrl(masqueradeUrl)) {
+      throw new ServiceError(400, "Masquerade URL must be a valid public https:// URL or 'local'", undefined, "method.invalid_masquerade");
     }
     if (hopPorts) {
       const range = parsePortRange(hopPorts);
       if (!range) throw new ServiceError(400, "Port hopping range must look like 20000-29999 within 1024-65535 (max span 10000)", undefined, "method.invalid_hop_ports");
+      if (method.settings.port >= range.start && method.settings.port <= range.end) throw new ServiceError(400, "Port hopping range must not include the method port", undefined, "method.invalid_hop_ports");
       if (reserved.some((port) => port >= range.start && port <= range.end)) throw new ServiceError(409, "Port hopping range overlaps a reserved port", undefined, "method.reserved_port");
       if (method.enabled && peers.some((item) => {
         if (!item.enabled || !methodNetworks(item).includes("udp")) return false;
@@ -211,7 +222,10 @@ export class ConnectionMethodService extends ConnectionMethodStore {
         return Boolean(peerRange && range.start <= peerRange.end && peerRange.start <= range.end);
       })) throw new ServiceError(409, "Port hopping range overlaps another enabled UDP listener", undefined, "method.port_conflict");
     }
-    if (maxHopInterval !== undefined && (minHopInterval ?? 30) > maxHopInterval) {
+    if ((minHopInterval !== undefined || maxHopInterval !== undefined) && !hopPorts) {
+      throw new ServiceError(400, "Hop interval requires a port hopping range", undefined, "method.unused_option");
+    }
+    if (minHopInterval !== undefined && maxHopInterval !== undefined && minHopInterval > maxHopInterval) {
       throw new ServiceError(400, "Minimum hop interval must not exceed maximum hop interval", undefined, "method.invalid_hop_interval");
     }
     if (awgProfile !== undefined && method.protocol !== "amneziawg") throw new ServiceError(400, "AmneziaWG profile applies only to AmneziaWG", undefined, "method.unused_option");
@@ -286,7 +300,7 @@ export class ConnectionMethodService extends ConnectionMethodStore {
       new JournalService(this.db).record(engine ? "method.configured" : "method.reordered", {
         actor, auditId, source: engine ?? "engines", subjectType: "connection_methods", data: { engine, count: next.length },
       });
-    })();
+    }).immediate();
   }
 
   private natChanged(engine: EngineId, before: readonly ConnectionMethod[], next: readonly ConnectionMethod[]) {

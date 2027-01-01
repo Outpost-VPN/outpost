@@ -6,9 +6,10 @@ import { config } from "../config";
 import { ConnectionService } from "../connections/connections";
 import { engineFile, type EngineId } from "@outpost/shared/engines";
 import type { ConnectionMethod } from "@outpost/shared/connection-methods";
+import { engineApi } from "./engine-api";
 import { defaultEngineTemplates } from "./engine-presets";
 import { engineDrivers, renderEngine } from "./engines";
-import { callAgent } from "../maintenance/operations";
+import { callAgent } from "../agent-client";
 
 export function renderXrayUserAdd(credential: ConnectionCredential) {
   return {
@@ -51,11 +52,13 @@ export class EngineRuntimeService {
     }
     const source = join(this.runtimeDir, `xray-add-${connectionId}-${generation}.json`);
     writeFileSync(source, JSON.stringify(renderXrayUserAdd(credential), null, 2), { mode: 0o640 });
+    let rendered: string | null = null;
     try {
-      const rendered = this.renderRecovery({ include: { id: connectionId, generation } });
+      rendered = this.renderRecovery({ include: { id: connectionId, generation } });
       await this.runner({ action: "xray.user.add", payload: { source, rendered } });
     } finally {
       rmSync(source, { force: true });
+      if (rendered) rmSync(rendered, { force: true });
     }
     return this.syncOptional({ include: { id: connectionId, generation } });
   }
@@ -66,16 +69,39 @@ export class EngineRuntimeService {
     return this.syncOptional({ include: { id: connectionId, generation } });
   }
 
-  async revoke(connectionId: string, generation: number) {
+  async revoke(connectionId: string, generation: number, options: { syncOptional?: boolean } = {}) {
     if (config.demo) return { ok: true, demo: true };
     if (!this.defaultXrayListeners()) {
       await this.syncEngine("xray", this.activeCredentials({ exclude: connectionId }));
+      if (options.syncOptional === false) return { ok: true };
       return this.syncOptional({ exclude: connectionId });
     }
     const email = this.credential(connectionId, generation).xray.email;
     const rendered = this.renderRecovery({ exclude: connectionId });
-    await this.runner({ action: "xray.user.revoke", payload: { email, rendered } });
+    try {
+      await this.runner({ action: "xray.user.revoke", payload: { email, rendered } });
+    } finally {
+      rmSync(rendered, { force: true });
+    }
+    if (options.syncOptional === false) return { ok: true };
     return this.syncOptional({ exclude: connectionId });
+  }
+
+  async kickHysteria(connectionId: string) {
+    if (config.demo) return;
+    try {
+      await fetch(`http://${engineApi.hysteria}/kick`, {
+        method: "POST",
+        headers: {
+          authorization: config.hysteriaStatsSecret,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify([connectionId]),
+        signal: AbortSignal.timeout(3_000),
+      });
+    } catch {
+      // Best-effort disconnect; revoked credentials already block new auth.
+    }
   }
 
   renderRecovery(options: { include?: { id: string; generation: number }; exclude?: string } = {}) {
@@ -115,7 +141,11 @@ export class EngineRuntimeService {
   async reconfigure(engine: EngineId, methods: ConnectionMethod[]) {
     if (config.demo) return { ok: true, demo: true };
     const source = this.renderSnapshot(engine, this.activeCredentials({}), methods);
-    return this.runner({ action: "config.sync", payload: { source, engine } });
+    try {
+      return await this.runner({ action: "config.sync", payload: { source, engine } });
+    } finally {
+      rmSync(source, { force: true });
+    }
   }
 
   private defaultXrayListeners() {
@@ -124,7 +154,11 @@ export class EngineRuntimeService {
 
   private async syncEngine(engine: EngineId, credentials: ConnectionCredential[]) {
     const source = this.renderSnapshot(engine, credentials);
-    return this.runner({ action: "config.sync", payload: { source, engine } });
+    try {
+      return await this.runner({ action: "config.sync", payload: { source, engine } });
+    } finally {
+      rmSync(source, { force: true });
+    }
   }
 
   private renderSnapshot(engine: EngineId, credentials: ConnectionCredential[], methods = this.db.methods.list()) {

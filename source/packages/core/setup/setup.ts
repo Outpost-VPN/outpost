@@ -3,7 +3,7 @@ import { z } from "zod";
 import { config } from "../config";
 import type { AuthService } from "../auth/webauthn";
 import { ServiceError } from "../errors";
-import { callAgent } from "../maintenance/operations";
+import { callAgent } from "../agent-client";
 import { locales } from "@outpost/shared/i18n";
 
 const domainSchema = z.string().trim().toLowerCase().max(253).refine(validDomain, "Укажите корректный домен");
@@ -53,7 +53,6 @@ export class SetupService {
         );
       }
 
-      const claim = this.auth.issueClaim();
       try {
         await this.runner({
           action: "setup.finalize",
@@ -63,6 +62,7 @@ export class SetupService {
         console.error(`[SETUP] Не удалось применить домен ${body.domain}:`, error);
         throw new ServiceError(502, "DNS-запись подтверждена, но сервер не смог завершить настройку домена — попробуйте ещё раз", undefined, "setup.finalize_failed");
       }
+      const claim = this.auth.issueClaim();
       return {
         domain: body.domain,
         origin: `https://${body.domain}`,
@@ -73,9 +73,21 @@ export class SetupService {
     }
   }
 
-  async restore(input: unknown) {
-    if (this.settings.setup) throw new ServiceError(409, "Сначала подключите постоянный домен", undefined, "setup.domain_required");
+  async withRestoreLock<T>(fn: () => Promise<T>): Promise<T> {
     if (this.restoring) throw new ServiceError(409, "Восстановление уже выполняется", undefined, "restore.in_progress");
+    this.restoring = true;
+    try {
+      return await fn();
+    } finally {
+      this.restoring = false;
+    }
+  }
+
+  async restore(input: unknown, options: { lockHeld?: boolean } = {}): Promise<{ status: "restarting" }> {
+    if (this.settings.setup) throw new ServiceError(409, "Сначала подключите постоянный домен", undefined, "setup.domain_required");
+    if (!options.lockHeld) {
+      return this.withRestoreLock(() => this.restore(input, { lockHeld: true }));
+    }
     const body = z.object({
       claimToken: z.string().min(1),
       archive: z.string().min(1),
@@ -86,7 +98,6 @@ export class SetupService {
       }, "Пароль должен содержать от 12 до 200 символов").optional(),
     }).strict().parse(input);
     this.auth.authorizeClaim(body.claimToken);
-    this.restoring = true;
     try {
       await this.runner({
         action: "backup.restore",
@@ -103,8 +114,6 @@ export class SetupService {
     } catch (error) {
       console.error("[RESTORE] Не удалось проверить или запланировать восстановление:", error);
       throw new ServiceError(400, "Резервная копия не прошла проверку — проверьте файл, домен и пароль", undefined, "restore.validation_failed");
-    } finally {
-      this.restoring = false;
     }
   }
 

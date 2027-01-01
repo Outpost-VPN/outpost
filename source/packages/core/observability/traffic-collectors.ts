@@ -2,7 +2,7 @@ import type {ConnectionCredential, TrafficPoint} from "../models";
 import type {TrafficCollector} from "./traffic";
 import type {ConnectionService} from "../connections/connections";
 import type {EngineId} from "@outpost/shared/engines";
-import {callAgent} from "../maintenance/operations";
+import {callAgent} from "../agent-client";
 import {config} from "../config";
 import {engineApi, engineApiSecret} from "../engines/engine-api";
 import {amneziaPeer} from "../engines/amneziawg";
@@ -105,9 +105,9 @@ export class MihomoCollector implements TrafficCollector {
     });
     if (!response.ok) throw new Error(`Mihomo telemetry: HTTP ${response.status}`);
     const snapshot = await response.json() as {connections: Array<{
-      id: string; metadata: {inboundUser?: string}; upload: number; download: number;
+      id: string; metadata?: {inboundUser?: string}; upload: number; download: number;
     }> | null};
-    return sessionSnapshot((snapshot.connections ?? []).map((session) => ({...session, user: session.metadata.inboundUser})));
+    return sessionSnapshot((snapshot.connections ?? []).map((session) => ({...session, user: session?.metadata?.inboundUser})));
   }
 }
 
@@ -133,9 +133,12 @@ export class AmneziaCollector implements TrafficCollector {
     const result = await this.agent({action: "telemetry.read", payload: {engine: this.id}});
     const users = new Map(this.credentials().map((credential) => [amneziaPeer(credential).publicKey, credential.connectionId]));
     const traffic = String(result.output ?? "").trim().split(/\n/).filter(Boolean).flatMap((line) => {
-      const [key, rx, tx] = line.trim().split(/\s+/);
-      const connectionId = users.get(key!);
-      return connectionId ? [{connectionId, counterId: key, upload: Number(rx), download: Number(tx)}] : [];
+      const [key, rxRaw, txRaw] = line.trim().split(/\s+/);
+      const connectionId = key ? users.get(key) : undefined;
+      if (!connectionId || rxRaw === undefined || txRaw === undefined) return [];
+      const rx = Number(rxRaw), tx = Number(txRaw);
+      if (!Number.isFinite(rx) || !Number.isFinite(tx) || rx < 0 || tx < 0) return [];
+      return [{connectionId, counterId: key, upload: rx, download: tx}];
     });
     return {traffic};
   }

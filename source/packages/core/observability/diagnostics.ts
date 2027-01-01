@@ -1,7 +1,8 @@
 import {parseDiagnosticRequest, diagnosticReportSchema, type DiagnosticRequest, type DiagnosticProfile, type DiagnosticReport, type DiagnosticStage} from "@outpost/shared/diagnostics";
 import {runProbes, icmpMeasurement} from "@outpost/diagnostics/probes";
 import type {OutpostDatabase} from "../db/database";
-import {OperationService, callAgent} from "../maintenance/operations";
+import {callAgent} from "../agent-client";
+import {OperationService} from "../maintenance/operations";
 import {ConnectionService} from "../connections/connections";
 import { ServiceError } from "../errors";
 import {ResourceService, summarizeResources, type ResourceSample} from "./resources";
@@ -81,12 +82,13 @@ export class DiagnosticService {
     job.claimed = true;
     if (job.claimTimer) { clearTimeout(job.claimTimer); job.claimTimer = undefined; }
     job.tokenHash = hashToken(token);
-    return {request: job.request, profiles, reportToken: token, expiresAt: job.expiresAt + 300_000};
+    job.expiresAt += 300_000;
+    return {request: job.request, profiles, reportToken: token, expiresAt: job.expiresAt};
   }
 
   report(id: string, actor: string, token: string, value: unknown, complete = true) {
     const job = this.clients.get(id);
-    if (!job || job.actor !== actor || !job.tokenHash || !tokensEqual(token, job.tokenHash) || this.get(id).status !== "running") throw new ServiceError(409, "Client diagnostic report rejected", undefined, "diagnostic.report_rejected");
+    if (!job || job.actor !== actor || job.expiresAt < Date.now() || !job.tokenHash || !tokensEqual(token, job.tokenHash) || this.get(id).status !== "running") throw new ServiceError(409, "Client diagnostic report rejected", undefined, "diagnostic.report_rejected");
     const report = diagnosticReportSchema.parse(value);
     if (report.runner.finishedAt < report.runner.startedAt || report.runner.finishedAt - report.runner.startedAt > 300_000) throw new ServiceError(400, "Invalid runner interval", undefined, "diagnostic.invalid_interval");
     if (report.stages.some(stage => stage.methodId && !job.request.methodIds.includes(stage.methodId) && !(stage.methodId === "direct" && (job.request.kind === "compare" || !job.request.methodIds.length)))) throw new ServiceError(400, "Unexpected diagnostic method", undefined, "diagnostic.unexpected_method");

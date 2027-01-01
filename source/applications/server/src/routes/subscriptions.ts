@@ -70,7 +70,7 @@ export function registerSubscriptionRoutes(
         ? `#SUBSCRIBED ${config.origin}/s/${token}/apps/stash${stashQuery}\n${rendered.body}`
         : rendered.body;
     const response = await contentResponse(ctx.request, body, rendered.contentType, head, rendered.headers);
-    if (!head && response.status === 200) connections.markFetched(connection.id);
+    if (!head && (response.status === 200 || response.status === 304)) connections.markFetched(connection.id);
     return response;
   };
 
@@ -148,12 +148,14 @@ export function registerSubscriptionRoutes(
   router.head("/s/:token", "public", (ctx) => handleSubscription(ctx, true));
 }
 
-function universalSubscription(request: Request): { format: SubscriptionWireFormat } | null {
+function universalSubscription(request: Request): { format: SubscriptionWireFormat; appId?: string } | null {
   const agent = (request.headers.get("user-agent") ?? "").toLowerCase();
-  if (/mihomo|clash|everywhere|flclash|stash/.test(agent)) return { format: "mihomo" };
+  if (/stash/.test(agent)) return { format: "mihomo", appId: "stash" };
+  if (/mihomo|clash|everywhere|flclash/.test(agent)) return { format: "mihomo" };
   if (/sing-box|singbox|sfa|sfi|sfm/.test(agent)) return { format: "sing-box" };
   if (/incy/.test(agent)) return { format: "links" };
-  if (/xray|v2ray|happ|foxray|streisand/.test(agent)) return { format: "xray" };
+  if (/happ/.test(agent)) return { format: "links", appId: "happ" };
+  if (/xray|v2ray|foxray|streisand/.test(agent)) return { format: "xray" };
   if ((request.headers.get("accept") ?? "").includes("text/html")) return null;
   return { format: "xray" };
 }

@@ -16,6 +16,9 @@ import (
 	"time"
 )
 
+// OutpostctlPath is the installed host wrapper updated during application upgrades.
+var OutpostctlPath = "/usr/local/bin/outpostctl"
+
 type releaseManifest struct {
 	Version string `json:"version"`
 }
@@ -80,28 +83,63 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 		if operationID == "" {
 			return
 		}
-		_, _ = SQLiteExecAsOutpost(ctx, DatabasePath, fmt.Sprintf(
+		query := fmt.Sprintf(
 			"UPDATE operations SET status='running', progress=%d, message=%s, error=NULL, updated_at=strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') WHERE id=%s AND kind='update.apply';",
 			progress, SQLiteQuote(message), SQLiteQuote(operationID),
-		))
+		)
+		var lastErr error
+		for attempt := 0; attempt < 2; attempt++ {
+			if _, err := SQLiteExecAsOutpost(ctx, DatabasePath, query); err == nil {
+				return
+			} else {
+				lastErr = err
+			}
+			if attempt < 1 {
+				select {
+				case <-ctx.Done():
+					fmt.Fprintf(os.Stderr, "outpost-agent: failed to mark update progress (%d, %s) for %s: %v\n", progress, message, operationID, lastErr)
+					return
+				case <-time.After(250 * time.Millisecond):
+				}
+			}
+		}
+		fmt.Fprintf(os.Stderr, "outpost-agent: failed to mark update progress (%d, %s) for %s: %v\n", progress, message, operationID, lastErr)
 	}
 	rollbackReason := "Update failed and was rolled back"
 	markOperation := func(status, resolvedVersion string) {
 		if operationID == "" {
 			return
 		}
+		var query string
 		if status == "completed" {
 			resultJSON := fmt.Sprintf(`{"ok":true,"version":"%s"}`, resolvedVersion)
-			_, _ = SQLiteExecAsOutpost(ctx, DatabasePath, fmt.Sprintf(
+			query = fmt.Sprintf(
 				"UPDATE operations SET status='completed', progress=100, message='operation.completed', result_json=%s, error=NULL, updated_at=strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') WHERE id=%s AND kind='update.apply';",
 				SQLiteQuote(resultJSON), SQLiteQuote(operationID),
-			))
+			)
 		} else {
-			_, _ = SQLiteExecAsOutpost(ctx, DatabasePath, fmt.Sprintf(
+			query = fmt.Sprintf(
 				"UPDATE operations SET status='failed', error=%s, updated_at=strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now') WHERE id=%s AND kind='update.apply';",
 				SQLiteQuote(rollbackReason), SQLiteQuote(operationID),
-			))
+			)
 		}
+		var lastErr error
+		for attempt := 0; attempt < 8; attempt++ {
+			if _, err := SQLiteExecAsOutpost(ctx, DatabasePath, query); err == nil {
+				return
+			} else {
+				lastErr = err
+			}
+			if attempt < 7 {
+				select {
+				case <-ctx.Done():
+					fmt.Fprintf(os.Stderr, "outpost-agent: failed to mark update operation (%s) for %s: %v\n", status, operationID, lastErr)
+					return
+				case <-time.After(250 * time.Millisecond):
+				}
+			}
+		}
+		fmt.Fprintf(os.Stderr, "outpost-agent: failed to mark update operation (%s) for %s: %v\n", status, operationID, lastErr)
 	}
 
 	if !FileExists(EnvFile) {
@@ -174,12 +212,15 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 	if err := VerifySHA256Sums(sourceDir, filepath.Join(sourceDir, "SHA256SUMS")); err != nil {
 		return "", err
 	}
+	if err := checkReleaseNotActive(ReleasesDir, previous, version); err != nil {
+		return "", err
+	}
 
 	// Snapshot only managed optional files after verifying the extracted binary.
 	nextCLI := filepath.Join(sourceDir, "bin", "outpost")
 	optionalIDs, err := ListEngines(ctx, nextCLI, "--optional")
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("outpostctl engine-list --optional failed: %w", err)
 	}
 	type optionalSnap struct {
 		configFile string
@@ -245,6 +286,11 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 		if err := copyFileRaw(RenewalHookPath, renewalHookPrevious, 0755); err != nil {
 			return "", err
 		}
+	}
+	outpostctlPrevious := filepath.Join(updateTmp, "outpostctl.previous")
+	hadOutpostctl, err := snapshotOutpostctl(OutpostctlPath, outpostctlPrevious)
+	if err != nil {
+		return "", err
 	}
 
 	markProgress(30, "operation.update_snapshotting")
@@ -326,6 +372,7 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 		if hadRenewalHook {
 			_ = AtomicCopyFile(renewalHookPrevious, RenewalHookPath, 0755, "root", "root")
 		}
+		_ = restoreOutpostctl(outpostctlPrevious, OutpostctlPath, hadOutpostctl, true)
 		if syncTLS {
 			_ = RestoreTLSMirror(ctx, tlsCertPrev, tlsKeyPrev, hadTLSMirror)
 		}
@@ -376,6 +423,10 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 			return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
 		}
 	}
+	nextOutpostctl := filepath.Join(next, "infra", "scripts", "outpostctl")
+	if err := updateOutpostctl(nextOutpostctl, OutpostctlPath, true); err != nil {
+		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
+	}
 	if _, err := Systemctl(ctx, "daemon-reload"); err != nil {
 		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
 	}
@@ -386,6 +437,9 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 	}
 	if !IsServiceActive(ctx, "outpost-agent") {
 		return "", fmt.Errorf("Update failed and was rolled back to %s: outpost-agent inactive", previous)
+	}
+	if err := WaitAgentSocket(ctx, "/run/outpost/agent.sock", 10*time.Second); err != nil {
+		return "", fmt.Errorf("Update failed and was rolled back to %s: %w", previous, err)
 	}
 	rollbackReason = "Engine restart failed; update rolled back"
 	restartEnv := []string{
@@ -439,6 +493,48 @@ func boolDigit(v bool) string {
 		return "1"
 	}
 	return "0"
+}
+
+func checkReleaseNotActive(releasesDir, previous, version string) error {
+	if filepath.Join(releasesDir, version) == filepath.Clean(previous) {
+		return fmt.Errorf("Release %s is already installed", version)
+	}
+	return nil
+}
+
+func snapshotOutpostctl(targetPath, backupPath string) (bool, error) {
+	if !FileExists(targetPath) {
+		return false, nil
+	}
+	if err := copyFileRaw(targetPath, backupPath, 0755); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func updateOutpostctl(sourcePath, targetPath string, setOwner bool) error {
+	if !FileExists(sourcePath) || !DirExists(filepath.Dir(targetPath)) {
+		return nil
+	}
+	ownerUser, ownerGroup := "", ""
+	if setOwner {
+		ownerUser, ownerGroup = "root", "root"
+	}
+	return AtomicCopyFile(sourcePath, targetPath, 0755, ownerUser, ownerGroup)
+}
+
+func restoreOutpostctl(backupPath, targetPath string, hadFile, setOwner bool) error {
+	if !hadFile {
+		if err := os.Remove(targetPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	ownerUser, ownerGroup := "", ""
+	if setOwner {
+		ownerUser, ownerGroup = "root", "root"
+	}
+	return AtomicCopyFile(backupPath, targetPath, 0755, ownerUser, ownerGroup)
 }
 
 func rewriteUpdateEnv(path, version string) ([]byte, error) {

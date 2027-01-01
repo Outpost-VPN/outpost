@@ -14,11 +14,20 @@ import { addHours, now } from "../db/database";
 import { createToken, hashToken, tokensEqual } from "../security";
 import { locales, type Locale } from "@outpost/shared/i18n";
 import { ServiceError } from "../errors";
-import { JournalService, parseUserAgent } from "../observability/journal";
+import { JournalService, parseUserAgent } from "../journal/journal";
 import { allowedApiScopes } from "@outpost/shared/api-scopes";
 
+function normalizeTimezone(value: string) {
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone: value });
+    return value;
+  } catch {
+    return "UTC";
+  }
+}
+
 const registrationContext = z.object({
-  timezone: z.string().trim().min(1).max(80).optional(),
+  timezone: z.string().trim().min(1).max(80).transform(normalizeTimezone).optional(),
   language: z.enum(locales).optional(),
   claimToken: z.string().optional(),
   recoveryToken: z.string().optional(),
@@ -113,7 +122,7 @@ export class AuthService {
       try {
         new Intl.DateTimeFormat(undefined, { timeZone: data.timezone });
       } catch {
-        throw new ServiceError(400, "Укажите корректный часовой пояс");
+        throw new ServiceError(400, "Укажите корректный часовой пояс", undefined, "auth.timezone_invalid");
       }
     }
     const timestamp = now();
@@ -225,7 +234,7 @@ export class AuthService {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (message.includes("passkeys.id") && /UNIQUE|PRIMARY KEY|CONSTRAINT/i.test(message)) {
-          throw new ServiceError(409, "Этот passkey уже зарегистрирован");
+          throw new ServiceError(409, "Этот passkey уже зарегистрирован", undefined, "auth.passkey_exists");
         }
         throw error;
       }
@@ -234,7 +243,7 @@ export class AuthService {
       if (context.authority === "recovery") this.db.setSetting(grantKeys.recovery, null);
       if (invitation) this.db.raw.query("UPDATE owner_invitations SET consumed_at = ? WHERE id = ?").run(timestamp, invitation.id);
       return context.authority === "session" ? null : this.createSession(context.ownerId, userAgent, info.credential.id);
-    })();
+    }).immediate();
     const auditId = this.db.audit({ actor: context.ownerId, action: "auth.passkey.register", resource: "passkey", resourceId: info.credential.id });
     this.journal.record("passkey.registered", {
       actor: context.ownerId,
@@ -295,7 +304,7 @@ export class AuthService {
       if (!updated.changes) throw new ServiceError(401, "Passkey больше не зарегистрирован", undefined, "auth.passkey_revoked");
       this.consumeChallenge(challengeId, "authentication");
       return this.createSession(passkey.owner_id, userAgent, passkey.id);
-    })();
+    }).immediate();
     const auditId = this.db.audit({ actor: passkey.owner_id, action: "auth.login", resource: "session", resourceId: session.id });
     this.journal.record("auth.login_succeeded", {
       actor: passkey.owner_id,
@@ -378,6 +387,7 @@ export class AuthService {
     const token = createToken();
     const createdAt = now();
     const expiresAt = addHours(24);
+    this.pruneInvitations(createdAt);
     this.db.raw.query(`
       INSERT INTO owner_invitations (id, name, token_hash, created_at, expires_at)
       VALUES (?, ?, ?, ?, ?)
@@ -418,7 +428,7 @@ export class AuthService {
       if (!result.changes) throw new ServiceError(404, "Passkey не найден", undefined, "auth.passkey_not_found");
       // Sessions created before this migration have no passkey attribution.
       this.db.raw.query("DELETE FROM sessions WHERE owner_id = ? AND (passkey_id = ? OR passkey_id IS NULL)").run(owner.id, id);
-    })();
+    }).immediate();
     const auditId = this.db.audit({ actor, action: "auth.passkey.revoke", resource: "passkey", resourceId: id });
     this.journal.record("passkey.revoked", { actor, auditId, subjectType: "passkey" });
   }
@@ -485,12 +495,14 @@ export class AuthService {
   }
 
   private createSession(ownerId: string, userAgent?: string, passkeyId?: string) {
+    const timestamp = now();
+    this.pruneSessions(timestamp);
     const token = createToken();
     const session = { id: crypto.randomUUID(), token, expiresAt: addHours(config.sessionHours) };
     this.db.raw.query(`
       INSERT INTO sessions (id, owner_id, token_hash, expires_at, created_at, last_seen_at, user_agent, passkey_id)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(session.id, ownerId, hashToken(token), session.expiresAt, now(), now(), userAgent ?? null, passkeyId ?? null);
+    `).run(session.id, ownerId, hashToken(token), session.expiresAt, timestamp, timestamp, userAgent ?? null, passkeyId ?? null);
     return session;
   }
 
@@ -583,28 +595,34 @@ export class AuthService {
   }
 
   private storeChallenge(kind: string, challenge: string, context: unknown) {
-    this.pruneChallenges();
-    const count = this.db.raw.query<{ count: number }, string>(
-      "SELECT COUNT(*) AS count FROM webauthn_challenges WHERE kind = ?",
-    ).get(kind)?.count ?? 0;
-    if (count >= challengeLimitPerKind) {
-      if (kind === "authentication") {
-        const overflow = count - challengeLimitPerKind + 1;
-        this.db.raw.query(`
-          DELETE FROM webauthn_challenges WHERE id IN (
-            SELECT id FROM webauthn_challenges WHERE kind = ? ORDER BY created_at ASC LIMIT ?
-          )
-        `).run(kind, overflow);
-      } else {
-        throw new ServiceError(429, "Слишком много незавершённых WebAuthn-запросов — попробуйте позже", undefined, "auth.challenge_rate_limited");
+    return this.db.raw.transaction(() => {
+      this.pruneChallenges();
+      const count = this.db.raw.query<{ count: number }, string>(
+        "SELECT COUNT(*) AS count FROM webauthn_challenges WHERE kind = ?",
+      ).get(kind)?.count ?? 0;
+      if (count >= challengeLimitPerKind) {
+        if (kind === "authentication") {
+          const toEvict = count - challengeLimitPerKind + 1;
+          this.db.raw.query(`
+            DELETE FROM webauthn_challenges
+            WHERE rowid IN (
+              SELECT rowid FROM webauthn_challenges
+              WHERE kind = ?
+              ORDER BY expires_at ASC, rowid ASC
+              LIMIT ?
+            )
+          `).run(kind, toEvict);
+        } else {
+          throw new ServiceError(429, "Слишком много незавершённых запросов входа, попробуйте позже", undefined, "auth.too_many_challenges");
+        }
       }
-    }
-    const id = crypto.randomUUID();
-    this.db.raw.query(`
-      INSERT INTO webauthn_challenges (id, kind, challenge, context_json, expires_at, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(id, kind, challenge, JSON.stringify(context), addHours(0.17), now());
-    return id;
+      const id = crypto.randomUUID();
+      this.db.raw.query(`
+        INSERT INTO webauthn_challenges (id, kind, challenge, context_json, expires_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(id, kind, challenge, JSON.stringify(context), addHours(0.17), now());
+      return id;
+    }).immediate();
   }
 
   private challenge(id: string, kind: string) {
@@ -625,5 +643,13 @@ export class AuthService {
 
   private pruneChallenges() {
     this.db.raw.query("DELETE FROM webauthn_challenges WHERE expires_at <= ?").run(now());
+  }
+
+  private pruneSessions(timestamp = now()) {
+    this.db.raw.query("DELETE FROM sessions WHERE expires_at <= ?").run(timestamp);
+  }
+
+  private pruneInvitations(timestamp = now()) {
+    this.db.raw.query("DELETE FROM owner_invitations WHERE expires_at <= ? OR revoked_at IS NOT NULL").run(timestamp);
   }
 }

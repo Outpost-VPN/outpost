@@ -315,10 +315,19 @@ tag outpost-journal
 	message = ''
 	stamp = 0
 	seen = null
+	searchTimer = null
 
 	def setup
 		events = store.data.system.events or []
 		total = events.length
+
+	def clearSearchTimer
+		if searchTimer
+			window.clearTimeout(searchTimer)
+			searchTimer = null
+
+	def unmount
+		clearSearchTimer!
 
 	@autorun def follow
 		const current = revision
@@ -367,20 +376,28 @@ tag outpost-journal
 				imba.commit!
 
 	def choose value
+		clearSearchTimer!
 		category = value
 		load!
 
 	def narrow value
+		clearSearchTimer!
 		scope = value
 		load!
 
 	def search
-		load!
+		clearSearchTimer!
+		const run = do
+			searchTimer = null
+			load!
+		searchTimer = window.setTimeout(run, 250)
 
 	def refresh
+		clearSearchTimer!
 		load!
 
 	def more
+		clearSearchTimer!
 		load(false)
 
 	<self>
@@ -391,7 +408,7 @@ tag outpost-journal
 				<p> t('journal.subtitle')
 			<button.outpost-button.secondary.small.header-action type="button" disabled=busy @click=refresh>
 				<outpost-icon name="arrows-clockwise">
-				<span> busy ? t('Обновляем') : t('Обновить')
+				<span> busy ? t('Обновляем') : t('journal.refresh')
 		<div.toolbar>
 			<div.categories role="tablist" aria-label=t('Категория событий')>
 				for option in categories

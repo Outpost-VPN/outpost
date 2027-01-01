@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -758,6 +759,70 @@ func probeReadyz(ctx context.Context) error {
 	return nil
 }
 
+func WaitAgentSocket(ctx context.Context, socketPath string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		conn, err := net.DialTimeout("unix", socketPath, 250*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("agent socket did not become ready in time: %s", socketPath)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+var (
+	ErrLockHeld                = errors.New("lock is already held")
+	allowedExtraOutpostEnvKeys = map[string]bool{
+		"OUTPOST_RULESET_INDEX":      true,
+		"OUTPOST_RULESET_PUBLIC_KEY": true,
+		"OUTPOST_RULESET_DIR":        true,
+		"OUTPOST_AGENT_SOCKET":       true,
+	}
+)
+
+func MergeOutpostEnv(existing []byte, rendered string) string {
+	managed := make(map[string]bool)
+	var out []string
+	for _, line := range strings.Split(strings.ReplaceAll(rendered, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSuffix(line, "\r")
+		if trimmed == "" {
+			continue
+		}
+		if key, _, ok := strings.Cut(trimmed, "="); ok && key != "" && !strings.HasPrefix(key, "#") {
+			managed[key] = true
+		}
+		out = append(out, trimmed)
+	}
+	seenExtra := make(map[string]bool)
+	for _, line := range strings.Split(strings.ReplaceAll(string(existing), "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSuffix(line, "\r")
+		if trimmed == "" || strings.HasPrefix(strings.TrimSpace(trimmed), "#") {
+			continue
+		}
+		key, _, ok := strings.Cut(trimmed, "=")
+		if !ok || key == "" || !allowedExtraOutpostEnvKeys[key] || managed[key] || seenExtra[key] {
+			continue
+		}
+		seenExtra[key] = true
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return strings.Join(out, "\n") + "\n"
+}
+
 func AcquireFlock(lockPath string) (func(), error) {
 	dir := filepath.Dir(lockPath)
 	if !DirExists(dir) {
@@ -771,7 +836,7 @@ func AcquireFlock(lockPath string) (func(), error) {
 	}
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = file.Close()
-		return nil, errors.New("Another restore is already running")
+		return nil, ErrLockHeld
 	}
 	return func() {
 		_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)

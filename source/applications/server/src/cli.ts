@@ -121,13 +121,21 @@ export async function runCli(argv: string[]) {
   }
 }
 
+const sshTargetPattern = /^root@[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+
 async function diagnose(args: string[]) {
   const id = z.string().uuid().parse(option(args, "--operation"));
   const networkInterface = z.string().min(1).max(80).parse(option(args, "--interface"));
   const url = process.env.OUTPOST_URL;
   if (!url || !process.env.OUTPOST_TOKEN) throw new Error("Set OUTPOST_URL and OUTPOST_TOKEN in the environment");
   const origin = new URL(url);
-  if (origin.username || origin.password || origin.search || origin.hash || origin.protocol !== "https:" && !["127.0.0.1", "localhost"].includes(origin.hostname)) {
+  if (
+    origin.username ||
+    origin.password ||
+    origin.search ||
+    origin.hash ||
+    (origin.protocol !== "https:" && !(origin.protocol === "http:" && ["127.0.0.1", "localhost"].includes(origin.hostname)))
+  ) {
     throw new Error("Use an HTTPS Outpost origin without credentials");
   }
   const api = new OutpostApi({ url, token: process.env.OUTPOST_TOKEN, timeoutMs: 5000 });
@@ -164,7 +172,7 @@ async function doctor(args: string[]) {
 async function deploy(args: string[]) {
   const target = args.find((value) => !value.startsWith("-"));
   if (!target) throw new Error("Использование: outpostctl deploy root@server");
-  if (!/^root@[^\s]+$/.test(target)) throw new Error("Первая установка выполняется от root: root@server");
+  if (!sshTargetPattern.test(target)) throw new Error("Первая установка выполняется от root: root@server");
   const script = resolveDeployScript();
   await run([script, target]);
 }
@@ -190,26 +198,28 @@ async function update(args: string[]) {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--bundle" || arg === "--signature") {
-      i++;
+      if (args[i + 1] && !args[i + 1]!.startsWith("--")) i++;
       continue;
     }
+    if (arg.startsWith("--bundle=") || arg.startsWith("--signature=")) continue;
     if (!arg.startsWith("-")) positionals.push(arg);
   }
   const target = positionals[0];
   const bundle = option(args, "--bundle");
   const signature = option(args, "--signature") ?? (bundle ? `${bundle}.minisig` : undefined);
   if (!target || !bundle || !signature) throw new Error("Использование: outpostctl update root@server --bundle release.tar.gz [--signature release.tar.gz.minisig]");
-  await run(["scp", bundle, `${target}:/var/lib/outpost/incoming/update.tar.gz`]);
-  await run(["scp", signature, `${target}:/var/lib/outpost/incoming/update.tar.gz.minisig`]);
+  if (!sshTargetPattern.test(target)) throw new Error("Обновление выполняется от root: root@server");
+  await run(["scp", "--", bundle, `${target}:/var/lib/outpost/incoming/update.tar.gz`]);
+  await run(["scp", "--", signature, `${target}:/var/lib/outpost/incoming/update.tar.gz.minisig`]);
   await run([
-    "ssh", target, "/opt/outpost/current/bin/outpost-agent", "apply-update",
+    "ssh", "--", target, "/opt/outpost/current/bin/outpost-agent", "apply-update",
     "/var/lib/outpost/incoming/update.tar.gz", "/var/lib/outpost/incoming/update.tar.gz.minisig",
   ]);
 }
 
 async function backup(args: string[]) {
   const [subcommand, output] = args;
-  if (subcommand !== "export" || !output) throw new Error("Использование: outpostctl backup export /path/backup.age");
+  if (subcommand !== "export" || !output) throw new Error("Использование: outpostctl backup export /var/lib/outpost/backups/backup.age");
   await run(["/opt/outpost/current/bin/outpost-agent", "export-backup", resolve(output)]);
 }
 
@@ -220,7 +230,7 @@ async function restore(args: string[]) {
 }
 
 function resetBootstrap(args: string[]) {
-  const path = option(args, "--database") ?? process.env.OUTPOST_DATABASE ?? "/var/lib/outpost/outpost.sqlite";
+  const path = option(args, "--database") ?? process.env.OUTPOST_DATABASE ?? config.databasePath;
   const db = new OutpostDatabase(path);
   try {
     console.log(new AuthService(db).resetBootstrap());
@@ -230,7 +240,7 @@ function resetBootstrap(args: string[]) {
 }
 
 function migrate(args: string[]) {
-  const path = option(args, "--database") ?? process.env.OUTPOST_DATABASE ?? "/var/lib/outpost/outpost.sqlite";
+  const path = option(args, "--database") ?? process.env.OUTPOST_DATABASE ?? config.databasePath;
   const db = new OutpostDatabase(path);
   try {
     console.log(`Миграции применены: ${path}`);
@@ -240,13 +250,16 @@ function migrate(args: string[]) {
 }
 
 async function reconcileEnginePresets(args: string[]) {
-  const path = option(args, "--database") ?? process.env.OUTPOST_DATABASE ?? "/var/lib/outpost/outpost.sqlite";
+  const path = option(args, "--database") ?? process.env.OUTPOST_DATABASE ?? config.databasePath;
   const db = new OutpostDatabase(path);
   try {
     const credentials = new ConnectionService(db).activeCredentials();
     const result = await new EngineConfigService(db).reconcilePresets(credentials, "system:update", {
       hysteria: process.env.OUTPOST_RESTART_HYSTERIA !== "0",
       xray: process.env.OUTPOST_RESTART_XRAY !== "0",
+      mihomo: false,
+      "sing-box": false,
+      amneziawg: false,
     });
     console.log(JSON.stringify(result, null, 2));
   } finally {
@@ -261,8 +274,18 @@ async function run(argv: string[]) {
 }
 
 function option(args: string[], name: string) {
-  const index = args.indexOf(name);
-  return index >= 0 ? args[index + 1] : undefined;
+  const prefix = `${name}=`;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === name) {
+      const next = args[i + 1];
+      return next && !next.startsWith("--") ? next : undefined;
+    }
+    if (arg.startsWith(prefix)) {
+      return arg.slice(prefix.length) || undefined;
+    }
+  }
+  return undefined;
 }
 
 function help() {
@@ -272,7 +295,7 @@ outpostctl doctor --url https://proxy.example.com
 outpostctl diagnose --operation UUID --interface en0 [--mihomo /path/to/mihomo] [--sing-box /path/to/sing-box] [--hysteria /path/to/hysteria]
 outpostctl deploy root@server
 outpostctl update root@server --bundle release.tar.gz [--signature release.tar.gz.minisig]
-outpostctl backup export backup.age
+outpostctl backup export /var/lib/outpost/backups/backup.age
 outpostctl restore backup.age
 outpostctl bootstrap-reset [--database /var/lib/outpost/outpost.sqlite]
 outpostctl migrate [--database /var/lib/outpost/outpost.sqlite]

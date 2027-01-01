@@ -18,8 +18,7 @@ const defaultReleaseKey = existsSync(siblingReleaseKey)
   ? siblingReleaseKey
   : join(monorepoRoot, "source/packages/host/release/minisign.pub");
 
-const listen = process.env.OUTPOST_LISTEN ?? "127.0.0.1:8181";
-const [hostname, rawPort] = listen.split(":");
+const { hostname, port } = parseListen(process.env.OUTPOST_LISTEN ?? "127.0.0.1:8181");
 const domain = process.env.OUTPOST_DOMAIN ?? "localhost";
 const adminPath = normalizePath(process.env.OUTPOST_ADMIN_PATH ?? "/admin");
 
@@ -33,13 +32,13 @@ export const config = {
   databasePath: join(dataDir, "outpost.sqlite"),
   masterKeyPath: join(dataDir, "master.key"),
   webRoot,
-  hostname: hostname || "127.0.0.1",
-  port: Number(rawPort || "8181"),
+  hostname,
+  port,
   domain,
   publicIp: process.env.OUTPOST_PUBLIC_IP ?? (isIPv4(domain) ? domain : ""),
   adminPath,
   rpID: process.env.OUTPOST_RP_ID ?? domain,
-  origin: process.env.OUTPOST_ORIGIN ?? (domain === "localhost" ? `http://localhost:${rawPort || "8181"}` : `https://${domain}`),
+  origin: normalizeOrigin(process.env.OUTPOST_ORIGIN ?? (domain === "localhost" ? `http://localhost:${port}` : `https://${domain}`)),
   xhttpPath: normalizePath(process.env.OUTPOST_XHTTP_PATH ?? "/xhttp-change-me"),
   grpcService: normalizeSegment(process.env.OUTPOST_GRPC_SERVICE ?? "grpc-change-me"),
   hysteriaStatsSecret: process.env.OUTPOST_HYSTERIA_STATS_SECRET ?? "development-stats-secret",
@@ -54,6 +53,43 @@ export const config = {
   updateCheckHours: 6,
   sessionHours: 24 * 30,
 } as const;
+
+function parseListen(value: string): { hostname: string; port: number } {
+  const trimmed = value.trim();
+  if (trimmed.startsWith("[")) {
+    const end = trimmed.indexOf("]");
+    if (end !== -1) {
+      const host = trimmed.slice(1, end);
+      const rest = trimmed.slice(end + 1);
+      const rawPort = rest.startsWith(":") ? rest.slice(1) : "";
+      return {
+        hostname: host || "::1",
+        port: Number(rawPort || "8181"),
+      };
+    }
+  }
+  const sep = trimmed.lastIndexOf(":");
+  if (sep !== -1 && trimmed.indexOf(":") === sep) {
+    return {
+      hostname: trimmed.slice(0, sep) || "127.0.0.1",
+      port: Number(trimmed.slice(sep + 1) || "8181"),
+    };
+  }
+  return {
+    hostname: trimmed || "127.0.0.1",
+    port: 8181,
+  };
+}
+
+function normalizeOrigin(value: string) {
+  const trimmed = value.trim();
+  try {
+    const parsed = new URL(trimmed).origin;
+    return parsed === "null" ? trimmed.replace(/\/+$/, "") : parsed;
+  } catch {
+    return trimmed.replace(/\/+$/, "");
+  }
+}
 
 function normalizePath(value: string) {
   const trimmed = value.trim().replace(/\/{2,}/g, "/");

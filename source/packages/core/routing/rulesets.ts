@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { OutpostDatabase } from "../db/database";
 import { now } from "../db/database";
 import { config } from "../config";
 import type { ClientRouteRule, RouteRule } from "../models";
+import { geoCodePattern } from "@outpost/shared/route-subscription";
 import { geoSiteCodes, parseGeoSiteDatabase, type GeoSiteDomain } from "./geosite";
-import { JournalService } from "../observability/journal";
+import { JournalService } from "../journal/journal";
 import { ServiceError } from "../errors";
 
 type Family = "geosite" | "geoip";
@@ -34,6 +35,10 @@ type RuleSetDependencies = {
 };
 
 type GeoSiteCache = { version: string; sites: Map<string, GeoSiteDomain[]> };
+
+const maxManifestBytes = 4 * 1024 * 1024;
+const maxSignatureBytes = 16 * 1024;
+const maxBundleBytes = 128 * 1024 * 1024;
 
 const emptyState: RulesetState = {
   status: "idle",
@@ -140,8 +145,8 @@ export class RuleSetService {
   async refresh(force = false) {
     if (this.refreshing) return this.refreshing;
     const current = this.state();
-    if (!force && current.checkedAt && Date.now() - Date.parse(current.checkedAt) < config.rulesetCheckHours * 60 * 60 * 1000
-      && (!current.activeVersion || this.installedComplete(current))) {
+    if (!force && current.status === "ready" && Boolean(current.activeVersion) && this.installedComplete(current)
+      && current.checkedAt && Date.now() - Date.parse(current.checkedAt) < config.rulesetCheckHours * 60 * 60 * 1000) {
       try {
         this.prepare(this.activeRoutes())();
         return current;
@@ -165,8 +170,10 @@ export class RuleSetService {
       if (!manifestResponse.ok || !signatureResponse.ok) throw new Error("Индекс наборов недоступен");
       const manifestPath = join(incoming, "rulesets.json");
       const signaturePath = join(incoming, "rulesets.json.minisig");
-      writeFileSync(manifestPath, new Uint8Array(await manifestResponse.arrayBuffer()), { mode: 0o600 });
-      writeFileSync(signaturePath, new Uint8Array(await signatureResponse.arrayBuffer()), { mode: 0o600 });
+      await Promise.all([
+        downloadBounded(manifestResponse, manifestPath, maxManifestBytes, "Индекс наборов"),
+        downloadBounded(signatureResponse, signaturePath, maxSignatureBytes, "Подпись индекса наборов"),
+      ]);
       await this.verify(manifestPath, signaturePath);
 
       const manifest = parseManifest(JSON.parse(readFileSync(manifestPath, "utf8")));
@@ -193,11 +200,17 @@ export class RuleSetService {
       const bundleResponse = await this.fetcher(manifest.bundle.url, { signal: AbortSignal.timeout(120_000) });
       if (!bundleResponse.ok) throw new Error("Архив наборов недоступен");
       const bundlePath = join(incoming, basename(new URL(manifest.bundle.url).pathname) || "rulesets.tar.gz");
-      writeFileSync(bundlePath, new Uint8Array(await bundleResponse.arrayBuffer()), { mode: 0o600 });
+      await downloadBounded(bundleResponse, bundlePath, maxBundleBytes, "Архив наборов");
       if (sha256(bundlePath) !== manifest.bundle.sha256) throw new Error("Checksum архива наборов не совпал");
 
       const entries = (await command(["tar", "-tzf", bundlePath], "Архив наборов повреждён")).split("\n").filter(Boolean);
-      if (!entries.length || entries.some(unsafeEntry)) throw new Error("Архив наборов содержит небезопасные пути");
+      const verboseEntries = (await command(["tar", "-tvzf", bundlePath], "Архив наборов повреждён")).split("\n").filter(Boolean);
+      if (!entries.length || verboseEntries.length !== entries.length || entries.some(unsafeEntry)) {
+        throw new Error("Архив наборов содержит небезопасные пути");
+      }
+      if (verboseEntries.some((line) => !line.startsWith("-") && !line.startsWith("d"))) {
+        throw new Error("Архив наборов содержит недопустимый тип файла");
+      }
       const staged = join(incoming, "unpacked");
       mkdirSync(staged, { mode: 0o700 });
       await command(["tar", "-xzf", bundlePath, "-C", staged, "--no-same-owner", "--no-same-permissions"], "Не удалось распаковать наборы");
@@ -301,17 +314,20 @@ export class RuleSetService {
     for (const code of sites.keys()) if (!active.has(code)) sites.delete(code);
     const missing = requested.filter((code) => !sites.has(code));
     if (!missing.length) return { version, sites };
+    let loaded: Map<string, GeoSiteDomain[]>;
     try {
-      const loaded = parseGeoSiteDatabase(readFileSync(database), missing);
-      for (const code of missing) {
-        const domains = loaded.get(code);
-        if (!domains?.length) throw new Error(`GeoSite-категория ${code} не содержит доменных правил`);
-        sites.set(code, domains);
-      }
-      return { version, sites };
+      loaded = parseGeoSiteDatabase(readFileSync(database), missing);
     } catch (error) {
       throw new ServiceError(503, "GeoSite-база на сервере повреждена или отсутствует", { reason: safeError(error), version }, "ruleset.corrupted");
     }
+    for (const code of missing) {
+      const domains = loaded.get(code);
+      if (!domains?.length) {
+        throw new ServiceError(503, `GeoSite-категория ${code} не содержит доменных правил`, { code, version }, "ruleset.geosite_empty");
+      }
+      sites.set(code, domains);
+    }
+    return { version, sites };
   }
 
   private cleanup(active: string) {
@@ -366,7 +382,7 @@ function validateFiles(directory: string, manifest: RulesetManifest) {
 
 function normalizeCode(value: string) {
   const code = value.trim().toLowerCase();
-  if (!/^[a-z0-9_@.!+-]{1,80}$/.test(code)) throw new ServiceError(400, "Некорректный GeoIP/Geosite-код", undefined, "ruleset.code_invalid");
+  if (!geoCodePattern.test(code)) throw new ServiceError(400, "Некорректный GeoIP/Geosite-код", undefined, "ruleset.code_invalid");
   return code;
 }
 
@@ -375,6 +391,41 @@ function unsafeEntry(value: string) {
   return value.startsWith("/")
     || normalized.split("/").includes("..")
     || !/^(?:(?:geosite|geoip|licenses)\/?|(?:geosite|geoip)\/[a-zA-Z0-9_@.!+-]+\.srs|licenses\/(?:sing-(?:geosite|geoip)|domain-list-community)\.txt|geosite\.dat|sources\.json|THIRD_PARTY_NOTICES\.md)$/.test(normalized);
+}
+
+async function downloadBounded(response: Response, filePath: string, maxBytes: number, label: string) {
+  const contentLength = Number(response.headers.get("content-length") ?? "");
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`${label}: размер превышает допустимый лимит`);
+  }
+  if (!response.body) {
+    const data = new Uint8Array(await response.arrayBuffer());
+    if (data.byteLength > maxBytes) throw new Error(`${label}: размер превышает допустимый лимит`);
+    writeFileSync(filePath, data, { mode: 0o600 });
+    return;
+  }
+  const reader = response.body.getReader();
+  const fd = openSync(filePath, "w", 0o600);
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`${label}: размер превышает допустимый лимит`);
+      }
+      let written = 0;
+      while (written < value.byteLength) {
+        written += writeSync(fd, value, written, value.byteLength - written);
+      }
+    }
+  } finally {
+    closeSync(fd);
+    reader.releaseLock();
+  }
 }
 
 function sha256(path: string) {

@@ -1,7 +1,6 @@
 import {protocols} from '@outpost/shared/protocols'
 import {engineCapabilities} from '@outpost/shared/connection-methods'
 import {engines as definitions, serviceName} from '@outpost/shared/engines'
-import {avatarUrl} from './pages/connections/avatar-picker.imba'
 import {intl, t} from './locales/i18n.imba'
 
 let activeTimezone = null
@@ -27,12 +26,29 @@ export def dateFormat options = {}, zone = currentTimezone!
 	catch
 		new Intl.DateTimeFormat(intl!, options)
 
+def canonicalDateFormat options = {}, zone = currentTimezone!
+	try
+		new Intl.DateTimeFormat('en-CA', {...options, timeZone: zone})
+	catch
+		new Intl.DateTimeFormat('en-CA', options)
+
 export def dayKey value, zone = currentTimezone!
-	const parts = dateFormat({year: 'numeric', month: '2-digit', day: '2-digit'}, zone).formatToParts(new Date(value))
+	const parts = canonicalDateFormat({year: 'numeric', month: '2-digit', day: '2-digit'}, zone).formatToParts(new Date(value))
 	const year = parts.find(do(item) item.type == 'year')..value or ''
 	const month = parts.find(do(item) item.type == 'month')..value or ''
 	const day = parts.find(do(item) item.type == 'day')..value or ''
 	"{year}-{month}-{day}"
+
+const defaultAvatarIds = new Set(['avatar-current', 'avatar-person', 'avatar-group'])
+
+export def avatarUrl value
+	if typeof value == 'string'
+		if defaultAvatarIds.has(value)
+			return "/assets/avatars/{value}.avif"
+		const match = value.match(/^avatar-([1-9]\d*)$/)
+		if match and Number(match[1]) <= 219
+			return "/assets/avatars/{value}.avif"
+	'/assets/avatars/avatar-current.avif'
 
 export def previousDayKey value, zone = currentTimezone!
 	const [year, month, day] = dayKey(value, zone).split('-').map(Number)
@@ -124,7 +140,7 @@ export const fmt = {
 		const amount = Number(value or 0) * 8
 		return t('0 бит/с') unless amount
 		const units = [t('бит/с'), t('Кбит/с'), t('Мбит/с'), t('Гбит/с')]
-		const index = Math.min(Math.floor(Math.log(amount) / Math.log(1000)), units.length - 1)
+		const index = Math.max(0, Math.min(Math.floor(Math.log(amount) / Math.log(1000)), units.length - 1))
 		const scaled = amount / Math.pow(1000, index)
 		const label = new Intl.NumberFormat(intl!, {maximumFractionDigits: scaled < 10 and index ? 1 : 0}).format(scaled)
 		"{label} {units[index]}"
@@ -200,7 +216,11 @@ export const fmt = {
 	uptime: do(value)
 		const days = Math.floor(Number(value or 0) / 86400)
 		return t('Работает меньше дня') unless days
-		t('Работает {days} дней', {days: new Intl.NumberFormat(intl!).format(days)})
+		const rule = new Intl.PluralRules(intl!).select(days)
+		const key = "uptime.days.{rule}"
+		const formatted = new Intl.NumberFormat(intl!).format(days)
+		const label = t(key, {days: formatted})
+		label == key ? t('uptime.days.other', {days: formatted}) : label
 }
 
 export const webauthn = {

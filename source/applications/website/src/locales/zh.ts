@@ -88,7 +88,7 @@ const copy: Copy = {
       { title: "使用 AI 管理整台服务器", text: ["同一面板还管理签名发布版本、独立引擎安装与升级、加密备份、恢复、域名和安全事件。位于 /api/v1/mcp 的原生 MCP 让 AI 助手可以检查状态、运行诊断并管理连接、方式和路由，而敏感操作仍受令牌权限限制并需要明确确认。"] },
     ] },
     install: { eyebrow: "文档", title: "安装 Outpost", description: "创建 VPS 时自动安装，或连接到已经运行的全新服务器并执行一条命令。", sections: [
-      { title: "服务器要求", text: ["使用带公网 IPv4 的全新 Ubuntu 24.04 amd64 VPS。"], bullets: ["建议至少 1 GB 内存与 10 GB 可用磁盘", "TCP 22、80、443 可访问", "UDP 443 可访问", "TCP 与 UDP 的 80/443 端口没有其他 Web 服务或 VPN", "如安装可选引擎，按需开放对应端口（例如 AnyTLS 1443/TCP、TrustTunnel 2443/TCP、Naive 3443/TCP、AmneziaWG 3.1 51820/UDP）"] },
+      { title: "服务器要求", text: ["使用带公网 IPv4 的全新 Ubuntu 24.04 amd64 VPS。"], bullets: ["建议至少 1 GB 内存与 10 GB 可用磁盘", "TCP 22、80、443 可访问", "UDP 443 可访问", "TCP 与 UDP 的 80/443 端口没有其他 Web 服务或 VPN", "如安装可选引擎，按需开放对应端口（例如 TCP 1443、2443、3443、4443，TCP/UDP 5443，或 UDP 51820）"] },
       { title: "方式一：创建 VPS 时安装", text: ["如果服务商支持 Post-install 脚本 URL，请在创建或重装 VPS 时粘贴下方链接。服务器首次启动后，Outpost 会自动安装。"], commands: ["postinstall"], note: "不同服务商使用的字段名称不同，请选择接受启动脚本 URL 的字段。" },
       { title: "方式二：安装到已运行的 VPS", text: ["打开终端，通过 SSH 以 root 身份连接服务器，或使用服务商的网页控制台。将 SERVER_IP 替换为公网 IPv4 地址，然后执行安装命令。"], commands: ["ssh", "install"], note: "安装命令先将脚本保存到文件，由引导脚本验证发布包的 Minisign 签名与校验和后再以 root 身份执行安装。" },
       { title: "在浏览器中继续", text: ["安装结束后，在浏览器中打开 https://SERVER_IP/。选择免费主机名或自己的域名，等待 DNS 与最终证书完成，然后在永久域名上创建所有者通行密钥（passkey）。"], note: "IP 地址是固定的初始设置入口，并非一次性安装链接。" },

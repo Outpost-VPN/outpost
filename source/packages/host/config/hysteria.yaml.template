@@ -27,5 +27,5 @@ acl:
 masquerade:
   type: proxy
   proxy:
-    url: https://www.wikipedia.org/
+    url: https://news.ycombinator.com/
     rewriteHost: true

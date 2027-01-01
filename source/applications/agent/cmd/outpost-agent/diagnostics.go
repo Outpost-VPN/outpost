@@ -78,6 +78,18 @@ func (message *journalMessage) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // Only normalized events leave the privileged boundary. Addresses, destinations,
 // credentials and arbitrary journald text are never returned to the application.
 func normalizeConnectionEvent(message, connection string) (journalConnectionEvent, bool) {
@@ -93,8 +105,17 @@ func normalizeConnectionEvent(message, connection string) (journalConnectionEven
 	}
 	for _, key := range []string{"id", "user", "email"} {
 		value, ok := fields[key].(string)
-		if ok && (value == connection || strings.HasPrefix(value, connection+".") && strings.HasSuffix(value, "@outpost.local")) {
+		if !ok {
+			continue
+		}
+		if value == connection {
 			identity = true
+			continue
+		}
+		if suffix, hasPrefix := strings.CutPrefix(value, connection+"."); hasPrefix {
+			if strings.HasSuffix(suffix, "@outpost.local") || isASCIIDigits(suffix) {
+				identity = true
+			}
 		}
 	}
 	if !identity {

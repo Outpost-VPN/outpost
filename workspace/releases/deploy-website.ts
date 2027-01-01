@@ -17,7 +17,7 @@ const preStaged = await capture("git", "diff", "--cached", "--name-only");
 const unrelatedStaged = preStaged
   .split("\n")
   .filter(Boolean)
-  .filter((file) => !file.startsWith("source/applications/website/"));
+  .filter((file) => !file.startsWith("source/applications/website/") && file !== "workspace/actions/website-build.ts");
 if (unrelatedStaged.length) {
   fail(`Refusing to deploy website while unrelated staged changes exist:\n${unrelatedStaged.join("\n")}`);
 }
@@ -31,7 +31,7 @@ if (staged) {
   console.log(`\nCommitting:\n${staged}\n`);
   await run("git", "commit", "-m", message);
 } else {
-  console.log("\nProduction build is already current; nothing to commit.\n");
+  console.log("\nNothing to commit.\n");
 }
 
 await run("git", "push", "origin", "main");

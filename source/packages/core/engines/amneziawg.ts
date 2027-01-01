@@ -106,6 +106,7 @@ export function amneziaNative(value: unknown) {
     if (parts.some((part) => part > 255) || (parts[2] === 0 && parts[3]! < 2) || addresses.has(peer.address) || keys.has(peer.publicKey)) throw new Error("Invalid or duplicate AmneziaWG peer");
     addresses.add(peer.address); keys.add(peer.publicKey);
   }
-  return ["[Interface]", `PrivateKey = ${snapshot.server.privateKey}`, `ListenPort = ${snapshot.listenPort ?? protocols.amneziawg.port}`, ...amneziaObfuscation(snapshot.server.headerProtectionKey, snapshot.profile ?? "legacy"),
+  const listenPort = snapshot.listenPort === 0 ? [] : [`ListenPort = ${snapshot.listenPort ?? protocols.amneziawg.port}`];
+  return ["[Interface]", `PrivateKey = ${snapshot.server.privateKey}`, ...listenPort, ...amneziaObfuscation(snapshot.server.headerProtectionKey, snapshot.profile ?? "legacy"),
     ...snapshot.peers.flatMap((peer) => ["", "[Peer]", `PublicKey = ${peer.publicKey}`, `PresharedKey = ${peer.presharedKey}`, `AllowedIPs = ${peer.address}`]), ""].join("\n");
 }

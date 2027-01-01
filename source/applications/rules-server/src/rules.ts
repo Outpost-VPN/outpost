@@ -1,13 +1,11 @@
 import { createHash } from "node:crypto";
-import { isIP } from "node:net";
 import { z } from "zod";
 import {
-  domainPattern,
   feedRouteRuleSchema,
   isSystemRouteRule,
-  normalizeRouteRuleValue,
   routeRuleIdentity,
-  suffixPattern,
+  RouteRuleValidationError,
+  validateRouteRuleValue,
   type RouteFeed,
 } from "@outpost/shared/route-subscription";
 import { nowIso, type RulesDatabase } from "./db";
@@ -147,11 +145,10 @@ export class RulesStore {
 
   revisions() {
     return this.db.raw
-      .query<{ id: string; version: number; note: string; actor: string; created_at: string; rules_json: string }, []>(
-        "SELECT id, version, note, actor, created_at, rules_json FROM revisions ORDER BY version DESC LIMIT 50",
+      .query<{ id: string; version: number; note: string; actor: string; created_at: string; rulesCount: number }, []>(
+        "SELECT id, version, note, actor, created_at, json_array_length(rules_json) AS rulesCount FROM revisions ORDER BY version DESC LIMIT 50",
       )
-      .all()
-      .map(({ rules_json, ...meta }) => ({ ...meta, rulesCount: (JSON.parse(rules_json) as unknown[]).length }));
+      .all();
   }
 
   diff() {
@@ -201,20 +198,21 @@ export class RulesStore {
         INSERT INTO draft_rules (id, position, action, matcher, value, group_name, enabled, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(id, insertAt, data.action, data.matcher, value, group, data.enabled ? 1 : 0, timestamp, timestamp);
-    })();
+    }).immediate();
     this.db.audit(actor, "rules.add", "rule", id, { action: data.action, matcher: data.matcher, value, group, enabled: data.enabled });
     return this.state();
   }
 
   update(id: string, input: unknown, actor: string) {
-    const existing = this.draft().find((rule) => rule.id === id);
+    const current = this.draft();
+    const existing = current.find((rule) => rule.id === id);
     if (!existing) throw new RulesError(404, "Правило не найдено");
     const data = ruleUpdateSchema.parse(input);
     const matcher = data.matcher ?? existing.matcher;
     const value = validateRuleValue(matcher, data.value ?? existing.value);
     assertAllowedSharedRule(matcher, value);
     const key = identity({ matcher, value });
-    if (this.draft().some((rule) => rule.id !== id && identity(rule) === key)) {
+    if (current.some((rule) => rule.id !== id && identity(rule) === key)) {
       throw new RulesError(409, "Правило с таким условием уже существует");
     }
     const next = {
@@ -225,9 +223,27 @@ export class RulesStore {
       enabled: data.enabled ?? existing.enabled,
       updated_at: nowIso(),
     };
-    this.db.raw.query(`
-      UPDATE draft_rules SET action = ?, matcher = ?, value = ?, group_name = ?, enabled = ?, updated_at = ? WHERE id = ?
-    `).run(next.action, next.matcher, next.value, next.group, next.enabled ? 1 : 0, next.updated_at, id);
+    const prevDisplayGroup = existing.group || "Другое";
+    const nextDisplayGroup = next.group || "Другое";
+    this.db.raw.transaction(() => {
+      this.db.raw.query(`
+        UPDATE draft_rules SET action = ?, matcher = ?, value = ?, group_name = ?, enabled = ?, updated_at = ? WHERE id = ?
+      `).run(next.action, next.matcher, next.value, next.group, next.enabled ? 1 : 0, next.updated_at, id);
+      if (nextDisplayGroup !== prevDisplayGroup) {
+        const others = current.filter((rule) => rule.id !== id);
+        let insertAt = others.length;
+        for (let i = others.length - 1; i >= 0; i--) {
+          if ((others[i]!.group || "Другое") === nextDisplayGroup) {
+            insertAt = i + 1;
+            break;
+          }
+        }
+        const orderedIds = [...others.slice(0, insertAt).map((r) => r.id), id, ...others.slice(insertAt).map((r) => r.id)];
+        this.db.raw.exec("UPDATE draft_rules SET position = position + 10000");
+        const move = this.db.raw.query("UPDATE draft_rules SET position = ? WHERE id = ?");
+        orderedIds.forEach((ruleId, position) => move.run(position, ruleId));
+      }
+    }).immediate();
     this.db.audit(actor, "rules.update", "rule", id, next);
     return this.state();
   }
@@ -238,7 +254,7 @@ export class RulesStore {
     this.db.raw.transaction(() => {
       this.db.raw.query("DELETE FROM draft_rules WHERE id = ?").run(id);
       this.reindex();
-    })();
+    }).immediate();
     this.db.audit(actor, "rules.delete", "rule", id, existing);
     return this.state();
   }
@@ -254,7 +270,7 @@ export class RulesStore {
       const update = this.db.raw.query("UPDATE draft_rules SET position = ?, updated_at = ? WHERE id = ?");
       const ts = nowIso();
       ids.forEach((id, position) => update.run(position, ts, id));
-    })();
+    }).immediate();
     this.db.audit(actor, "rules.reorder", "rules", undefined, { count: ids.length });
     return this.state();
   }
@@ -263,16 +279,29 @@ export class RulesStore {
     const src = z.string().trim().min(1).max(80).parse(from);
     const dst = z.string().trim().min(1).max(80).parse(to);
     const ts = nowIso();
-    const res = this.db.raw
-      .query("UPDATE draft_rules SET group_name = ?, updated_at = ? WHERE group_name = ? OR (? = 'Другое' AND group_name = '')")
-      .run(dst, ts, src, src);
-    this.db.audit(actor, "rules.group_rename", "group", src, { to: dst, count: res.changes });
+    const prev = this.state();
+    const wasClean = prev.activeVersion > 0 && !prev.dirty;
+    const changes = this.db.raw.transaction(() => {
+      const res = this.db.raw
+        .query("UPDATE draft_rules SET group_name = ?, updated_at = ? WHERE group_name = ? OR (? = 'Другое' AND group_name = '')")
+        .run(dst, ts, src, src);
+      if (res.changes > 0) {
+        const reordered = this.regroupInTx(ts);
+        if (!reordered && wasClean) {
+          this.syncRevisionGroups(prev.activeVersion);
+        }
+      }
+      return res.changes;
+    }).immediate();
+    this.db.audit(actor, "rules.group_rename", "group", src, { to: dst, count: changes });
     return this.state();
   }
 
   autoGroup(actor: string) {
     const ts = nowIso();
-    const rows = this.draft();
+    const prev = this.state();
+    const wasClean = prev.activeVersion > 0 && !prev.dirty;
+    const rows = prev.draft;
     let changed = 0;
     this.db.raw.transaction(() => {
       const update = this.db.raw.query("UPDATE draft_rules SET group_name = ?, updated_at = ? WHERE id = ?");
@@ -283,7 +312,13 @@ export class RulesStore {
           changed++;
         }
       }
-    })();
+      if (changed > 0) {
+        const reordered = this.regroupInTx(ts);
+        if (!reordered && wasClean) {
+          this.syncRevisionGroups(prev.activeVersion);
+        }
+      }
+    }).immediate();
     this.db.audit(actor, "rules.auto_group", "rules", undefined, { changed });
     return this.state();
   }
@@ -306,6 +341,9 @@ export class RulesStore {
       validated.push({ action: rule.action, matcher: rule.matcher, value, group, enabled: Boolean(rule.enabled) });
     }
 
+    if (parsed.mode === "replace" && validated.length === 0) {
+      throw new RulesError(400, "Импортируемый список не содержит допустимых правил");
+    }
     const existingCount = parsed.mode === "append" ? this.draft().length : 0;
     if (existingCount + validated.length > maxRulesCount) {
       throw new RulesError(400, `Превышен лимит правил (${maxRulesCount})`);
@@ -326,7 +364,10 @@ export class RulesStore {
       validated.forEach((rule, index) => {
         insert.run(crypto.randomUUID(), start + index, rule.action, rule.matcher, rule.value, rule.group, rule.enabled ? 1 : 0, ts, ts);
       });
-    })();
+      if (parsed.mode === "append" && validated.length > 0) {
+        this.regroupInTx();
+      }
+    }).immediate();
     this.db.audit(actor, "rules.import", "rules", undefined, { mode: parsed.mode, imported: validated.length });
     return this.state();
   }
@@ -354,7 +395,7 @@ export class RulesStore {
       `).run(id, nextVersion, JSON.stringify(rules), note.trim(), actor, ts);
       this.db.setSetting("active_version", nextVersion);
       return nextVersion;
-    })();
+    }).immediate();
     this.db.audit(actor, "rules.publish", "revision", id, { version, count: rules.length, note: note.trim() });
     return this.state();
   }
@@ -436,7 +477,7 @@ export class RulesStore {
     const ts = nowIso();
     this.db.raw.transaction(() => {
       this.writeDraftRows(rules, ts);
-    })();
+    }).immediate();
   }
 
   private writeDraftRows(rules: StoredRule[], ts: string) {
@@ -450,6 +491,55 @@ export class RulesStore {
     });
   }
 
+  private regroupInTx(ts?: string): boolean {
+    const rows = this.draft();
+    const byGroup = new Map<string, StoredRule[]>();
+    for (const row of rows) {
+      const g = row.group || "Другое";
+      let list = byGroup.get(g);
+      if (!list) {
+        list = [];
+        byGroup.set(g, list);
+      }
+      list.push(row);
+    }
+    const ordered: StoredRule[] = [];
+    for (const list of byGroup.values()) {
+      for (const row of list) ordered.push(row);
+    }
+    let changed = false;
+    for (let i = 0; i < ordered.length; i++) {
+      if (ordered[i]!.id !== rows[i]!.id || ordered[i]!.position !== i) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return false;
+    this.db.raw.exec("UPDATE draft_rules SET position = position + 10000");
+    if (ts) {
+      const move = this.db.raw.query("UPDATE draft_rules SET position = ?, updated_at = ? WHERE id = ?");
+      ordered.forEach((rule, position) => move.run(position, ts, rule.id));
+    } else {
+      const move = this.db.raw.query("UPDATE draft_rules SET position = ? WHERE id = ?");
+      ordered.forEach((rule, position) => move.run(position, rule.id));
+    }
+    return true;
+  }
+
+  private syncRevisionGroups(version: number) {
+    const row = this.db.raw.query<RevisionRow, number>("SELECT * FROM revisions WHERE version = ?").get(version);
+    if (!row) return;
+    const draft = this.draft();
+    const byId = new Map(draft.map((rule) => [rule.id, rule.group]));
+    const byKey = new Map(draft.map((rule) => [identity(rule), rule.group]));
+    const parsed = JSON.parse(row.rules_json) as Array<StoredRule & { group?: string }>;
+    const updated = parsed.map((rule) => ({
+      ...rule,
+      group: byId.get(rule.id) ?? byKey.get(identity(rule)) ?? rule.group ?? "",
+    }));
+    this.db.raw.query("UPDATE revisions SET rules_json = ? WHERE version = ?").run(JSON.stringify(updated), version);
+  }
+
   private reindex() {
     const rules = this.draft();
     this.db.raw.exec("UPDATE draft_rules SET position = position + 10000");
@@ -459,27 +549,14 @@ export class RulesStore {
 }
 
 export function validateRuleValue(matcher: StoredRule["matcher"], raw: string): string {
-  const value = normalizeRouteRuleValue(matcher, raw);
-  if (matcher === "IP_CIDR") {
-    const fam = isIP(value);
-    if (fam) return `${value}/${fam === 4 ? 32 : 128}`;
-    const [addr, rawPrefix, extra] = value.split("/");
-    const family = isIP(addr ?? "");
-    const prefix = Number(rawPrefix);
-    if (extra !== undefined || !family || !rawPrefix || !/^\d{1,3}$/.test(rawPrefix) || rawPrefix !== String(prefix) || prefix < 0 || prefix > (family === 4 ? 32 : 128)) {
-      throw new RulesError(400, "Укажите IP-адрес или CIDR, например 192.0.2.1 или 2001:db8::/32");
+  try {
+    return validateRouteRuleValue(matcher, raw);
+  } catch (error) {
+    if (error instanceof RouteRuleValidationError) {
+      throw new RulesError(400, error.message);
     }
+    throw error;
   }
-  if (matcher === "DOMAIN" && !domainPattern.test(value)) {
-    throw new RulesError(400, "Укажите полный домен, например example.com");
-  }
-  if (matcher === "SUFFIX" && value !== "*" && !suffixPattern.test(value)) {
-    throw new RulesError(400, "Укажите доменный суффикс, например example.com или ru");
-  }
-  if ((matcher === "GEOSITE" || matcher === "GEOIP") && !/^[a-z0-9_@.!+-]{1,80}$/.test(value)) {
-    throw new RulesError(400, "Укажите код GeoSite/GeoIP без префикса");
-  }
-  return value;
 }
 
 function isSystemRule(matcher: StoredRule["matcher"], value: string) {

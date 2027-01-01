@@ -15,7 +15,7 @@ export async function handleMcp(request: Request, auth: AuthService, dispatch: (
   if (host !== address.host.toLowerCase() || (origin !== null && origin.toLowerCase() !== address.origin.toLowerCase())) {
     return failure(403, "Invalid MCP host or origin.");
   }
-  const token = /^Bearer ([^\s]+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
+  const token = /^Bearer\s+([^\s]+)\s*$/i.exec(request.headers.get("authorization") ?? "")?.[1];
   if (!token || !auth.authenticateApiToken(token)) {
     return failure(401, "A valid Outpost API token is required.", { "www-authenticate": 'Bearer realm="Outpost MCP"' });
   }

@@ -12,17 +12,34 @@ tag outpost-onboarding
 	timezone = Intl.DateTimeFormat!.resolvedOptions!.timeZone or 'UTC'
 	busy = false
 	restarting = false
+	active = true
 	message = null
 	preview = false
+	claimToken = ''
+	recoveryToken = ''
+
+	def mount
+		active = true
+
+	def unmount
+		active = false
 
 	def setup
 		const params = new URLSearchParams(window.location.search)
 		const mode = params.get('preview')
 		preview = mode == 'setup' or mode == 'restore'
+		claimToken = params.get('claim') or ''
+		recoveryToken = params.get('recovery') or ''
+		if params.has('claim') or params.has('recovery')
+			params.delete('claim')
+			params.delete('recovery')
+			const query = params.toString!
+			const next = "{window.location.pathname}{query ? "?{query}" : ''}{window.location.hash}"
+			window.history.replaceState(window.history.state, '', next)
 		if mode == 'restore'
 			intent = 'restore'
 			step = 1
-		elif params.get('recovery')
+		elif recoveryToken
 			intent = 'new'
 			step = 1
 
@@ -33,6 +50,7 @@ tag outpost-onboarding
 	get detail do archive ? fmt.bytes(archive.size) : t('restore.file_hint')
 
 	def move next, vector
+		return if recoveryToken and next == 0
 		direction = vector
 		step = next
 		message = null
@@ -51,76 +69,91 @@ tag outpost-onboarding
 		message = t('restore.too_large') if oversized?
 
 	def restore
-		return unless ready?
+		return unless ready? and !busy
 		busy = true
 		message = null
 		try
 			if preview
 				await new Promise do(resolve) window.setTimeout(resolve, 700)
+				return unless active
 				restarting = true
 				await new Promise do(resolve) window.setTimeout(resolve, 900)
+				return unless active
 				move 2, 1
 				return
-			const params = new URLSearchParams(window.location.search)
-			const claim = params.get('claim') or ''
+			const claim = claimToken
 			const body = new window.FormData
 			body.append('archive', archive)
 			body.append('claimToken', claim)
 			body.append('passphrase', password) if encrypted?
 			const headers = claim ? {'X-Outpost-Claim': claim} : {}
 			const response = await window.fetch('/api/v1/setup/restore', {method: 'POST', headers: headers, body: body})
+			return unless active
 			unless response.ok
 				let failure = t('restore.failed')
 				try
 					const payload = await response.json!
+					return unless active
 					failure = payload.message or failure
 				catch
+					return unless active
 					failure = t('restore.too_large') if response.status == 413
 				throw new Error(failure)
 			restarting = true
 			imba.commit!
 			for attempt in [0 .. 89]
 				await new Promise do(resolve) window.setTimeout(resolve, 1000)
+				return unless active
 				try
 					const state = await window.fetch('/api/v1/auth/state', {cache: 'no-store'})
+					return unless active
 					if state.ok and (await state.json!).initialized
+						return unless active
 						window.location.assign("{adminBase!}/login")
 						return
 				catch
-					null
+					return unless active
 			throw new Error(t('restore.timeout'))
 		catch issue
-			message = issue.message
-			restarting = false
+			if active
+				message = issue.message
+				restarting = false
 		finally
-			busy = false
-			imba.commit!
+			if active
+				busy = false
+				imba.commit!
 
 	def back
+		return if busy or recoveryToken
 		move Math.max(0, step - 1), -1
 
 	def create
+		return if busy
 		busy = true
 		message = null
 		try
 			if preview
 				await new Promise do(resolve) window.setTimeout(resolve, 650)
+				return unless active
 				move 2, 1
 				return
-			const params = new URLSearchParams(window.location.search)
 			const body = {timezone: timezone, language: language!}
-			body.claimToken = params.get('claim') if params.get('claim')
-			body.recoveryToken = params.get('recovery') if params.get('recovery')
+			body.claimToken = claimToken if claimToken
+			body.recoveryToken = recoveryToken if recoveryToken
 			const start = await store.api('POST', '/api/v1/auth/register/options', body, {redirectOn401: false})
+			return unless active
 			const credential = await window.navigator.credentials.create({publicKey: webauthn.decode(start.options)})
+			return unless active
 			throw new Error(t('Создание passkey отменено')) unless credential
 			await store.api('POST', '/api/v1/auth/register/verify', {challengeId: start.challengeId, response: webauthn.json(credential)}, {redirectOn401: false})
+			return unless active
 			await store.enterDashboard!
 		catch issue
-			message = issue.message
+			message = issue.message if active
 		finally
-			busy = false
-			imba.commit!
+			if active
+				busy = false
+				imba.commit!
 
 	<self>
 		<outpost-auth-shell mode="setup" store=store>
@@ -150,7 +183,7 @@ tag outpost-onboarding
 							<div.dots>
 								<i.active>
 								<i.active>
-						<button.back type="button" @click=(do move(0, -1))>
+						<button.back type="button" disabled=busy @click=(do move(0, -1))>
 							<outpost-icon name="arrow-left">
 							<span> t('onboarding.back')
 						<h1> t('restore.title')
@@ -192,9 +225,10 @@ tag outpost-onboarding
 							<div.dots>
 								<i.active>
 								<i.active>
-						<button.back type="button" @click=(do move(0, -1))>
-							<outpost-icon name="arrow-left">
-							<span> t('onboarding.back')
+						unless recoveryToken
+							<button.back type="button" disabled=busy @click=(do move(0, -1))>
+								<outpost-icon name="arrow-left">
+								<span> t('onboarding.back')
 						<h1> t('onboarding.passkey.title')
 						<p> t('onboarding.passkey.subtitle')
 						<div.passkey-note>

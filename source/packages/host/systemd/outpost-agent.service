@@ -3,7 +3,7 @@ Description=Outpost privileged agent
 After=network.target
 
 [Service]
-Type=simple
+Type=notify
 User=root
 Group=outpost
 # Legacy updaters restart the new agent before reconciling DynamicUser engines.

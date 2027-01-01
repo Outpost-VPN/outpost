@@ -1,7 +1,7 @@
 import './base.imba'
 import './pages/connections/avatar-picker.imba'
 import './pages/overview/journal.imba'
-import './pages/auth/security.imba'
+import './pages/access/security.imba'
 import './pages/settings/settings.imba'
 import './shell.imba'
 import './pages/overview/home.imba'
@@ -60,13 +60,13 @@ tag App
 			elif store.dialog == 'archive'
 				<outpost-archive-modal key=store.dialogKey store=store>
 			elif store.dialog == 'confirm'
-				<outpost-confirm-modal store=store>
+				<outpost-confirm-modal key=store.dialogKey store=store>
 			elif store.dialog == 'method'
 				<outpost-method-editor key=store.dialogKey store=store>
 			elif store.dialog == 'engine'
-				<outpost-engine-modal store=store>
+				<outpost-engine-modal key=store.dialogKey store=store>
 			elif store.dialog == 'backup'
-				<outpost-backup-modal store=store>
+				<outpost-backup-modal key=store.dialogKey store=store>
 			elif store.dialog == 'token'
 				<outpost-token-modal key=store.dialogKey store=store>
 			elif store.dialog == 'passkey'

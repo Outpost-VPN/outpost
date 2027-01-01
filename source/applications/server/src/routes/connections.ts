@@ -81,7 +81,10 @@ export function registerConnectionRoutes(
   );
   router.post("/api/v1/connections/:id/retry", { scope: "connections:write" }, async (ctx) => {
     const state = await connectionSync.retry(ctx.params.id!);
-    return json(formatResult(state, ctx.language, canReadSecret(ctx)), state.state === "ready" ? 200 : 202);
+    return json(
+      formatResult(state, ctx.language, canReadSecret(ctx)),
+      ["ready", "suspended", "archived"].includes(state.state) ? 200 : 202,
+    );
   });
   router.post("/api/v1/connections/:id/rotate", "owner", async (ctx) => {
     const state = await connectionSync.rotate(ctx.params.id!, actor(ctx));
@@ -97,7 +100,7 @@ export function registerConnectionRoutes(
   });
 
   router.post("/internal/hysteria/auth", "public", async (ctx) => {
-    const body = requireObjectBody<{ auth?: string }>(await ctx.json());
-    return json(connections.authenticateHysteria(body.auth ?? ""));
+    const body = requireObjectBody<{ auth?: unknown }>(await ctx.json());
+    return json(typeof body.auth === "string" ? connections.authenticateHysteria(body.auth) : { ok: false });
   });
 }

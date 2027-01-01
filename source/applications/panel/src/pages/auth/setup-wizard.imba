@@ -12,6 +12,7 @@ tag outpost-setup
 	preview = false
 	loading = true
 	busy = false
+	active = true
 	copied = false
 	help = false
 	message = null
@@ -29,7 +30,11 @@ tag outpost-setup
 		loading = !preview
 
 	def mount
+		active = true
 		load! unless preview
+
+	def unmount
+		active = false
 
 	def load
 		loading = true
@@ -37,13 +42,15 @@ tag outpost-setup
 		imba.commit!
 		try
 			const state = await store.api('GET', '/api/v1/setup')
+			return unless active
 			status = state.status
 			server = state.publicIp if state.publicIp
 		catch issue
-			message = issue.message
+			message = issue.message if active
 		finally
-			loading = false
-			imba.commit!
+			if active
+				loading = false
+				imba.commit!
 
 	get providers
 		[
@@ -102,35 +109,40 @@ tag outpost-setup
 		help = !help
 
 	def verify
-		return unless valid?
+		return unless valid? and !busy
 		domain = address
 		busy = true
 		message = null
 		try
 			if preview
 				await new Promise do(resolve) window.setTimeout(resolve, 900)
+				return unless active
 				move 2, 1
 			else
 				const result = await store.api('POST', '/api/v1/setup/domain', {domain: domain, language: language!})
+				return unless active
 				domain = result.domain
 				onboarding = result.onboardingUrl
 				move 2, 1
 		catch issue
-			message = issue.message
+			message = issue.message if active
 		finally
-			busy = false
-			imba.commit!
+			if active
+				busy = false
+				imba.commit!
 
 	def wait_ready
 		# Domain finalization restarts the control plane after replying. The IP
 		# setup status remains available and reports when the new RP ID is live.
 		for attempt in [0 .. 14]
+			return false unless active
 			try
 				const response = await window.fetch('/api/v1/setup', {cache: 'no-store'})
+				return false unless active
 				if response.ok and (await response.json!).status == 'configured'
-					return true
+					return active
 			catch
-				null
+				return false unless active
 			await new Promise do(resolve) window.setTimeout(resolve, attempt < 4 ? 1500 : 4000) if attempt < 14
 		false
 
@@ -140,13 +152,16 @@ tag outpost-setup
 			busy = true
 			message = null
 			try
-				throw new Error(t('setup.ready.timeout')) unless await wait_ready!
+				const ready = await wait_ready!
+				return unless active
+				throw new Error(t('setup.ready.timeout')) unless ready
 				window.location.assign(onboarding)
 			catch issue
-				message = issue.message
+				message = issue.message if active
 			finally
-				busy = false
-				imba.commit!
+				if active
+					busy = false
+					imba.commit!
 			return
 		store.goto("/onboarding?preview=setup&lang={window.encodeURIComponent(language!)}")
 
@@ -204,7 +219,7 @@ tag outpost-setup
 								<i.active>
 								<i.active>
 								<i>
-						<button.back type="button" @click=back>
+						<button.back type="button" disabled=busy @click=back>
 							<outpost-icon name="arrow-left">
 							<span> t('onboarding.back')
 						if source == 'free'

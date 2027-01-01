@@ -6,13 +6,17 @@ import './onboarding.imba'
 
 tag outpost-language-switcher
 	store = null
+	mode = null
 
 	def choose value
 		await setLanguage(value)
 		const url = new URL(window.location.href)
 		url.searchParams.set('lang', value)
 		window.history.replaceState({}, '', url)
-		store.title! if store
+		if mode == 'preflight'
+			window.document.title = "Outpost · {t('title.setup')}"
+		elif store
+			store.title!
 
 	<self aria-label="Language">
 		for item in languages
@@ -71,7 +75,7 @@ tag outpost-auth-shell
 		imba.commit!
 
 	<self .preflight=(mode == 'preflight')>
-		<outpost-language-switcher store=store>
+		<outpost-language-switcher store=store mode=mode>
 		<aside>
 			<outpost-logo>
 			<div.story>
@@ -201,19 +205,27 @@ tag outpost-invite
 	store = null
 	busy = false
 	message = null
+	token = ''
+
+	def setup
+		const params = new URLSearchParams(window.location.search)
+		token = params.get('token') or ''
+		if params.has('token')
+			params.delete('token')
+			const query = params.toString!
+			const next = "{window.location.pathname}{query ? "?{query}" : ''}{window.location.hash}"
+			window.history.replaceState(window.history.state, '', next)
 
 	def join
 		return if busy
 		busy = true
 		message = null
 		try
-			const token = new URLSearchParams(window.location.search).get('token')
 			throw new Error(t('invite.invalid')) unless token
 			const start = await store.api('POST', '/api/v1/auth/register/options', {inviteToken: token}, {redirectOn401: false})
 			const credential = await window.navigator.credentials.create({publicKey: webauthn.decode(start.options)})
 			throw new Error(t('invite.cancelled')) unless credential
 			await store.api('POST', '/api/v1/auth/register/verify', {challengeId: start.challengeId, response: webauthn.json(credential)}, {redirectOn401: false})
-			window.history.replaceState({}, '', "{adminBase!}/invite")
 			await store.enterDashboard!
 		catch issue
 			message = issue.message

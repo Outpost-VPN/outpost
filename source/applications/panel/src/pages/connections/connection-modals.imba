@@ -226,7 +226,8 @@ tag outpost-connect-modal
 	def mount
 		active = true
 		const agent = window.navigator.userAgent.toLowerCase!
-		platform = 'ios' if /iphone|ipad|ipod/.test(agent)
+		const ipad = window.navigator.platform == 'MacIntel' and window.navigator.maxTouchPoints > 1
+		platform = 'ios' if ipad or /iphone|ipad|ipod/.test(agent)
 		platform = 'android' if /android/.test(agent)
 		platform = 'windows' if /windows/.test(agent)
 		platform = 'linux' if /linux|x11/.test(agent) and platform == 'macos'
@@ -367,7 +368,19 @@ tag outpost-connect-modal
 	def advanced item
 		await copy(item.profileUrl, "advanced-{item.id}")
 
+	def escape
+		if platformOpen or moreOpen
+			platformOpen = false
+			moreOpen = false
+			imba.commit!
+			return
+		close!
+
+	get inactive?
+		!!(connection and ['suspended', 'archived'].includes(connection.state))
+
 	get subtitle
+		return t('connect.inactive_hint') if inactive?
 		return t('Outpost выпускает credentials подключения.') unless connection and connection.state == 'ready'
 		t('connect.method')
 
@@ -381,13 +394,13 @@ tag outpost-connect-modal
 		imba.commit!
 
 	<self>
-		<global @keydown.esc=close>
+		<global @keydown.esc=escape>
 			<div.outpost-modal-backdrop.animated .visible=visible @click.self=close>
 				<div.outpost-modal.connect-modal role="dialog" aria-modal="true" aria-label=t('Подключение') @click.stop>
 					<header.outpost-modal-header>
-						<span.outpost-modal-mark .success=(connection and connection.state == 'ready') .danger=(!connection and !!message)><outpost-icon name=(connection and connection.state == 'ready' ? 'check' : (!connection and message ? 'warning-circle' : 'spinner-gap'))>
+						<span.outpost-modal-mark .success=(connection and connection.state == 'ready') .danger=((!connection and !!message) or inactive?)><outpost-icon name=(connection and connection.state == 'ready' ? 'check' : (inactive? ? 'pause-circle' : (!connection and message ? 'warning-circle' : 'spinner-gap')))>
 						<div>
-							<h2> connection and connection.state == 'ready' ? t('Подключение готово') : (!connection and message ? t('Не удалось завершить операцию') : t('Готовим подключение'))
+							<h2> connection and connection.state == 'ready' ? t('Подключение готово') : (inactive? ? t('connect.inactive_title') : (!connection and message ? t('Не удалось завершить операцию') : t('Готовим подключение')))
 							<p> subtitle
 						<button.outpost-modal-close type="button" @click=close aria-label=t('action.close')><outpost-icon name="x">
 					<div.outpost-modal-body>
@@ -524,10 +537,15 @@ tag outpost-connect-modal
 													<button.expert-copy type="button" @click=(do advanced(item))>
 														<outpost-icon name=(copied == "advanced-{item.id}" ? 'check' : 'copy')>
 														<em> copied == "advanced-{item.id}" ? t('Скопировано') : t('connect.copy')
+						elif inactive?
+							<div.activation-state>
+								<outpost-icon name="pause-circle">
+								<strong> t('connect.inactive_title')
+								<p> t('connect.inactive_hint')
 						else
 							<div.activation-state .failed=(!connection and !!message)>
 								<outpost-icon name=((!connection and message) ? 'warning-circle' : 'spinner-gap')>
-								<strong> ((!connection and message) or (connection and ['retrying','rotation_retry','archive_retry'].includes(connection.state))) ? t('Не удалось завершить операцию') : connection and connection.state == 'rotating' ? t('connect.resetting') : t('Настраиваем Hysteria и Xray')
+								<strong> ((!connection and message) or (connection and ['retrying','rotation_retry','archive_retry'].includes(connection.state))) ? t('Не удалось завершить операцию') : connection and connection.state == 'rotating' ? t('connect.resetting') : t('connect.configuring')
 								<p> (connection and connection.error) or message or t('Обычно это занимает несколько секунд. Можно закрыть окно — сервер продолжит работу.')
 								<p.retry-time> t('Следующая автоматическая попытка: {time}', {time: fmt.stamp(connection.nextAttemptAt)}) if connection and connection.nextAttemptAt
 								if !connection and message
@@ -720,14 +738,17 @@ tag outpost-archive-modal
 	saving = false
 
 	def archive
-		return unless store.selected
+		return if saving or !store.selected
 		saving = true
+		store.hold = true
 		try
 			await store.mutate('DELETE', "/api/v1/connections/{store.selected.id}")
+			store.hold = false
 			store.close!
 		catch issue
 			store.error = issue.message
 		finally
+			store.hold = false
 			saving = false
 			imba.commit!
 
@@ -738,14 +759,14 @@ tag outpost-archive-modal
 				<div>
 					<h2> t('connection.delete_title')
 					<p> t('connection.delete_hint')
-				<button.outpost-modal-close type="button" @click=store.close aria-label=t('action.close')><outpost-icon name="x">
+				<button.outpost-modal-close type="button" disabled=saving @click=store.close aria-label=t('action.close')><outpost-icon name="x">
 			<div.outpost-modal-body>
 				<p> t('connection.delete_description', {name: store.selected and store.selected.name})
 				if store.error
 					<div.outpost-error> store.error
 			<footer.outpost-modal-footer>
 				<div.modal-actions>
-					<button.outpost-button.quiet type="button" @click=store.close> t('action.cancel')
+					<button.outpost-button.quiet type="button" disabled=saving @click=store.close> t('action.cancel')
 					<button.outpost-button.danger type="button" disabled=saving @click=archive> saving ? t('connection.deleting') : t('connection.delete')
 
 	css

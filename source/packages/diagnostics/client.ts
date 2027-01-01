@@ -48,7 +48,9 @@ async function bindProfile(profile: DiagnosticProfile, request: DiagnosticReques
     const target = await resolveTarget(`https://${String(value.config.server)}`, request.family, {...options, signal});
     value.config.server = `${target.address.includes(":") ? `[${target.address}]` : target.address}:${target.port}`;
   } else {
-    const target = await resolveTarget(`https://${String(value.config.server).includes(":") ? `[${value.config.server}]` : value.config.server}:${value.config.port ?? value.config.server_port}`, request.family, {...options, signal});
+    const server = String(value.config.server);
+    const host = server.includes(":") && !server.startsWith("[") ? `[${server}]` : server;
+    const target = await resolveTarget(`https://${host}:${value.config.port ?? value.config.server_port}`, request.family, {...options, signal});
     value.config.server = target.address;
   }
   return value;
@@ -129,7 +131,8 @@ export function hysteriaMeasurements(output: string) {
 }
 
 export async function runClient(request: DiagnosticRequest, profiles: DiagnosticProfile[], options: RunnerOptions, signal: AbortSignal): Promise<DiagnosticReport> {
-  if (!options.interface || !networkInterfaces()[options.interface]) throw new Error("Select an existing physical network interface");
+  const interfaces = networkInterfaces();
+  if (!options.interface || !Object.hasOwn(interfaces, options.interface)) throw new Error("Select an existing physical network interface");
   const stages: DiagnosticStage[] = [], startedAt = Date.now();
   const result = (): DiagnosticReport => ({stages: [...stages], runner: {platform: process.platform, interface: options.interface, startedAt, finishedAt: Date.now()}});
   const record = async (stage: DiagnosticStage) => {stages.push(stage); await options.onProgress?.(result());};
@@ -172,10 +175,18 @@ export async function remoteDiagnostic(api: OutpostApi, id: string, options: Run
   const claim = await api.post<{request: DiagnosticRequest; profiles: DiagnosticProfile[]; reportToken: string}>(`/api/v1/diagnostics/${id}/claim`);
   const cancel = new AbortController(), signal = AbortSignal.any([external, cancel.signal, AbortSignal.timeout(300_000)]);
   let checking = false;
+  let pollFailures = 0;
   const timer = setInterval(async () => {
     if (checking) return;
     checking = true;
-    try {const operation = await api.get<{status: string}>(`/api/v1/diagnostics/${id}`); if (operation.status !== "running") cancel.abort();} catch {cancel.abort();} finally {checking = false;}
+    try {
+      const operation = await api.get<{status: string}>(`/api/v1/diagnostics/${id}`);
+      pollFailures = 0;
+      if (operation.status !== "running") cancel.abort();
+    } catch {
+      pollFailures += 1;
+      if (pollFailures > 3) cancel.abort();
+    } finally {checking = false;}
   }, 1000);
   try {
     const report = await runClient(claim.request, claim.profiles, {...options, onProgress: async report => {

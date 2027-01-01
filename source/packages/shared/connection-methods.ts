@@ -125,14 +125,25 @@ export function clientProfileRequirements(id: ClientProfile, selected?: readonly
   return [profile.minimumCore, ...requirements].filter(Boolean).join(" · ");
 }
 
+function hasAnyTlsWrapper(method: Pick<ConnectionMethod, "protocol" | "settings">) {
+  return method.protocol === "anytls" && Boolean(method.settings?.tlsWrapper && method.settings.tlsWrapper !== "none");
+}
+
+function hasGeckoObfs(method: Pick<ConnectionMethod, "protocol" | "settings">) {
+  return method.protocol === "hysteria2" && method.settings?.obfs === "gecko";
+}
+
+const geckoProfiles = new Set<ClientProfile>(["mihomo-modern", "sing-box-modern"]);
+
 export function methodClientProfiles(method: string | Pick<ConnectionMethod, "protocol" | "settings">) {
   const protocol = (typeof method === "string" ? method : method.protocol) as ProtocolId;
-  const settings = typeof method === "string" ? undefined : method.settings;
-  const hasTlsWrapper = protocol === "anytls" && Boolean(settings?.tlsWrapper && settings.tlsWrapper !== "none");
+  const hasTlsWrapper = typeof method === "string" ? false : hasAnyTlsWrapper(method);
+  const gecko = typeof method === "string" ? false : hasGeckoObfs(method);
   return Object.entries(clientProfiles)
     .filter(([id, profile]) => {
       if (!(profile.protocols as readonly ProtocolId[]).includes(protocol)) return false;
       if (hasTlsWrapper && clientProfileFormat(id as ClientProfile) === "sing-box") return false;
+      if (gecko && !geckoProfiles.has(id as ClientProfile)) return false;
       return true;
     })
     .map(([id, profile]) => ({...profile, id: id as ClientProfile, minimumCore: clientProfileRequirements(id as ClientProfile, [protocol])}));
@@ -155,7 +166,10 @@ export function compatibleMethods(methods: readonly ConnectionMethod[], profile:
   return methods.filter((method) => {
     if (!method.enabled || !installed.includes(method.engine) || !supported.includes(method.protocol)) return false;
     if (selected && !selected.includes(method.protocol)) return false;
-    if (singBox && method.protocol === "anytls" && method.settings.tlsWrapper && method.settings.tlsWrapper !== "none" && method.settings.wrapperDest?.trim()) {
+    if (singBox && hasAnyTlsWrapper(method)) {
+      return false;
+    }
+    if (hasGeckoObfs(method) && !geckoProfiles.has(profile)) {
       return false;
     }
     return true;

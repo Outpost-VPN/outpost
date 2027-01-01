@@ -1,3 +1,4 @@
+import { geoCodePattern } from "@outpost/shared/route-subscription";
 import type { ClientRouteMatcher } from "../models";
 
 export type GeoSiteDomain = {
@@ -228,7 +229,7 @@ function domainKey(value: GeoSiteDomain) {
 
 function normalizeCode(value: string) {
   const code = value.trim().toLowerCase();
-  if (!/^[a-z0-9_@.!+-]{1,80}$/.test(code)) throw new Error(`Некорректный GeoSite-код: ${value}`);
+  if (!geoCodePattern.test(code)) throw new Error(`Некорректный GeoSite-код: ${value}`);
   return code;
 }
 

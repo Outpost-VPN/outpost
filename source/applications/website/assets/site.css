@@ -50,6 +50,7 @@ h3 { letter-spacing: -0.025em; line-height: 1.15; }
 .language-current { justify-content: center; }
 .language-flag { font-size: 16px; line-height: 1; }
 .language small { color: #8992a6; font-size: 10px; font-weight: 800; letter-spacing: .08em; }
+html[lang="fa"] .language small { letter-spacing: 0; }
 .language a:hover, .language a[aria-current="page"] { background: #edf3ff; color: var(--blue); }
 .mobile-menu { display: none; margin-inline-start: auto; }
 .mobile-menu summary { list-style: none; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; font-size: 13px; font-weight: 750; }
@@ -204,6 +205,7 @@ h3 { letter-spacing: -0.025em; line-height: 1.15; }
 	.desktop-nav { display: none; }
 	.mobile-menu { display: block; }
 	.header-actions .button { display: none; }
+	.header-actions .language { display: none; }
 	.hero { grid-template-columns: .8fr 1.2fr; }
 	.feature-row { grid-template-columns: minmax(250px, .5fr) minmax(480px, 1.2fr); }
 	.panel-heading { grid-template-columns: minmax(360px, .9fr) minmax(340px, .8fr); gap: 48px; }

@@ -38,18 +38,40 @@ export async function handleRulesMcp(request: Request, auth: RulesAuth, rules: R
     return fail(415, "Expected application/json body.");
   }
   const maxBodyBytes = 4 * 1024 * 1024;
-  const declaredLength = Number(request.headers.get("content-length") ?? "");
+  const rawLength = request.headers.get("content-length");
+  const declaredLength = rawLength !== null && rawLength.trim() !== "" ? Number(rawLength) : NaN;
   if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
     return fail(413, "MCP request body is too large.");
   }
 
   let body: unknown;
+  const reader = request.body?.getReader();
+  if (!reader) {
+    return fail(400, "Expected JSON-RPC body.");
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
   try {
-    const rawText = await request.text();
-    if (Buffer.byteLength(rawText, "utf8") > maxBodyBytes) {
-      return fail(413, "MCP request body is too large.");
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBodyBytes) {
+        await reader.cancel().catch(() => {});
+        return fail(413, "MCP request body is too large.");
+      }
+      chunks.push(value);
     }
-    body = JSON.parse(rawText);
+  } catch {
+    return fail(400, "Expected JSON-RPC body.");
+  } finally {
+    reader.releaseLock();
+  }
+  if (size === 0) {
+    return fail(400, "Expected JSON-RPC body.");
+  }
+  try {
+    body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
     return fail(400, "Expected JSON-RPC body.");
   }

@@ -22,11 +22,28 @@ tag outpost-home-server
 		return [network.download + network.upload] unless points.length
 		points.map do(point) point.download + point.upload
 
+	get serverState
+		return {tone: 'warning', label: t('Данные не удалось обновить: {error}', {error: store.stale})} if store.stale
+		return {tone: 'ok', label: t('Всё работает штатно')} unless store.data and store.data.system
+		const services = store.data.system.services or []
+		const failed = services.find do(item) !['active', 'not-installed'].includes(item.status)
+		return {tone: 'error', label: t('{service} не отвечает', {service: fmt.serviceName(failed.name)})} if failed
+		const transport = store.data.system.transports and store.data.system.transports.find do(item) item.status == 'inactive'
+		return {tone: 'error', label: t('{transport} не слушает localhost', {transport: transport.name})} if transport
+		const rulesets = store.data.system.rulesets
+		return {tone: 'warning', label: "GeoIP/Geosite: {rulesets.lastError}"} if rulesets and rulesets.lastError
+		const tls = store.data.system.tls
+		if tls and tls.status != 'valid'
+			return {tone: 'warning', label: tls.error or t('TLS-сертификат скоро истечёт')} if tls.status == 'warning'
+			return {tone: 'error', label: tls.error or t('TLS-сертификат истекает')} if tls.status == 'critical'
+			return {tone: 'error', label: tls.error or t('TLS не удалось проверить')}
+		{tone: 'ok', label: t('Всё работает штатно')}
+
 	<self.outpost-card>
 		<header>
-			<div.server-icon>
+			<div.server-icon .warning=(serverState.tone == 'warning') .error=(serverState.tone == 'error') title=serverState.label>
 				<outpost-icon name="hard-drives">
-				<i.health>
+				<i.health role="status" aria-label=serverState.label>
 			<div>
 				<h2> t('Сервер')
 				<p> 'Ubuntu 24.04'
@@ -54,6 +71,10 @@ tag outpost-home-server
 		header d:grid gtc:54px minmax(0,1fr) auto ai:center g:15px m:0 -22px p:12px 22px rdt:13px bgc:var(--outpost-section) border-bottom:1px solid var(--outpost-line)
 		.server-icon pos:relative s:50px d:grid ja:center rd:11px bd:1px solid color-mix(in srgb, var(--outpost-success) 30%, var(--outpost-success-soft)) bgc:var(--outpost-success-soft) c:var(--outpost-success) fs:25px
 		.server-icon > .health pos:absolute inset-inline-end:-4px b:-4px s:16px d:block rd:full bd:3px solid var(--outpost-white) bgc:var(--outpost-success)
+		.server-icon.warning bd-c:color-mix(in srgb, var(--outpost-warning) 35%, var(--outpost-warning-soft)) bgc:var(--outpost-warning-soft) c:var(--outpost-warning)
+		.server-icon.warning > .health bgc:var(--outpost-warning)
+		.server-icon.error bd-c:color-mix(in srgb, var(--outpost-danger) 35%, var(--outpost-white)) bgc:color-mix(in srgb, var(--outpost-danger) 10%, var(--outpost-white)) c:var(--outpost-danger)
+		.server-icon.error > .health bgc:var(--outpost-danger)
 		header h2 c:color-mix(in srgb, var(--outpost-text) 58%, var(--outpost-muted)) fs:18px fw:750
 		.uptime d:inline-flex ai:center h:21px px:8px bd:1px solid color-mix(in srgb, var(--outpost-success) 30%, var(--outpost-success-soft)) rd:full bgc:var(--outpost-success-soft) c:var(--outpost-success) fs:11px fw:650 white-space:nowrap
 		header p mt:6px c:var(--outpost-muted) fs:13px
@@ -84,6 +105,8 @@ tag outpost-home-server
 
 tag outpost-home-traffic
 	store = null
+	periodError = null
+	periodOpen = false
 
 	get chart
 		fmt.sample(store.data.traffic.series).map(do(point) point.upload + point.download)
@@ -113,12 +136,22 @@ tag outpost-home-traffic
 	def volume value
 		fmt.bytes(value)
 
+	def syncPeriod event
+		periodOpen = Boolean(event.currentTarget and event.currentTarget.hasAttribute('open'))
+
+	def closePeriod
+		const details = self.querySelector('details.period')
+		details.removeAttribute('open') if details
+		periodOpen = false
+
 	def period value
+		periodError = null
 		try
 			await store.period(value)
 		catch
-			null
-		self.querySelector('details.period')..removeAttribute('open')
+			periodError = t('home.period_error')
+		closePeriod!
+		imba.commit!
 		window.requestAnimationFrame do self.querySelector('outpost-line-chart')..draw!
 
 	<self.outpost-card>
@@ -134,7 +167,9 @@ tag outpost-home-traffic
 					<span>
 						<small> t('Отдано:')
 						<strong> volume(store.data.traffic.totals.upload)
-			<details.period>
+			<details.period @toggle=syncPeriod>
+				if periodOpen
+					<global @click.outside=closePeriod @keydown.esc=closePeriod>
 				<summary>
 					<span> fmt.period(store.trafficPeriod).label
 					<outpost-icon name="caret-down">
@@ -144,6 +179,8 @@ tag outpost-home-traffic
 							<span> t(option.label)
 							if option.id == store.trafficPeriod
 								<outpost-icon name="check">
+		if periodError
+			<p.period-error role="alert"> periodError
 		<div.chart>
 			<div.chart-scale>
 				for value in scale
@@ -174,6 +211,7 @@ tag outpost-home-traffic
 		.period menu button d:grid gtc:1fr 18px ai:center g:10px p:9px 10px bd:0 rd:7px bgc:transparent c:var(--outpost-muted) fs:12px ta:start
 		.period menu button bgc@hover:var(--outpost-soft) c@hover:var(--outpost-brand)
 		.period menu button.active c:var(--outpost-brand) fw:700
+		.period-error mt:12px c:var(--outpost-danger) fs:12px fw:600
 		.chart pos:relative fl:1 mih:0 mt:36px pb:24px
 		.chart-bands pos:absolute t:0 b:24px l:0 r:0 d:flex direction:ltr of:hidden pe:none
 		.chart-bands i fl:1
@@ -288,89 +326,3 @@ tag outpost-home
 		.overview-head .eyebrow d:block mb:14px c:var(--outpost-brand) fs:12px fw:750 ls:.1em
 		outpost-home-server mt:26px
 		outpost-home-traffic mt:18px
-
-tag outpost-line-chart
-	points = []
-	secondary = []
-	mini = false
-	tone = 'default'
-	edge = true
-	ceiling = null
-	observer = null
-
-	def mount
-		observer = new ResizeObserver(do draw!)
-		observer.observe(self)
-		window.requestAnimationFrame(do draw!)
-
-	def rendered
-		draw!
-
-	def unmount
-		observer && observer.disconnect!
-
-	def draw
-		const canvas = self.querySelector('canvas')
-		return unless canvas
-		const width = canvas.clientWidth
-		const height = canvas.clientHeight
-		return unless width and height
-		const ratio = window.devicePixelRatio or 1
-		canvas.width = width * ratio
-		canvas.height = height * ratio
-		const context = canvas.getContext('2d')
-		context.scale(ratio, ratio)
-		context.clearRect(0, 0, width, height)
-		return unless points.length or secondary.length
-		unless mini
-			context.strokeStyle = window.getComputedStyle(self).getPropertyValue('--outpost-line')
-			context.lineWidth = 1
-			for index in [0 ... 5]
-				continue if !edge and index == 0
-				const position = 1 + index * (height - 2) / 4
-				context.beginPath!
-				context.moveTo(0, position)
-				context.lineTo(width, position)
-				context.stroke!
-		const values = points.map(Number)
-		const comparison = secondary.map(Number)
-		const combined = values.concat(comparison)
-		const low = mini ? Math.min(...combined) : 0
-		const high = mini ? Math.max(...combined) : Number(ceiling or Math.max(...combined, 1))
-		const pad = mini ? 2 : 1
-		const count = Math.max(values.length, comparison.length)
-		const x = do(index) pad + index / Math.max(count - 1, 1) * (width - pad * 2)
-		const y = do(value) height - pad - (value - low) / Math.max(high - low, 1) * (height - pad * 2)
-		const styles = window.getComputedStyle(self)
-		const primary = styles.getPropertyValue('--chart-primary').trim! or styles.color
-		const alternate = styles.getPropertyValue('--chart-secondary').trim! or primary
-		const plot = do(series, color, fill)
-			return unless series.length
-			context.beginPath!
-			series.forEach do(value, index)
-				index ? context.lineTo(x(index), y(value)) : context.moveTo(x(index), y(value))
-			context.lineWidth = mini ? 1.7 : 2
-			context.lineJoin = 'round'
-			context.lineCap = 'round'
-			context.strokeStyle = color
-			context.stroke!
-			if fill
-				context.lineTo(width - pad, height - pad)
-				context.lineTo(pad, height - pad)
-				context.closePath!
-				context.globalAlpha = .08
-				context.fillStyle = color
-				context.fill!
-				context.globalAlpha = 1
-		plot(values, primary, !mini and !comparison.length)
-		plot(comparison, alternate, false)
-
-	<self .mini=mini .neutral=(tone == 'neutral') aria-hidden="true">
-		<canvas>
-
-	css self
-		d:block c:var(--outpost-brand)
-		--chart-primary:var(--outpost-brand)
-		--chart-secondary:var(--outpost-warning)
-		&.neutral --chart-primary:color-mix(in srgb,var(--outpost-muted) 72%,var(--outpost-text))
-		canvas s:100% d:block

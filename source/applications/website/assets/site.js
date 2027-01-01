@@ -27,6 +27,28 @@ for (const button of buttons) {
 	});
 }
 
+const headerMenus = document.querySelectorAll("details.language, details.mobile-menu");
+
+const closeHeaderMenus = () => {
+	for (const menu of headerMenus) {
+		if (menu.hasAttribute("open")) menu.removeAttribute("open");
+	}
+};
+
+document.addEventListener("click", (event) => {
+	const target = event.target;
+	if (!(target instanceof Node)) return;
+	for (const menu of headerMenus) {
+		if (menu.hasAttribute("open") && !menu.contains(target)) {
+			menu.removeAttribute("open");
+		}
+	}
+});
+
+document.addEventListener("keydown", (event) => {
+	if (event.key === "Escape") closeHeaderMenus();
+});
+
 for (const link of document.querySelectorAll(".mobile-menu a")) {
 	link.addEventListener("click", () => link.closest("details")?.removeAttribute("open"));
 }

@@ -5,9 +5,35 @@ import { seedRulesDemo } from "./demo";
 import { RulesStore } from "./rules";
 import { createRulesHandler } from "./server";
 
+function parseListen(value: string): { hostname: string; port: number } {
+  const trimmed = value.trim();
+  if (trimmed.startsWith("[")) {
+    const end = trimmed.indexOf("]");
+    if (end !== -1) {
+      const host = trimmed.slice(1, end);
+      const rawPort = trimmed[end + 1] === ":" ? trimmed.slice(end + 2) : "8282";
+      const parsedPort = Number(rawPort || "8282");
+      return {
+        hostname: host || "::1",
+        port: Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 8282,
+      };
+    }
+  }
+  const sep = trimmed.lastIndexOf(":");
+  if (sep === -1) {
+    return { hostname: trimmed || "127.0.0.1", port: 8282 };
+  }
+  const host = trimmed.slice(0, sep);
+  const rawPort = trimmed.slice(sep + 1);
+  const parsedPort = Number(rawPort || "8282");
+  return {
+    hostname: host || "127.0.0.1",
+    port: Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 8282,
+  };
+}
+
 const listen = process.env.RULES_LISTEN ?? "127.0.0.1:8282";
-const [hostname, rawPort] = listen.split(":");
-const port = Number(rawPort || "8282");
+const { hostname, port } = parseListen(listen);
 const demo = process.env.RULES_DEMO === "1";
 const dataDir = process.env.RULES_DATA_DIR ?? (demo ? ".data" : "/var/lib/outpost-rules");
 const dbPath = `${dataDir.replace(/\/$/, "")}/rules.sqlite`;

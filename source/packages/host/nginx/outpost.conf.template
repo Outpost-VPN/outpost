@@ -302,7 +302,7 @@ server {
         proxy_set_header Connection $outpost_connection;
     }
 
-    location ~ ^/(__ADMIN_PATH_SEGMENT__|app\.js|chunk-[A-Za-z0-9]+\.js|brand\.css|client-compatibility\.css|catalog\.js|brand-mark\.png|assets/|vendor/) {
+    location ~ ^/(__ADMIN_PATH_SEGMENT__(?:/|$)|app\.js|chunk-[A-Za-z0-9]+\.js|brand\.css|client-compatibility\.css|catalog\.js|brand-mark\.png|assets/|vendor/) {
         access_log off;
         proxy_pass http://127.0.0.1:8181;
         proxy_http_version 1.1;

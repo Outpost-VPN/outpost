@@ -84,8 +84,8 @@ const definitions: Record<string, EventDefinition> = {
   "rulesets.update_failed": incident("system", "Не удалось обновить GeoIP/Geosite", (d) => named(d, "error"), "warning", true),
 
   "engine.order_changed": change("engines", "Порядок подключения движков изменён", engineOrderDescription),
-  "method.configured": change("engines", "Способы подключения изменены"),
-  "method.reordered": change("engines", "Приоритет способов подключения изменён"),
+  "method.configured": change("engines", "Способы подключения изменены", methodsDescription),
+  "method.reordered": change("engines", "Приоритет способов подключения изменён", methodsDescription),
   "engine.config_applied": change("engines", (d) => `Конфигурация ${engineLabel(d.engine)} применена`, versionDescription),
   "engine.config_rolled_back": change("engines", (d) => `Конфигурация ${engineLabel(d.engine)} восстановлена`, versionDescription, true),
   "engine.telemetry_unavailable": incident("engines", (d) => `Телеметрия ${engineLabel(d.engine)} недоступна`, "Статусы подключений временно неизвестны", "warning"),
@@ -187,7 +187,7 @@ export class JournalService {
       const auditId = this.db.audit(audit(value));
       this.record(type, { ...event(value), auditId });
       return value;
-    })();
+    }).immediate();
   }
 
   list(query: JournalQuery = {}): JournalPage {
@@ -246,22 +246,60 @@ export class JournalService {
       };
     }
 
-    const rows = this.db.raw.query<EventRow, SqlValue[]>(`
-      SELECT events.*, audit_log.before_json, audit_log.after_json
-      FROM events
-      LEFT JOIN audit_log ON audit_log.id = events.audit_id
-      ${where}
-      ORDER BY events.occurred_at DESC, events.id DESC
-    `).all(...values).map((row) => this.render(row, language, actorCache));
+    const batchSize = 200;
+    const maxScan = 2000;
+    let beforeCursor: { occurred_at: string; id: number } | null = null;
+    if (query.before) {
+      beforeCursor = this.db.raw.query<{ occurred_at: string; id: number }, [number]>(
+        "SELECT occurred_at, id FROM events WHERE id = ?",
+      ).get(query.before) ?? null;
+      if (!beforeCursor) return { events: [], total: 0, next: null };
+    }
 
-    const searched: JournalEvent[] = rows.filter((event) => searchable(event).toLocaleLowerCase(language).includes(term));
-    const beforeIndex = query.before ? searched.findIndex((event) => event.id === query.before) : -1;
-    const available = query.before ? (beforeIndex >= 0 ? searched.slice(beforeIndex + 1) : []) : searched;
-    const events = available.slice(0, limit);
+    const events: JournalEvent[] = [];
+    let scanCursor: { occurred_at: string; id: number } | null = null;
+    let total = 0;
+    let hasMore = false;
+    let scanned = 0;
+    while (scanned < maxScan) {
+      const fetchLimit = Math.min(batchSize, maxScan - scanned);
+      const pageClauses: string[] = scanCursor
+        ? [...clauses, "(events.occurred_at < ? OR (events.occurred_at = ? AND events.id < ?))"]
+        : clauses;
+      const pageWhere: string = pageClauses.length ? `WHERE ${pageClauses.join(" AND ")}` : "";
+      const pageValues: SqlValue[] = scanCursor
+        ? [...values, scanCursor.occurred_at, scanCursor.occurred_at, scanCursor.id]
+        : values;
+      const batch: EventRow[] = this.db.raw.query<EventRow, SqlValue[]>(`
+        SELECT events.*, audit_log.before_json, audit_log.after_json
+        FROM events
+        LEFT JOIN audit_log ON audit_log.id = events.audit_id
+        ${pageWhere}
+        ORDER BY events.occurred_at DESC, events.id DESC
+        LIMIT ?
+      `).all(...pageValues, fetchLimit);
+      if (!batch.length) break;
+      scanned += batch.length;
+      const last = batch.at(-1)!;
+      scanCursor = { occurred_at: last.occurred_at, id: last.id };
+      for (const row of batch) {
+        const event = this.render(row, language, actorCache);
+        if (!searchable(event).toLocaleLowerCase(language).includes(term)) continue;
+        total += 1;
+        const afterCursor = !beforeCursor
+          || row.occurred_at < beforeCursor.occurred_at
+          || (row.occurred_at === beforeCursor.occurred_at && row.id < beforeCursor.id);
+        if (!afterCursor) continue;
+        if (events.length < limit) events.push(event);
+        else hasMore = true;
+      }
+      if (batch.length < fetchLimit) break;
+    }
+
     return {
       events,
-      total: searched.length,
-      next: available.length > limit ? events.at(-1)?.id ?? null : null,
+      total,
+      next: hasMore ? events.at(-1)?.id ?? null : null,
     };
   }
 
@@ -473,6 +511,27 @@ function routesRollbackDescription(data: EventData) {
 
 function engineOrderDescription(data: EventData) {
   return Array.isArray(data.order) ? data.order.map(engineLabel).join(" → ") : "";
+}
+
+function methodsDescription(data: EventData) {
+  const parts: string[] = [];
+  if (data.engine !== undefined && data.engine !== null && data.engine !== "") {
+    parts.push(engineLabel(data.engine));
+  }
+  if (typeof data.count === "number") {
+    parts.push(`${data.count} ${pluralRu(data.count, "способ", "способа", "способов")}`);
+  }
+  return parts.join(" · ");
+}
+
+function pluralRu(count: number, one: string, few: string, many: string) {
+  const abs = Math.abs(Math.trunc(count));
+  const mod100 = abs % 100;
+  const mod10 = abs % 10;
+  if (mod100 >= 11 && mod100 <= 14) return many;
+  if (mod10 === 1) return one;
+  if (mod10 >= 2 && mod10 <= 4) return few;
+  return many;
 }
 
 function engineLabel(engine: unknown) { return engineName(engine, "движка"); }

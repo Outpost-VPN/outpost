@@ -6,6 +6,8 @@ on:
       - .github/workflows/release.yml
       - .github/workflows/release-smoke.yml
       - source/packages/core/**
+      - source/packages/shared/**
+      - source/packages/diagnostics/**
       - source/packages/host/**
       - source/applications/server/**
       - source/applications/agent/**

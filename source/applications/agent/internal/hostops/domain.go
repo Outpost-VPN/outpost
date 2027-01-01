@@ -147,10 +147,14 @@ func FinalizeDomain(ctx context.Context, domain, publicIP string) (string, error
 		return "", err
 	}
 
+	existingEnvBytes, err := os.ReadFile(filepath.Join(stage, "env.previous"))
+	if err != nil {
+		return "", err
+	}
 	renderedNginx := RenderNginxConfig(string(nginxTemplate), domain, publicIP, adminPath, xhttpPath, grpcService)
 	renderedHysteria := RenderHysteriaConfig(string(hysteriaTemplate), domain, statsSecret)
 	renderedXray := RenderXrayConfig(string(xrayTemplate), xhttpPath, grpcService)
-	renderedEnv := RenderOutpostEnv(version, publicIP, domain, adminPath, xhttpPath, grpcService, statsSecret)
+	renderedEnv := MergeOutpostEnv(existingEnvBytes, RenderOutpostEnv(version, publicIP, domain, adminPath, xhttpPath, grpcService, statsSecret))
 
 	if err := AtomicWriteBytes(NginxSitePath, []byte(renderedNginx), 0644, "root", "root"); err != nil {
 		return "", err

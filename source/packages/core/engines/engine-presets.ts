@@ -259,11 +259,12 @@ export function mergeEnginePreset(engine: EngineName, userTemplate: string, from
   }
   try {
     const conflicts: EnginePresetConflict[] = [];
-    const base = parseEngineTemplate(engine, baseTemplate);
-    const user = parseEngineTemplate(engine, userTemplate);
-    const preset = parseEngineTemplate(engine, nextTemplate);
+    const nonce = createYamlPlaceholderNonce();
+    const base = parseEngineTemplate(engine, baseTemplate, nonce);
+    const user = parseEngineTemplate(engine, userTemplate, nonce);
+    const preset = parseEngineTemplate(engine, nextTemplate, nonce);
     const merged = mergeValue(base, user, preset, "", conflicts);
-    const template = stringifyEngineTemplate(engine, merged, userTemplate, user);
+    const template = stringifyEngineTemplate(engine, merged, userTemplate, user, nonce);
     return {
       engine,
       fromVersion,
@@ -286,16 +287,17 @@ export function mergeEnginePreset(engine: EngineName, userTemplate: string, from
   }
 }
 
-export function parseEngineTemplate(engine: EngineName, template: string): unknown {
-  return engines[engine].format === "JSON" ? JSON.parse(template) : YAML.parse(encodeYamlPlaceholders(template));
+export function parseEngineTemplate(engine: EngineName, template: string, nonce?: string): unknown {
+  return engines[engine].format === "JSON" ? JSON.parse(template) : YAML.parse(encodeYamlPlaceholders(template, nonce));
 }
 
-function stringifyEngineTemplate(engine: EngineName, value: unknown, sourceTemplate: string, sourceValue: unknown) {
+function stringifyEngineTemplate(engine: EngineName, value: unknown, sourceTemplate: string, sourceValue: unknown, nonce?: string) {
   if (engines[engine].format === "JSON") return JSON.stringify(value, null, 2);
-  const document = YAML.parseDocument(encodeYamlPlaceholders(sourceTemplate));
+  const markerNonce = nonce ?? createYamlPlaceholderNonce();
+  const document = YAML.parseDocument(encodeYamlPlaceholders(sourceTemplate, markerNonce));
   if (document.errors.length) throw document.errors[0];
   syncYamlDocument(document, [], sourceValue, value);
-  return decodeYamlPlaceholders(String(document)).trim();
+  return decodeYamlPlaceholders(String(document), markerNonce).trim();
 }
 
 function syncYamlDocument(document: Document, path: Array<string | number>, before: unknown, after: unknown) {
@@ -359,6 +361,7 @@ function mergeValue(
     if (preset === missing) return clone(user);
     if (isObject(user) && isObject(preset)) return mergeObject({}, user, preset, path, conflicts);
     if (Array.isArray(user) && Array.isArray(preset)) return mergeArray([], user, preset, path, conflicts);
+    conflict(path, base, user, preset, "both_changed", conflicts);
     return clone(user);
   }
 
@@ -446,8 +449,8 @@ function isBlockRule(value: unknown): boolean {
 
 function isCatchAllRule(value: unknown): boolean {
   if (typeof value === "string") {
-    const trimmed = value.trim();
-    return /^(?:direct|proxy)\(\s*all\s*\)/i.test(trimmed) || /^MATCH,/i.test(trimmed);
+    const normalized = value.trim().toLowerCase().replace(/\s+/g, "");
+    return /^(?:direct|proxy)\((?:all|0\.0\.0\.0\/0|::\/0)(?:,|\))/.test(normalized) || /^match,/.test(normalized);
   }
   if (!isObject(value)) return false;
   if (
@@ -567,10 +570,23 @@ function escapePath(value: string) {
   return value.replaceAll("~", "~0").replaceAll("/", "~1");
 }
 
-function encodeYamlPlaceholders(template: string) {
-  return template.replace(/{{(OUTPOST_[A-Z0-9_]+)}}/g, "__$1__");
+export function createYamlPlaceholderNonce() {
+  return `OP${crypto.randomUUID().replaceAll("-", "").toUpperCase()}`;
 }
 
-function decodeYamlPlaceholders(template: string) {
-  return template.replace(/__(OUTPOST_[A-Z0-9_]+)__/g, "{{$1}}");
+export function placeholderMarker(placeholder: string, nonce?: string): string {
+  const match = /^\{\{(OUTPOST_[A-Z0-9_]+)\}\}$/.exec(placeholder);
+  const name = match ? match[1]! : placeholder;
+  return nonce ? `__${nonce}_${name}__` : `__${name}__`;
+}
+
+function encodeYamlPlaceholders(template: string, nonce?: string) {
+  return template.replace(/{{(OUTPOST_[A-Z0-9_]+)}}/g, (_, name: string) =>
+    nonce ? `__${nonce}_${name}__` : `__${name}__`,
+  );
+}
+
+function decodeYamlPlaceholders(template: string, nonce?: string) {
+  const prefix = nonce ? `__${nonce}_` : "__";
+  return template.replace(new RegExp(`${prefix}(OUTPOST_[A-Z0-9_]+)__`, "g"), "{{$1}}");
 }

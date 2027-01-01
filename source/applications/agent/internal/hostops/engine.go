@@ -13,9 +13,10 @@ import (
 )
 
 var (
-	ssPIDRegex     = regexp.MustCompile(`pid=([0-9]+)`)
-	portNumberRe   = regexp.MustCompile(`^[0-9]+$`)
-	natRedirectRe  = regexp.MustCompile(`^([0-9]{1,5})-([0-9]{1,5})/udp->([0-9]{1,5})$`)
+	ssPIDRegex          = regexp.MustCompile(`pid=([0-9]+)`)
+	portNumberRe        = regexp.MustCompile(`^[0-9]+$`)
+	natRedirectRe       = regexp.MustCompile(`^([0-9]{1,5})-([0-9]{1,5})/udp->([0-9]{1,5})$`)
+	legacyLetsEncryptRe = regexp.MustCompile(`/etc/letsencrypt/live/([A-Za-z0-9._-]+)/`)
 )
 
 func CheckEngineHealth(ctx context.Context, engine string) error {
@@ -353,17 +354,24 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 		if err != nil {
 			return native, err
 		}
-		tmp, err := os.CreateTemp("", "outpost-awg-*")
-		if err != nil {
-			return "", err
-		}
-		awgNativePath = tmp.Name()
-		if _, err := tmp.WriteString(native); err != nil {
-			_ = tmp.Close()
-			return "", err
-		}
-		if err := tmp.Close(); err != nil {
-			return "", err
+		if stageDir != "" {
+			awgNativePath = filepath.Join(stageDir, "amneziawg.conf")
+			if err := os.WriteFile(awgNativePath, []byte(native), 0600); err != nil {
+				return "", err
+			}
+		} else {
+			tmp, err := os.CreateTemp("", "outpost-awg-*")
+			if err != nil {
+				return "", err
+			}
+			awgNativePath = tmp.Name()
+			if _, err := tmp.WriteString(native); err != nil {
+				_ = tmp.Close()
+				return "", err
+			}
+			if err := tmp.Close(); err != nil {
+				return "", err
+			}
 		}
 	case "mihomo:/etc/outpost/engines/mihomo.yaml":
 		service = "outpost-mihomo"
@@ -469,8 +477,21 @@ func rewriteTLSCredentialPaths(config []byte, serviceUnit string) []byte {
 }
 
 func rewriteValidationTLSPaths(config []byte, serviceUnit, tlsDir string) []byte {
-	out := bytes.ReplaceAll(config, []byte(credentialPrefixForService(serviceUnit)), []byte(tlsDir+"/"))
-	return bytes.ReplaceAll(out, []byte(TLSMirrorDir+"/"), []byte(tlsDir+"/"))
+	replacement := []byte(tlsDir + "/")
+	out := bytes.ReplaceAll(config, []byte(credentialPrefixForService(serviceUnit)), replacement)
+	out = bytes.ReplaceAll(out, []byte(TLSMirrorDir+"/"), replacement)
+	out = bytes.ReplaceAll(out, []byte("/etc/outpost-tls/"), replacement)
+	return legacyLetsEncryptRe.ReplaceAllFunc(out, func(match []byte) []byte {
+		sub := legacyLetsEncryptRe.FindSubmatch(match)
+		if len(sub) != 2 {
+			return match
+		}
+		domain := string(sub[1])
+		if domain == "." || strings.Contains(domain, "..") {
+			return match
+		}
+		return replacement
+	})
 }
 
 func prepareValidationDir(engine, sourcePath string) (string, string, int, int, error) {

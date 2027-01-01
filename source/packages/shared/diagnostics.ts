@@ -16,6 +16,20 @@ export function publicAddress(address: string) {
   return family === 4 ? !blocked.check(address, "ipv4") : family === 6 && globalV6.check(address, "ipv6") && !blocked.check(address, "ipv6");
 }
 
+export function isPublicHttpsUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    const ipVersion = isIP(host);
+    const safeHost = ipVersion
+      ? publicAddress(host)
+      : (host !== "localhost" && !host.endsWith(".localhost") && !host.endsWith(".local") && !host.endsWith(".internal"));
+    return parsed.protocol === "https:" && !parsed.username && !parsed.password && Boolean(host) && safeHost;
+  } catch {
+    return false;
+  }
+}
+
 const defaultTarget = "https://speed.cloudflare.com/__down?bytes=8388608";
 export const diagnosticSchema = z.object({
   kind: z.enum(["reachability", "latency", "speed", "compare", "transport-speed"]),

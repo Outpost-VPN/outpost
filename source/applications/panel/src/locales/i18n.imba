@@ -78,7 +78,8 @@ export def setLanguage value, persist = true
 	const next = locale(value == null ? null : String(value)) or 'en'
 	const seq = ++switchSeq
 	if persist
-		window.document.cookie = "outpost_language={window.encodeURIComponent(next)}; Path=/; SameSite=Lax; Max-Age=31536000"
+		const secure = window.location.protocol == 'https:' ? '; Secure' : ''
+		window.document.cookie = "outpost_language={window.encodeURIComponent(next)}; Path=/; SameSite=Lax; Max-Age=31536000{secure}"
 	if dictionaries[next]
 		current = next
 		apply!

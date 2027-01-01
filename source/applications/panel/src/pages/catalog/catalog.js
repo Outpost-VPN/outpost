@@ -1,6 +1,8 @@
 const platforms = ["macos", "ios", "android", "windows", "linux"];
 const tabs = [...document.querySelectorAll("[data-platform]")];
 const panels = [...document.querySelectorAll("[data-platform-panel]")];
+const advancedDetails = document.querySelector("details.advanced");
+const languageLinks = [...document.querySelectorAll(".language-switcher a")];
 const messages = JSON.parse(document.body.dataset.messages || "null") || {
   opening: "Opening the app…",
   copied: "Link copied—paste it into the app",
@@ -23,7 +25,14 @@ for (const tab of tabs) {
     if (!event.key.startsWith("Arrow")) return;
     event.preventDefault();
     const current = tabs.indexOf(tab);
-    const direction = event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 1;
+    const rtl = document.documentElement.dir === "rtl";
+    const direction = event.key === "ArrowLeft"
+      ? (rtl ? 1 : -1)
+      : event.key === "ArrowRight"
+        ? (rtl ? -1 : 1)
+        : event.key === "ArrowUp"
+          ? -1
+          : 1;
     const next = tabs[(current + direction + tabs.length) % tabs.length];
     next.focus();
     next.click();
@@ -51,7 +60,20 @@ function select(platform) {
     tab.tabIndex = active ? 0 : -1;
     if (active) tab.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
-  for (const panel of panels) panel.hidden = panel.dataset.platformPanel !== platform;
+  let activePanel = null;
+  for (const panel of panels) {
+    const active = panel.dataset.platformPanel === platform;
+    panel.hidden = !active;
+    if (active) activePanel = panel;
+  }
+  if (advancedDetails && activePanel) {
+    advancedDetails.open = !activePanel.querySelector(".app");
+  }
+  for (const link of languageLinks) {
+    const url = new URL(link.href, location.href);
+    url.searchParams.set("platform", platform);
+    link.setAttribute("href", url.origin === location.origin ? `${url.pathname}${url.search}${url.hash}` : url.toString());
+  }
 }
 
 function markAutomatic(platform) {
