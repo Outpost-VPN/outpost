@@ -5,7 +5,7 @@ import { publicConnections } from "./connections";
 import type { ConnectionMethodService } from "@outpost/core/engines/connection-methods";
 import type { EngineConfigService } from "@outpost/core/engines/engines";
 import { ServiceError } from "@outpost/core/errors";
-import { actor, cookie, json, queryOptions, requireApiScope, type HttpRouter } from "../http-router";
+import { actor, cookie, json, queryOptions, requireApiScope, requireObjectBody, type HttpRouter } from "../http-router";
 import { localizePresentation } from "@outpost/core/i18n";
 import type { OperationService } from "@outpost/core/maintenance/operations";
 import type { SystemService } from "@outpost/core/maintenance/system";
@@ -13,7 +13,7 @@ import type { JournalCategory } from "@outpost/core/models";
 import type { RouteService } from "@outpost/core/routing/routes";
 import type { DashboardEvents } from "@outpost/core/observability/dashboard-events";
 import type { DiagnosticService } from "@outpost/core/observability/diagnostics";
-import type { JournalService } from "@outpost/core/observability/journal";
+import type { JournalService } from "@outpost/core/journal/journal";
 import type { MonitoringService } from "@outpost/core/observability/monitoring";
 import type { TrafficPeriod, TrafficService } from "@outpost/core/observability/traffic";
 
@@ -68,13 +68,13 @@ export function registerObservabilityRoutes(
     });
   });
 
-  router.get("/api/v1/dashboard/events", "owner", () => dashboardEventStream(dashboardEvents));
+  router.get("/api/v1/dashboard/events", "owner", (ctx) => dashboardEventStream(dashboardEvents, ctx.request.signal));
 
   router.get("/api/v1/traffic", { scope: "traffic:read" }, (ctx) => {
     const options = trafficQuerySchema.parse(
       queryOptions(ctx.url, ["connectionId", "from", "to", "includeSeries", "resolution", "maxPoints"]),
     );
-    if (options.connectionId) connections.get(options.connectionId);
+    if (options.connectionId) connections.get(options.connectionId, true);
     return json(traffic.overview(parsePeriod(ctx.url.searchParams.get("period")), ctx.owner?.timezone, options));
   });
 
@@ -106,7 +106,7 @@ export function registerObservabilityRoutes(
     return json(diagnostics.claim(ctx.params.id!, actor(ctx)));
   });
   router.post("/api/v1/diagnostics/:id/report", { scope: "diagnostics:run" }, async (ctx) => {
-    const body = await ctx.json<{ reportToken: string; report: unknown; complete?: boolean }>();
+    const body = requireObjectBody<{ reportToken?: unknown; report?: unknown; complete?: unknown }>(await ctx.json());
     if (typeof body.reportToken !== "string" || body.reportToken.length > 200) {
       throw new ServiceError(400, "Invalid report token", undefined, "diagnostic.invalid_report_token");
     }
@@ -117,11 +117,15 @@ export function registerObservabilityRoutes(
   });
 }
 
-function dashboardEventStream(dashboardEvents: DashboardEvents) {
+function dashboardEventStream(dashboardEvents: DashboardEvents, signal: AbortSignal) {
   let unsubscribe = () => {};
   let timer: ReturnType<typeof setInterval> | undefined;
+  let cleaned = false;
   const encoder = new TextEncoder();
   const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    signal.removeEventListener("abort", cleanup);
     unsubscribe();
     unsubscribe = () => {};
     if (timer) {
@@ -131,6 +135,14 @@ function dashboardEventStream(dashboardEvents: DashboardEvents) {
   };
   const stream = new ReadableStream({
     start: (controller) => {
+      if (signal.aborted) {
+        cleanup();
+        try {
+          controller.close();
+        } catch {}
+        return;
+      }
+      signal.addEventListener("abort", cleanup, { once: true });
       const push = (event: ReturnType<DashboardEvents["publish"]>) => {
         try {
           controller.enqueue(encoder.encode(`id: ${event.revision}\nevent: snapshot\ndata: ${JSON.stringify(event)}\n\n`));
@@ -139,11 +151,16 @@ function dashboardEventStream(dashboardEvents: DashboardEvents) {
         }
       };
       unsubscribe = dashboardEvents.subscribe(push);
-      controller.enqueue(
-        encoder.encode(
-          `retry: 3000\nevent: ready\ndata: ${JSON.stringify({ revision: dashboardEvents.revision, at: new Date().toISOString() })}\n\n`,
-        ),
-      );
+      try {
+        controller.enqueue(
+          encoder.encode(
+            `retry: 3000\nevent: ready\ndata: ${JSON.stringify({ revision: dashboardEvents.revision, at: new Date().toISOString() })}\n\n`,
+          ),
+        );
+      } catch {
+        cleanup();
+        return;
+      }
       timer = setInterval(() => {
         try {
           controller.enqueue(

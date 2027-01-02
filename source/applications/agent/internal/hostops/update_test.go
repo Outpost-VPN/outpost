@@ -1,8 +1,11 @@
 package hostops
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -140,4 +143,166 @@ func TestEngineStageModesUnderPrivateUmask(t *testing.T) {
 	checkUpdateMode(t, stage, 0755)
 	checkUpdateMode(t, filepath.Join(stage, "xray"), 0755)
 	checkUpdateMode(t, filepath.Join(stage, "geoip.dat"), 0644)
+}
+
+func TestRestoreTransientAuthCleanupSQL(t *testing.T) {
+	if _, err := exec.LookPath("sqlite3"); err != nil {
+		t.Skip("sqlite3 binary not installed")
+	}
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "outpost.sqlite")
+	setupSQL := `
+		CREATE TABLE owners (id TEXT PRIMARY KEY);
+		CREATE TABLE sessions (id TEXT PRIMARY KEY);
+		CREATE TABLE webauthn_challenges (id TEXT PRIMARY KEY);
+		CREATE TABLE confirmations (id TEXT PRIMARY KEY);
+		CREATE TABLE owner_invitations (id TEXT PRIMARY KEY);
+		CREATE TABLE settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+		INSERT INTO owners VALUES ('owner-1');
+		INSERT INTO sessions VALUES ('sess-1'), ('sess-2');
+		INSERT INTO webauthn_challenges VALUES ('chal-1');
+		INSERT INTO confirmations VALUES ('conf-1');
+		INSERT INTO owner_invitations VALUES ('inv-1');
+		INSERT INTO settings VALUES
+			('setup_claim', '{}', '2027-01-01T00:00:00Z'),
+			('owner_recovery', '{}', '2027-01-01T00:00:00Z'),
+			('network', '{"keep":true}', '2027-01-01T00:00:00Z');
+	`
+	if _, err := SQLiteExec(ctx, dbPath, setupSQL); err != nil {
+		t.Fatalf("failed to seed sqlite db: %v", err)
+	}
+	if _, err := SQLiteExec(ctx, dbPath, restoreTransientAuthCleanupSQL); err != nil {
+		t.Fatalf("restoreTransientAuthCleanupSQL failed: %v", err)
+	}
+	checks := []struct {
+		query string
+		want  string
+	}{
+		{"SELECT COUNT(*) FROM sessions;", "0"},
+		{"SELECT COUNT(*) FROM webauthn_challenges;", "0"},
+		{"SELECT COUNT(*) FROM confirmations;", "0"},
+		{"SELECT COUNT(*) FROM owner_invitations;", "0"},
+		{"SELECT COUNT(*) FROM settings WHERE key IN ('setup_claim', 'owner_recovery');", "0"},
+		{"SELECT key FROM settings ORDER BY key;", "network"},
+		{"SELECT COUNT(*) FROM owners;", "1"},
+	}
+	for _, tc := range checks {
+		got, err := SQLiteExec(ctx, dbPath, tc.query)
+		if err != nil {
+			t.Fatalf("query %q failed: %v", tc.query, err)
+		}
+		if strings.TrimSpace(got) != tc.want {
+			t.Fatalf("query %q = %q, want %q", tc.query, strings.TrimSpace(got), tc.want)
+		}
+	}
+}
+
+func TestOutpostctlSnapshotUpdateAndRestore(t *testing.T) {
+	if OutpostctlPath != "/usr/local/bin/outpostctl" {
+		t.Fatalf("default OutpostctlPath = %q, want /usr/local/bin/outpostctl", OutpostctlPath)
+	}
+	base := t.TempDir()
+	binDir := filepath.Join(base, "bin")
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(base, "outpostctl.next")
+	backup := filepath.Join(base, "outpostctl.previous")
+	origPath := OutpostctlPath
+	OutpostctlPath = filepath.Join(binDir, "outpostctl")
+	defer func() { OutpostctlPath = origPath }()
+
+	if err := os.WriteFile(source, []byte("#!/bin/sh\necho new\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing destination file: update installs 0755, rollback removes it.
+	had, err := snapshotOutpostctl(OutpostctlPath, backup)
+	if err != nil {
+		t.Fatalf("snapshot missing file failed: %v", err)
+	}
+	if had {
+		t.Fatal("expected had=false for missing outpostctl")
+	}
+	if err := updateOutpostctl(source, OutpostctlPath, false); err != nil {
+		t.Fatalf("updateOutpostctl failed: %v", err)
+	}
+	checkUpdateMode(t, OutpostctlPath, 0755)
+	got, err := os.ReadFile(OutpostctlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "#!/bin/sh\necho new\n" {
+		t.Fatalf("updated content = %q", string(got))
+	}
+	if err := restoreOutpostctl(backup, OutpostctlPath, had, false); err != nil {
+		t.Fatalf("restore missing file failed: %v", err)
+	}
+	if _, err := os.Stat(OutpostctlPath); !os.IsNotExist(err) {
+		t.Fatalf("expected outpostctl to be removed on rollback, stat err=%v", err)
+	}
+
+	// Existing destination file: update replaces atomically, rollback restores it.
+	origContent := []byte("#!/bin/sh\necho old\n")
+	if err := os.WriteFile(OutpostctlPath, origContent, 0755); err != nil {
+		t.Fatal(err)
+	}
+	had, err = snapshotOutpostctl(OutpostctlPath, backup)
+	if err != nil {
+		t.Fatalf("snapshot existing file failed: %v", err)
+	}
+	if !had {
+		t.Fatal("expected had=true for existing outpostctl")
+	}
+	if err := updateOutpostctl(source, OutpostctlPath, false); err != nil {
+		t.Fatalf("updateOutpostctl overwrite failed: %v", err)
+	}
+	got, err = os.ReadFile(OutpostctlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "#!/bin/sh\necho new\n" {
+		t.Fatalf("updated content = %q", string(got))
+	}
+	if err := restoreOutpostctl(backup, OutpostctlPath, had, false); err != nil {
+		t.Fatalf("restore existing file failed: %v", err)
+	}
+	checkUpdateMode(t, OutpostctlPath, 0755)
+	got, err = os.ReadFile(OutpostctlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(origContent) {
+		t.Fatalf("restored content = %q, want %q", string(got), string(origContent))
+	}
+
+	// Missing source or missing destination directory is a safe no-op.
+	if err := updateOutpostctl(filepath.Join(base, "missing"), OutpostctlPath, false); err != nil {
+		t.Fatalf("missing source should be no-op, got: %v", err)
+	}
+	got, err = os.ReadFile(OutpostctlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(origContent) {
+		t.Fatalf("missing source modified outpostctl: %q", string(got))
+	}
+	missingDirTarget := filepath.Join(base, "nonexistent", "outpostctl")
+	if err := updateOutpostctl(source, missingDirTarget, false); err != nil {
+		t.Fatalf("missing target dir should be no-op, got: %v", err)
+	}
+	if _, err := os.Stat(missingDirTarget); !os.IsNotExist(err) {
+		t.Fatalf("expected target in missing dir not to exist, err=%v", err)
+	}
+}
+
+func TestCheckReleaseNotActive(t *testing.T) {
+	releases := "/opt/outpost/releases"
+	active := filepath.Join(releases, "2.1.3")
+	if err := checkReleaseNotActive(releases, active, "2.1.3"); err == nil || err.Error() != "Release 2.1.3 is already installed" {
+		t.Fatalf("active version error = %v, want 'Release 2.1.3 is already installed'", err)
+	}
+	if err := checkReleaseNotActive(releases, active, "2.1.4"); err != nil {
+		t.Fatalf("newer version rejected: %v", err)
+	}
 }

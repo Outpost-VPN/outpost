@@ -197,6 +197,10 @@ systemctl start nginx
 test "$(curl -fsS -H "Host: $public_ip" http://127.0.0.1/.well-known/acme-challenge/outpost-probe)" = "outpost-acme-ok"
 rm -f "$acme_webroot/.well-known/acme-challenge/outpost-probe"
 
+if test "$ufw_was_active" -eq 1; then
+  ufw allow 80/tcp
+fi
+
 "$certbot" certonly \
   --non-interactive \
   --agree-tos \

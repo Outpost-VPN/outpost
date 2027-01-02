@@ -24,7 +24,7 @@ import { ConnectionDiagnostics } from "@outpost/core/observability/connection-di
 import { DashboardEvents, type DashboardReason } from "@outpost/core/observability/dashboard-events";
 import { DiagnosticService } from "@outpost/core/observability/diagnostics";
 import { registerObservabilityRoutes } from "./routes/observability";
-import { JournalService } from "@outpost/core/observability/journal";
+import { JournalService } from "@outpost/core/journal/journal";
 import { MonitoringService, prepareSetupMonitoring } from "@outpost/core/observability/monitoring";
 import { configuredCollectors, TrafficService } from "@outpost/core/observability/traffic";
 import { registerRoutingRoutes } from "./routes/routing";
@@ -147,9 +147,13 @@ export class HttpApplication {
   }
 
   async refreshRouteSubscription() {
-    const before = JSON.stringify(this.routeSubscription.summary());
+    const stable = (summary: ReturnType<RouteSubscriptionService["summary"]>) => {
+      const { checkedAt: _checkedAt, ...rest } = summary;
+      return JSON.stringify(rest);
+    };
+    const before = stable(this.routeSubscription.summary());
     const after = await this.routeSubscription.refresh();
-    if (JSON.stringify(this.routeSubscription.summary()) !== before) this.dashboardEvents.publish("routes");
+    if (stable(this.routeSubscription.summary()) !== before) this.dashboardEvents.publish("routes");
     return after;
   }
 
@@ -175,12 +179,21 @@ export class HttpApplication {
       const matched = this.router.match(request.method, url);
       if (matched) {
         const { route, params } = matched;
-        const owner: Owner | null = this.auth.authenticate(
-          cookie(request, "outpost_session"),
-          request.headers.get("authorization") ?? undefined,
-        );
+        const authorization = request.headers.get("authorization") ?? undefined;
+        const sessionCookie = cookie(request, "outpost_session");
+        const isBearer = Boolean(authorization && /^Bearer(?:\s|$)/i.test(authorization));
+        const owner: Owner | null = this.auth.authenticate(sessionCookie, authorization);
         language = requestLanguage(request, url, owner);
         enforceRouteAccess(request.method, route.access, owner);
+        if (
+          request.method !== "GET" &&
+          request.method !== "HEAD" &&
+          !isBearer &&
+          owner &&
+          !owner.scopes
+        ) {
+          verifySameOrigin(request);
+        }
         const response = await route.handler(createRequestContext(request, url, params, owner, language));
         const reason = dashboardMutation(request.method, url.pathname, route.access === "public", response.status);
         if (reason) this.dashboardEvents.publish(reason);
@@ -189,6 +202,23 @@ export class HttpApplication {
           (Boolean(response.headers.get("content-type")?.includes("text/html")) &&
             cookie(request, "outpost_language") !== language);
         return secureResponse(response, requestId, language, persist);
+      }
+      const allowed = this.router.allowedMethods(url);
+      if (allowed.length) {
+        return secureResponse(
+          json({ code: "request.method_not_allowed", message: "Method not allowed", requestId }, 405, {
+            allow: allowed.join(", "),
+          }),
+          requestId,
+          language,
+        );
+      }
+      if (url.pathname.startsWith("/api/") && request.method !== "GET" && request.method !== "HEAD") {
+        return secureResponse(
+          json({ code: "request.not_found", message: "Not found", requestId }, 404),
+          requestId,
+          language,
+        );
       }
       const staticRes = await staticResponse(request, url, language);
       const persist =
@@ -250,6 +280,17 @@ export class HttpApplication {
       methodAvailability,
     });
   }
+}
+
+function verifySameOrigin(request: Request) {
+  const expectedOrigin = new URL(config.origin).origin;
+  const origin = request.headers.get("origin");
+  if (origin !== null) {
+    if (origin === expectedOrigin) return;
+    throw new ServiceError(403, "Запрос с другого источника отклонён", undefined, "request.cross_origin");
+  }
+  if (request.headers.get("sec-fetch-site") === "same-origin") return;
+  throw new ServiceError(403, "Запрос с другого источника отклонён", undefined, "request.cross_origin");
 }
 
 function errorResponse(error: unknown, requestId: string, language: Locale) {

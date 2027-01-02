@@ -1,4 +1,5 @@
 import {intl, t} from '../../locales/i18n.imba'
+import {currentTimezone, dateFormat, dayKey, fmt, previousDayKey} from '../../context.imba'
 
 const scopes = [
 	{id: 'all', label: 'Все события', hint: 'Без фильтра', icon: 'list-bullets'}
@@ -20,17 +21,24 @@ const labels = {
 	size: 'Размер'
 	encrypted: 'Шифрование'
 	version: 'Версия'
+	rulesetVersion: 'Версия GeoIP / GeoSite'
+	presetVersion: 'Версия пресета'
+	generation: 'Поколение'
+	retainedVersion: 'Сохранённая версия'
 	previousVersion: 'Предыдущая версия'
 	fromVersion: 'Исходная версия'
 	toVersion: 'Новая версия'
 	newVersion: 'Новая версия'
 	targetVersion: 'Целевая версия'
+	count: 'Количество'
+	name: 'Название'
 	rules: 'Правила'
 	rulesCount: 'Количество правил'
 	note: 'Комментарий'
 	order: 'Порядок подключения'
 	engine: 'Движок'
 	service: 'Служба'
+	connectionId: 'Подключение'
 	connectionName: 'Подключение'
 	browser: 'Браузер'
 	os: 'Система'
@@ -51,44 +59,43 @@ const journal = {
 		const option = categories.find(do(item) item.id == value or item.values.includes(value))
 		option ? t(option.label) : value
 	component: do(value)
-		const labels = {xray: 'Xray', hysteria: 'Hysteria 2', engine: t('Протоколы'), engines: t('Протоколы'), routes: t('Маршруты'), connection: t('Подключения'), connections: t('Подключения'), auth: t('Авторизация'), passkey: t('Ключи доступа'), session: t('Сеансы'), token: t('API-токены'), backup: t('Резервные копии'), service: t('Службы'), nginx: 'Nginx', app: 'Outpost', security: t('Безопасность'), maintenance: t('Обслуживание'), system: t('Система'), monitor: t('Мониторинг')}
+		const labels = {xray: 'Xray', hysteria: 'Hysteria 2', mihomo: 'Mihomo', 'sing-box': 'sing-box', amneziawg: 'AmneziaWG', engine: t('Протоколы'), engines: t('Протоколы'), routes: t('Маршруты'), route_subscription: t('routes.subscription.title'), rulesets: 'GeoIP / GeoSite', bootstrap: t('title.setup'), connection: t('Подключения'), connections: t('Подключения'), auth: t('Авторизация'), passkey: t('Ключи доступа'), session: t('Сеансы'), token: t('API-токены'), backup: t('Резервные копии'), service: t('Службы'), nginx: 'Nginx', app: 'Outpost', security: t('Безопасность'), maintenance: t('Обслуживание'), system: t('Система'), monitor: t('Мониторинг')}
 		labels[value] or value
-	key: do(value)
-		const date = new Date(value)
-		"{date.getFullYear!}-{date.getMonth!}-{date.getDate!}"
-	date: do(value)
+	key: do(value, zone = currentTimezone!)
+		dayKey(value, zone)
+	date: do(value, zone = currentTimezone!)
 		const date = new Date(value)
 		const today = new Date
-		const yesterday = new Date
-		yesterday.setDate(today.getDate! - 1)
-		const suffix = new Intl.DateTimeFormat(intl!, {day: 'numeric', month: 'long'}).format(date)
-		return t('Сегодня, {date}', {date: suffix}) if journal.key(date) == journal.key(today)
-		return t('Вчера, {date}', {date: suffix}) if journal.key(date) == journal.key(yesterday)
-		new Intl.DateTimeFormat(intl!, {day: 'numeric', month: 'long'}).format(date)
-	time: do(value)
-		new Intl.DateTimeFormat(intl!, {hour: '2-digit', minute: '2-digit'}).format(new Date(value))
-	full: do(value)
-		new Intl.DateTimeFormat(intl!, {dateStyle: 'long', timeStyle: 'medium'}).format(new Date(value))
+		const suffix = dateFormat({day: 'numeric', month: 'long'}, zone).format(date)
+		const key = journal.key(date, zone)
+		return t('Сегодня, {date}', {date: suffix}) if key == journal.key(today, zone)
+		return t('Вчера, {date}', {date: suffix}) if key == previousDayKey(today, zone)
+		suffix
+	time: do(value, zone = currentTimezone!)
+		dateFormat({hour: '2-digit', minute: '2-digit'}, zone).format(new Date(value))
+	full: do(value, zone = currentTimezone!)
+		dateFormat({dateStyle: 'long', timeStyle: 'medium'}, zone).format(new Date(value))
 	json: do(value)
 		JSON.stringify(value, null, 2)
 	bytes: do(value)
 		return t('{size} МБ', {size: new Intl.NumberFormat(intl!, {maximumFractionDigits: 1}).format(value / 1024 / 1024)}) if value >= 1024 * 1024
 		t('{size} КБ', {size: new Intl.NumberFormat(intl!).format(Math.max(1, Math.round(value / 1024)))})
-	value: do(key, value)
+	value: do(key, value, zone = currentTimezone!)
 		return journal.bytes(value) if key == 'size' and typeof value == 'number'
 		return value ? t('Включено') : t('Выключено') if key == 'encrypted' and typeof value == 'boolean'
 		return value ? t('Да') : t('Нет') if typeof value == 'boolean'
 		return value.map(do(item) journal.component(item)).join(' → ') if key == 'order' and Array.isArray(value)
 		return value.join(', ') if Array.isArray(value)
-		return journal.component(value) if ['engine', 'service'].includes(key)
+		return fmt.serviceName(value) if key == 'service'
+		return journal.component(value) if key == 'engine'
 		return "{value}%" if key == 'percent'
-		return journal.full(value) if ['lastSeenAt', 'absentSince'].includes(key) and typeof value == 'string'
+		return journal.full(value, zone) if ['lastSeenAt', 'absentSince'].includes(key) and typeof value == 'string'
 		String(value)
-	facts: do(payload)
+	facts: do(payload, zone = currentTimezone!)
 		const items = []
 		for own key, value of payload
 			continue if value == null or typeof value == 'object' and !Array.isArray(value)
-			items.push({key: key, label: t(labels[key] or key), value: journal.value(key, value), raw: value})
+			items.push({key: key, label: t(labels[key] or key), value: journal.value(key, value, zone), raw: value})
 		items
 }
 
@@ -158,10 +165,14 @@ tag outpost-journal-scope
 
 tag outpost-journal-row
 	event = null
+	timezone = null
 	open = false
 
 	def toggle
 		open = !open
+
+	get zone
+		timezone or currentTimezone!
 
 	get changes
 		event.details..changes
@@ -170,7 +181,7 @@ tag outpost-journal-row
 		event.details..data or {}
 
 	get items
-		journal.facts(facts)
+		journal.facts(facts, zone)
 
 	get area
 		journal.category(event.category)
@@ -186,8 +197,8 @@ tag outpost-journal-row
 	<self .open=open>
 		<button.entry type="button" @click=toggle aria-expanded=(open ? 'true' : 'false')>
 			<outpost-icon.caret name=(open ? 'caret-down' : 'caret-right')>
-			<time datetime=event.occurred_at> journal.time(event.occurred_at)
-			<span.status .success=(['succeeded', 'recovered'].includes(event.outcome)) .warning=(['warning', 'critical'].includes(event.severity)) .error=(event.severity == 'error')>
+			<time datetime=event.occurred_at> journal.time(event.occurred_at, zone)
+			<span.status .success=(['succeeded', 'recovered'].includes(event.outcome)) .warning=(event.severity == 'warning') .error=(['error', 'critical'].includes(event.severity))>
 				<outpost-icon name=journal.icon(event)>
 			<span.copy>
 				<strong> event.title
@@ -197,7 +208,7 @@ tag outpost-journal-row
 			<div.inspect ease>
 				<div.body>
 					<div.context>
-						<time datetime=event.occurred_at> journal.full(event.occurred_at)
+						<time datetime=event.occurred_at> journal.full(event.occurred_at, zone)
 						<i> '·'
 						<span.area> area
 						if component != area
@@ -304,10 +315,19 @@ tag outpost-journal
 	message = ''
 	stamp = 0
 	seen = null
+	searchTimer = null
 
 	def setup
 		events = store.data.system.events or []
 		total = events.length
+
+	def clearSearchTimer
+		if searchTimer
+			window.clearTimeout(searchTimer)
+			searchTimer = null
+
+	def unmount
+		clearSearchTimer!
 
 	@autorun def follow
 		const current = revision
@@ -316,13 +336,17 @@ tag outpost-journal
 		seen = current
 		load!
 
+	get ownerTimezone
+		(store and store.data and store.data.auth and store.data.auth.owner and store.data.auth.owner.timezone) or currentTimezone!
+
 	get groups
 		const items = []
+		const zone = ownerTimezone
 		for event in events
-			const key = journal.key(event.occurred_at)
+			const key = journal.key(event.occurred_at, zone)
 			let group = items.find(do(item) item.key == key)
 			unless group
-				group = {key: key, label: journal.date(event.occurred_at), events: []}
+				group = {key: key, label: journal.date(event.occurred_at, zone), events: []}
 				items.push(group)
 			group.events.push(event)
 		items
@@ -352,20 +376,28 @@ tag outpost-journal
 				imba.commit!
 
 	def choose value
+		clearSearchTimer!
 		category = value
 		load!
 
 	def narrow value
+		clearSearchTimer!
 		scope = value
 		load!
 
 	def search
-		load!
+		clearSearchTimer!
+		const run = do
+			searchTimer = null
+			load!
+		searchTimer = window.setTimeout(run, 250)
 
 	def refresh
+		clearSearchTimer!
 		load!
 
 	def more
+		clearSearchTimer!
 		load(false)
 
 	<self>
@@ -376,7 +408,7 @@ tag outpost-journal
 				<p> t('journal.subtitle')
 			<button.outpost-button.secondary.small.header-action type="button" disabled=busy @click=refresh>
 				<outpost-icon name="arrows-clockwise">
-				<span> busy ? t('Обновляем') : t('Обновить')
+				<span> busy ? t('Обновляем') : t('journal.refresh')
 		<div.toolbar>
 			<div.categories role="tablist" aria-label=t('Категория событий')>
 				for option in categories
@@ -396,7 +428,7 @@ tag outpost-journal
 					<h2> group.label
 					<div.list>
 						for event in group.events
-							<outpost-journal-row key=event.id event=event>
+							<outpost-journal-row key=event.id event=event timezone=ownerTimezone>
 		else
 			<div.empty>
 				<outpost-icon name="magnifying-glass">

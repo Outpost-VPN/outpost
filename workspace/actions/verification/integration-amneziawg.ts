@@ -1,7 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import YAML from "yaml";
-import { amneziaSnapshot, amneziaClient, amneziaProxy } from "@outpost/core/engines/amneziawg";
+import { amneziaSnapshot } from "@outpost/core/engines/amneziawg";
+import { amneziaProxy } from "@outpost/core/subscriptions/method-outbounds";
+import { amneziaClient } from "@outpost/core/subscriptions/subscriptions";
 import { command, expectBody, ProcessGroup } from "./native-integration";
 
 // This runner deliberately exercises real systemd, TUN, namespaces and iptables.

@@ -1,6 +1,8 @@
+import { isIP } from "node:net";
+import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { z } from "zod";
 import pkg from "../package.json";
-import { apiScopes, type ApiScope, type Principal, type RulesAuth } from "./auth";
+import { apiScopes, normalizeBasePath, type ApiScope, type Principal, type RulesAuth } from "./auth";
 import { handleRulesMcp } from "./mcp";
 import { RulesError, type RulesStore } from "./rules";
 import { renderUi } from "./ui";
@@ -37,17 +39,108 @@ function decodeParam(value: string) {
   }
 }
 
-async function readJson(request: Request, maxBytes = 256 * 1024): Promise<unknown> {
-  const length = Number(request.headers.get("content-length") ?? "");
-  if (Number.isFinite(length) && length > maxBytes) throw new RulesError(413, "Запрос слишком большой");
-  const text = await request.text();
-  if (Buffer.byteLength(text, "utf8") > maxBytes) throw new RulesError(413, "Запрос слишком большой");
-  if (!text.trim()) throw new RulesError(400, "Ожидался корректный JSON");
+async function readBoundedText(
+  request: Request,
+  maxBytes: number,
+  options?: { allowEmpty?: boolean; requireJsonContentType?: boolean },
+): Promise<string> {
+  const rawLen = request.headers.get("content-length");
+  const length = rawLen !== null && rawLen.trim() !== "" ? Number(rawLen) : NaN;
+  if (Number.isFinite(length) && length > maxBytes) {
+    throw new RulesError(413, "Запрос слишком большой");
+  }
+  const rawContentType = request.headers.get("content-type")?.trim().toLowerCase() ?? "";
+  const mediaType = rawContentType.split(";", 1)[0]?.trim() ?? "";
+  if (options?.requireJsonContentType) {
+    if (!options.allowEmpty && mediaType !== "application/json") {
+      throw new RulesError(415, "Ожидался Content-Type: application/json");
+    }
+    if (options.allowEmpty && rawContentType && mediaType !== "application/json") {
+      throw new RulesError(415, "Ожидался Content-Type: application/json");
+    }
+    if (options.allowEmpty && !rawContentType && Number.isFinite(length) && length > 0) {
+      throw new RulesError(415, "Ожидался Content-Type: application/json");
+    }
+  }
+  const reader = request.body?.getReader();
+  if (!reader) {
+    if (options?.allowEmpty) return "";
+    throw new RulesError(400, "Ожидался корректный JSON");
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new RulesError(413, "Запрос слишком большой");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (size === 0) {
+    if (options?.allowEmpty) return "";
+    throw new RulesError(400, "Ожидался корректный JSON");
+  }
+  if (options?.requireJsonContentType && !rawContentType) {
+    throw new RulesError(415, "Ожидался Content-Type: application/json");
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function readJson(request: Request, maxBytes = 256 * 1024, allowEmpty = false): Promise<unknown> {
+  const text = await readBoundedText(request, maxBytes, { allowEmpty, requireJsonContentType: true });
+  if (!text.trim()) {
+    if (allowEmpty) return {};
+    throw new RulesError(400, "Ожидался корректный JSON");
+  }
   try {
     return JSON.parse(text);
   } catch {
     throw new RulesError(400, "Ожидался корректный JSON");
   }
+}
+
+function verifySameOrigin(request: Request, expectedOrigin: string) {
+  const reqOrigin = request.headers.get("origin");
+  if (reqOrigin !== null) {
+    if (reqOrigin.toLowerCase() !== expectedOrigin.toLowerCase()) {
+      throw new RulesError(403, "Запрос с другого источника запрещён");
+    }
+    return;
+  }
+  if (request.headers.get("sec-fetch-site") !== "same-origin") {
+    throw new RulesError(403, "Запрос с другого источника запрещён");
+  }
+}
+
+function extractClientIp(request: Request): string | null {
+  const realIp = request.headers.get("x-real-ip")?.trim();
+  const forwardedParts = request.headers.get("x-forwarded-for")?.split(",").map((part) => part.trim()).filter(Boolean) ?? [];
+  const candidates = [
+    realIp,
+    forwardedParts.at(-1),
+  ];
+  for (const candidate of candidates) {
+    if (!candidate || candidate.length > 45) continue;
+    if (isIP(candidate)) return candidate;
+  }
+  return null;
+}
+
+function etagMatches(header: string | null, etag: string): boolean {
+  if (!header) return false;
+  const normalize = (value: string) => value.trim().replace(/^W\//, "");
+  const target = normalize(etag);
+  return header.split(",").some((part) => {
+    const trimmed = part.trim();
+    return trimmed === "*" || normalize(trimmed) === target;
+  });
 }
 
 function json(data: unknown, status = 200, headers?: HeadersInit) {
@@ -70,9 +163,9 @@ function requirePrincipal(principal: Principal | null, scope?: ApiScope, session
 }
 
 export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: RulesHandlerOptions) {
-  const rawBase = (opts.basePath ?? "").replace(/\/+$/, "");
-  const basePath = rawBase && !rawBase.startsWith("/") ? `/${rawBase}` : rawBase;
-  const secureCookie = opts.origin.startsWith("https://");
+  const origin = new URL(opts.origin).origin;
+  const basePath = normalizeBasePath(opts.basePath);
+  const secureCookie = origin.startsWith("https://");
   const version = opts.version ?? pkg.version;
 
   const cookiePath = basePath || "/";
@@ -95,12 +188,12 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
 
     try {
       if (path === "/healthz" && method === "GET") return json({ ok: true, version });
-      if (path === "/mcp") return await handleRulesMcp(request, auth, rules, opts.origin);
+      if (path === "/mcp") return await handleRulesMcp(request, auth, rules, origin);
 
       if (path === "/feed/v1/routes" && method === "GET") {
-        const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || request.headers.get("x-real-ip") || null;
+        const ip = extractClientIp(request);
         const { payload, etag } = rules.feed(ip, request.headers.get("authorization") ?? undefined);
-        if (request.headers.get("if-none-match") === etag) {
+        if (etagMatches(request.headers.get("if-none-match"), etag)) {
           return new Response(null, { status: 304, headers: { etag, "cache-control": "private, no-cache" } });
         }
         return json(payload, 200, { etag, "cache-control": "private, no-cache" });
@@ -110,6 +203,13 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
       const principal: Principal | null = opts.demo && !rawPrincipal
         ? { kind: "session", id: "demo", actor: "owner", scopes: new Set(apiScopes) }
         : rawPrincipal;
+      if (method !== "GET" && method !== "HEAD" && principal?.kind === "session") {
+        verifySameOrigin(request, origin);
+        const rawCt = request.headers.get("content-type")?.trim() ?? "";
+        if (rawCt && rawCt.split(";")[0]!.trim().toLowerCase() !== "application/json") {
+          throw new RulesError(415, "Ожидался Content-Type: application/json");
+        }
+      }
 
       if (path === "/api/auth/state" && method === "GET") {
         return json({ ...auth.state(), demo: Boolean(opts.demo), version, authenticated: Boolean(principal?.kind === "session") });
@@ -119,16 +219,35 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
         return json(await auth.registrationOptions(body, principal));
       }
       if (path === "/api/auth/register/verify" && method === "POST") {
-        const body = z.object({ challengeId: z.string().uuid(), response: z.any() }).parse(await readJson(request));
-        const res = await auth.verifyRegistration(body.challengeId, body.response, request.headers.get("user-agent") ?? undefined);
+        const body = z.object({
+          challengeId: z.string().uuid(),
+          response: z.record(z.string(), z.unknown()),
+        }).parse(await readJson(request));
+        const res = await auth.verifyRegistration(
+          body.challengeId,
+          body.response as unknown as RegistrationResponseJSON,
+          request.headers.get("user-agent") ?? undefined,
+        );
         return json({ ok: true }, 200, { "set-cookie": sessionCookieHeader(res.sessionToken) });
       }
       if (path === "/api/auth/login/options" && method === "POST") {
+        verifySameOrigin(request, origin);
         return json(await auth.loginOptions());
       }
       if (path === "/api/auth/login/verify" && method === "POST") {
-        const body = z.object({ challengeId: z.string().uuid(), response: z.any() }).parse(await readJson(request));
-        const res = await auth.verifyLogin(body.challengeId, body.response, request.headers.get("user-agent") ?? undefined);
+        verifySameOrigin(request, origin);
+        const body = z.object({
+          challengeId: z.string().uuid(),
+          response: z.record(z.string(), z.unknown()).refine(
+            (r) => typeof r.id === "string" && r.id.length > 0,
+            "Некорректный ответ Passkey",
+          ),
+        }).parse(await readJson(request));
+        const res = await auth.verifyLogin(
+          body.challengeId,
+          body.response as unknown as AuthenticationResponseJSON,
+          request.headers.get("user-agent") ?? undefined,
+        );
         return json({ ok: true }, 200, { "set-cookie": sessionCookieHeader(res.sessionToken) });
       }
       if (path === "/api/auth/logout" && method === "POST") {
@@ -145,9 +264,19 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
         return json(auth.deletePasskey(decodeParam(path.slice("/api/auth/passkeys/".length))));
       }
       if (path === "/api/auth/invites" && method === "POST") {
-        requirePrincipal(principal, undefined, true);
+        const p = requirePrincipal(principal, undefined, true);
+        if (p.id === "demo") throw new RulesError(403, "Управление приглашениями недоступно в демо-режиме");
         const body = z.object({ label: z.string() }).parse(await readJson(request));
         return json(auth.createInvite(body.label), 201);
+      }
+      if (path === "/api/auth/invitations" && method === "GET") {
+        requirePrincipal(principal, undefined, true);
+        return json({ invitations: auth.listInvitations() });
+      }
+      if (path.startsWith("/api/auth/invitations/") && method === "DELETE") {
+        const p = requirePrincipal(principal, undefined, true);
+        if (p.id === "demo") throw new RulesError(403, "Управление приглашениями недоступно в демо-режиме");
+        return json(auth.revokeInvitation(decodeParam(path.slice("/api/auth/invitations/".length))));
       }
       if (path === "/api/auth/tokens" && method === "GET") {
         requirePrincipal(principal, undefined, true);
@@ -198,12 +327,7 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
       }
       if (path === "/api/rules/publish" && method === "POST") {
         const p = requirePrincipal(principal, "rules:write");
-        const maxPublishBytes = 256 * 1024;
-        const len = Number(request.headers.get("content-length") ?? "");
-        if (Number.isFinite(len) && len > maxPublishBytes) throw new RulesError(413, "Запрос слишком большой");
-        const raw = await request.text();
-        if (Buffer.byteLength(raw, "utf8") > maxPublishBytes) throw new RulesError(413, "Запрос слишком большой");
-        const parsed = raw.trim() ? (() => { try { return JSON.parse(raw); } catch { throw new RulesError(400, "Ожидался корректный JSON"); } })() : {};
+        const parsed = await readJson(request, 256 * 1024, true);
         const body = z.object({ note: z.string().max(500).default("") }).parse(parsed);
         return json(rules.publish(body.note, p.actor));
       }

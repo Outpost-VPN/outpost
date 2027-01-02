@@ -1,4 +1,5 @@
-import { resolve, sep } from "node:path";
+import { realpathSync } from "node:fs";
+import { relative, resolve, sep } from "node:path";
 import { metadata, type Locale } from "@outpost/shared/i18n";
 import { config } from "@outpost/core/config";
 import { ServiceError } from "@outpost/core/errors";
@@ -6,6 +7,9 @@ import { json } from "./http-router";
 import { languageCookie } from "@outpost/core/i18n";
 
 export async function staticResponse(request: Request, url: URL, language: Locale): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
+  }
   const surface = request.headers.get("x-outpost-surface") === "setup" ? "setup" : "admin";
   if (
     url.pathname === "/setup" ||
@@ -21,7 +25,7 @@ export async function staticResponse(request: Request, url: URL, language: Local
       : coverPage(language);
   }
   if (url.pathname === config.adminPath) {
-    return Response.redirect(`${config.origin}${config.adminPath}/`, 302);
+    return Response.redirect(`${config.origin}${config.adminPath}/${url.search}`, 302);
   }
   if (url.pathname.startsWith(`${config.adminPath}/`)) {
     return indexResponse(`${config.webRoot}/index.html`, language, "admin");
@@ -40,11 +44,28 @@ export async function staticResponse(request: Request, url: URL, language: Local
   if (target !== webRoot && !target.startsWith(`${webRoot}${sep}`)) {
     throw new ServiceError(400, "Некорректный путь", undefined, "request.invalid_path");
   }
+  if (relative(webRoot, target).toLowerCase() === "index.html") {
+    return new Response("Not found", { status: 404 });
+  }
   const file = Bun.file(target);
   if (await file.exists()) {
+    let realRoot: string;
+    let realTarget: string;
+    try {
+      realRoot = realpathSync(webRoot);
+      realTarget = realpathSync(target);
+    } catch {
+      return new Response("Not found", { status: 404 });
+    }
+    if (realTarget !== realRoot && !realTarget.startsWith(`${realRoot}${sep}`)) {
+      throw new ServiceError(400, "Некорректный путь", undefined, "request.invalid_path");
+    }
+    if (relative(realRoot, realTarget).toLowerCase() === "index.html") {
+      return new Response("Not found", { status: 404 });
+    }
     const versioned = url.searchParams.get("v") === config.version;
     const cache = config.production && versioned ? "public, max-age=31536000, immutable" : "no-cache";
-    return new Response(file, { headers: { "cache-control": cache } });
+    return new Response(Bun.file(realTarget), { headers: { "cache-control": cache } });
   }
   return new Response("Not found", { status: 404 });
 }
@@ -55,6 +76,7 @@ export function secureResponse(response: Response, requestId: string, language: 
   headers.set("content-language", language);
   if (persistLanguage) headers.append("set-cookie", languageCookie(language));
   headers.set("x-content-type-options", "nosniff");
+  headers.set("x-frame-options", "DENY");
   headers.set("referrer-policy", "no-referrer");
   headers.set("permissions-policy", "camera=(), microphone=(), geolocation=()");
   // Imba emits component CSS into runtime <style> elements. Scripts remain external-only.

@@ -104,7 +104,7 @@ export const landing: Record<LocaleId, LandingCopy> = {
     panel: {
       eyebrow: "Everything in one place",
       title: "One clear web panel. Your whole VPN.",
-      text: "See server health and traffic, create connections, publish routes, configure Hysteria 2, Xray, Mihomo, sing-box, and AmneziaWG 3.1, run diagnostics, and install updates — all from the browser.",
+      text: "See server health and traffic, create connections, publish routes, configure Hysteria 2, Xray, Mihomo, sing-box, and AmneziaWG 3.1, and install updates — all from the browser.",
       points: ["Connections and traffic", "Routes and protocols", "Updates and maintenance"],
       imageAlt: "Outpost web panel showing server health, traffic, and connections",
     },
@@ -183,7 +183,7 @@ export const landing: Record<LocaleId, LandingCopy> = {
     panel: {
       eyebrow: "Всё управление — в браузере",
       title: "Одна понятная веб-панель. Весь ваш VPN.",
-      text: "Следите за сервером и трафиком, создавайте подключения, публикуйте маршруты, настраивайте Hysteria 2, Xray, Mihomo, sing-box и AmneziaWG 3.1, запускайте диагностику и устанавливайте обновления — всё в браузере.",
+      text: "Следите за сервером и трафиком, создавайте подключения, публикуйте маршруты, настраивайте Hysteria 2, Xray, Mihomo, sing-box и AmneziaWG 3.1 и устанавливайте обновления — всё в браузере.",
       points: ["Подключения и трафик", "Маршруты и протоколы", "Обновления и обслуживание"],
       imageAlt: "Веб-панель Outpost с состоянием сервера, трафиком и подключениями",
     },
@@ -262,7 +262,7 @@ export const landing: Record<LocaleId, LandingCopy> = {
     panel: {
       eyebrow: "所有管理均在浏览器中",
       title: "一个清晰的 Web 面板。管理整个 VPN。",
-      text: "查看服务器状态和流量、创建连接、发布路由、配置 Hysteria 2、Xray、Mihomo、sing-box 与 AmneziaWG 3.1、运行网络诊断并安装更新——全部都在浏览器中完成。",
+      text: "查看服务器状态和流量、创建连接、发布路由、配置 Hysteria 2、Xray、Mihomo、sing-box 与 AmneziaWG 3.1 并安装更新——全部都在浏览器中完成。",
       points: ["连接与流量", "路由与协议", "更新与维护"],
       imageAlt: "显示服务器状态、流量和连接的 Outpost Web 面板",
     },
@@ -341,7 +341,7 @@ export const landing: Record<LocaleId, LandingCopy> = {
     panel: {
       eyebrow: "همهٔ مدیریت در مرورگر",
       title: "یک پنل وب روشن و ساده. کل VPN شما.",
-      text: "وضعیت سرور و ترافیک را ببینید، اتصال بسازید، مسیرها را منتشر کنید، موتورهای Hysteria 2، Xray، Mihomo، sing-box و AmneziaWG 3.1 را تنظیم کنید، عیب‌یابی شبکه را اجرا کنید و به‌روزرسانی نصب کنید—همه در مرورگر.",
+      text: "وضعیت سرور و ترافیک را ببینید، اتصال بسازید، مسیرها را منتشر کنید، موتورهای Hysteria 2، Xray، Mihomo، sing-box و AmneziaWG 3.1 را تنظیم کنید و به‌روزرسانی نصب کنید—همه در مرورگر.",
       points: ["اتصال‌ها و ترافیک", "مسیرها و پروتکل‌ها", "به‌روزرسانی و نگهداری"],
       imageAlt: "پنل وب Outpost با وضعیت سرور، ترافیک و اتصال‌ها",
     },

@@ -16,6 +16,28 @@ jobs:
         with:
           bun-version: "1.4.2"
       - run: bun install --frozen-lockfile
+      - name: Check version sync
+        run: |
+          manifest_version="$(bun -e 'console.log(JSON.parse(require("node:fs").readFileSync(".manifest/project.json", "utf8")).version?.value ?? "")')"
+          if [ -z "$manifest_version" ]; then
+            echo "Missing version.value in .manifest/project.json" >&2
+            exit 1
+          fi
+          for pkg in \
+            package.json \
+            source/applications/server/package.json \
+            source/applications/rules-server/package.json \
+            source/applications/panel/package.json \
+            source/applications/website/package.json \
+            source/packages/core/package.json \
+            source/packages/shared/package.json \
+            source/packages/diagnostics/package.json; do
+            actual="$(bun -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).version ?? "")' "$pkg")"
+            if [ "$actual" != "$manifest_version" ]; then
+              echo "Version mismatch in $pkg: expected $manifest_version, got $actual" >&2
+              exit 1
+            fi
+          done
       - run: |
           shellcheck \
             source/packages/host/scripts/bootstrap \
@@ -40,6 +62,7 @@ jobs:
             workspace/releases/integration-release.sh
       - run: |
           bunx tsc --noEmit
+          bun test workspace/actions/verification/regression.test.ts
           (cd source/applications/panel && bun run build)
       - name: Validate generated subscriptions with native engines
         env:
@@ -53,7 +76,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends nginx
           bun workspace/actions/verification/integration-transports.ts
           bun workspace/actions/verification/integration-additional-transports.ts
+          bun workspace/actions/verification/integration-telemetry.ts
       - run: (cd source/applications/server && bun run build)
+      - run: (cd source/applications/rules-server && bun run build)
 
   agent:
     runs-on: ubuntu-24.04
@@ -66,7 +91,8 @@ jobs:
         with:
           go-version: "1.25.x"
           cache-dependency-path: source/applications/agent/go.sum
-      - run: go test ./...
+      - run: go vet ./...
+      - run: go test -race ./...
       - run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o ../../../workspace/releases/builds/dist/outpost-agent ./cmd/outpost-agent
 
   website:

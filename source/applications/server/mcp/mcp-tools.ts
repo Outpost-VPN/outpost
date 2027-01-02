@@ -3,7 +3,7 @@ import {engineIds} from "@outpost/shared/engines";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { version } from "@outpost/core/version";
-import type { OutpostApi } from "@outpost/shared/api";
+import { OutpostApiError, avatarSchema, type OutpostApi } from "@outpost/shared/api";
 import { settingsPatchSchema } from "@outpost/shared/settings";
 import { routeSubscriptionConfigSchema } from "@outpost/shared/route-subscription";
 import {diagnosticSchema, eventQuerySchema, trafficQuerySchema, queryString} from "@outpost/shared/diagnostics";
@@ -12,6 +12,34 @@ type Result = { content: Array<{ type: "text"; text: string }>; isError?: boolea
 
 export function createMcpServer(api: OutpostApi) {
   const server = new McpServer({ name: "outpost", version });
+  const originalRegisterTool = server.registerTool.bind(server);
+  server.registerTool = ((
+    name: Parameters<typeof originalRegisterTool>[0],
+    cfg: Parameters<typeof originalRegisterTool>[1],
+    cb: Parameters<typeof originalRegisterTool>[2],
+  ) =>
+    originalRegisterTool(name, cfg, (async (...args: unknown[]) => {
+      try {
+        return await (cb as (...inner: unknown[]) => Promise<Result>)(...args);
+      } catch (err) {
+        if (err instanceof OutpostApiError) {
+          return {
+            isError: true,
+            content: [{
+              type: "text",
+              text: JSON.stringify({
+                error: err.message,
+                status: err.status,
+                code: err.code,
+                details: err.details,
+                requestId: err.requestId,
+              }),
+            }],
+          };
+        }
+        throw err;
+      }
+    }) as typeof cb)) as typeof server.registerTool;
 
   server.registerTool("settings_get", {
     title: "Настройки Outpost",
@@ -80,7 +108,7 @@ export function createMcpServer(api: OutpostApi) {
     inputSchema: {
       name: z.string().trim().min(1).max(80),
       color: z.enum(["blue", "green", "peach", "violet", "slate"]).default("blue"),
-      avatar: z.string().regex(/^avatar-(?:person|group|current|\d{1,3})$/).default("avatar-person"),
+      avatar: avatarSchema.default("avatar-person"),
     },
     annotations: { destructiveHint: false, idempotentHint: false },
   }, async (input) => result(await api.post("/api/v1/connections", input)));
@@ -140,7 +168,10 @@ export function createMcpServer(api: OutpostApi) {
     description: "Включает/выключает и настраивает подписку на центральный сервер правил (URL, Bearer-токен чтения, интервал опроса в минутах). Если URL не менялся и token не передан, прежний токен сохраняется; при смене URL прежний токен очищается. Требует routes:write.",
     inputSchema: routeSubscriptionConfigSchema.shape,
     annotations: { destructiveHint: false, idempotentHint: true },
-  }, async (input) => result(await api.put("/api/v1/routes/subscription", input)));
+  }, async (input) => {
+    const data = await api.put<{ status?: string }>("/api/v1/routes/subscription", input);
+    return result(data, data.status === "error");
+  });
 
   server.registerTool("routes_subscription_refresh", {
     title: "Обновить правила из подписки",
@@ -151,11 +182,9 @@ export function createMcpServer(api: OutpostApi) {
     return result(data, data.status === "error");
   });
 
-  const noUpdateArgs = z.object({}).strict();
   server.registerTool("update_status", {
     title: "Состояние обновления Outpost",
     description: "Читает состояние проверки и подготовки релиза без обращения к GitHub. Требует operations:read.",
-    inputSchema: noUpdateArgs,
     annotations: { readOnlyHint: true },
   }, async () => {
     const state = await api.get<{ status: string }>("/api/v1/updates");
@@ -165,20 +194,18 @@ export function createMcpServer(api: OutpostApi) {
   server.registerTool("update_check", {
     title: "Проверить обновления Outpost",
     description: "Запрашивает свежий релиз в настроенном канале. Требует operations:write. При available=true вызовите update_prepare.",
-    inputSchema: noUpdateArgs,
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   }, async () => result(await api.post("/api/v1/updates/check")));
 
   server.registerTool("update_prepare", {
     title: "Подготовить обновление Outpost",
     description: "Скачивает и проверяет подписанный релиз без установки и перезапуска. Требует operations:write. Для установки передайте возвращённый payload без изменений в operation_preview и затем operation_confirm с action=update.apply тем же ключом.",
-    inputSchema: noUpdateArgs,
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   }, async () => result(await api.post("/api/v1/updates/prepare")));
 
   server.registerTool("operation_preview", {
     title: "Предпросмотр опасной операции",
-    description: "Возвращает immutable preview и confirmation ID, привязанный к текущему API-токену. Требует operations:write (и connections:rotate для connection.rotate). Ничего не применяет. Для connection.rotate передайте payload { connectionId: UUID }.",
+    description: "Возвращает immutable preview и confirmation ID, привязанный к текущему API-токену. Требует operations:write (а также connections:rotate для connection.rotate и engines:write для engine.update). Ничего не применяет. Для connection.rotate передайте payload { connectionId: UUID }.",
     inputSchema: {
       action: z.enum(["service.restart", "service.start", "service.stop", "engine.update", "nginx.reload", "update.apply", "backup.export", "connection.rotate"]),
       payload: z.record(z.string(), z.unknown()).default({}),
@@ -188,7 +215,7 @@ export function createMcpServer(api: OutpostApi) {
 
   server.registerTool("operation_confirm", {
     title: "Подтвердить опасную операцию",
-    description: "Применяет ровно тот preview, которому соответствует confirmation ID и payload. Требует operations:write (и connections:rotate для connection.rotate) и тот же API-токен, которым создан preview.",
+    description: "Применяет ровно тот preview, которому соответствует confirmation ID и payload. Требует operations:write (а также connections:rotate для connection.rotate и engines:write для engine.update) и тот же API-токен, которым создан preview.",
     inputSchema: {
       confirmation_id: z.string().uuid(),
       action: z.enum(["service.restart", "service.start", "service.stop", "engine.update", "nginx.reload", "update.apply", "backup.export", "connection.rotate"]),

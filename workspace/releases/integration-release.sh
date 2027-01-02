@@ -87,9 +87,19 @@ for _ in {1..10}; do
   if ! pgrep -x nginx >/dev/null 2>&1; then break; fi
   sleep 0.5
 done
+bind_smoke_nginx_loopback() {
+  local target=$1
+  if ss -H -ltn '( sport = :443 )' | grep -q '127\.0\.0\.2:443'; then
+    sed -i 's/listen 443 /listen 127.0.0.1:443 /g' "$target"
+  fi
+  if ss -H -ltn '( sport = :80 )' | grep -q '127\.0\.0\.2:80'; then
+    sed -i 's/listen 80\([ ;]\)/listen 127.0.0.1:80\1/g' "$target"
+  fi
+}
 sed -e 's|__DOMAIN__|release-smoke.example|g' -e 's|__PUBLIC_IP__|203.0.113.42|g' \
   -e 's|__XHTTP_PATH__|/release-smoke-xhttp|g' -e 's|__GRPC_SERVICE__|release-smoke-grpc|g' \
   /opt/outpost/current/infra/nginx/outpost.conf.template >/etc/nginx/sites-available/outpost
+bind_smoke_nginx_loopback /etc/nginx/sites-available/outpost
 rm -f /etc/nginx/sites-enabled/default
 ln -s /etc/nginx/sites-available/outpost /etc/nginx/sites-enabled/outpost
 install -m 0644 /opt/outpost/current/infra/systemd/*.service /etc/systemd/system/
@@ -143,22 +153,25 @@ cp "$archive" /var/lib/outpost/incoming/update.tar.gz
 minisign -S -W -s "$lab/test.key" -m /var/lib/outpost/incoming/update.tar.gz
 /opt/outpost/current/infra/scripts/apply-update /var/lib/outpost/incoming/update.tar.gz \
   /var/lib/outpost/incoming/update.tar.gz.minisig "$version"
+bind_smoke_nginx_loopback /opt/outpost/current/infra/nginx/outpost.conf.template
 ready
 test "$(basename "$(readlink -f /opt/outpost/current)")" = "$version"
 test "$(systemctl show -p DynamicUser --value hysteria-server)" = yes
 test "$(stat -c %u "$hysteria_dir")" = 0
 test -z "$(find "$hysteria_dir" -maxdepth 0 -perm /022 -print)"
 after_hysteria=$(systemctl show -p MainPID --value hysteria-server)
+after_xray=$(systemctl show -p MainPID --value xray)
 test "$after_hysteria" -gt 0
-# Preset v3 deliberately enables authenticated speedtest on this default fixture.
+test "$after_xray" -gt 0
+# Preset migrations upgrade Hysteria (v2->v4) and Xray (v2->v3) from beta.4.
 test "$after_hysteria" != "$before_hysteria"
-test "$(systemctl show -p MainPID --value xray)" = "$before_xray"
+test "$after_xray" != "$before_xray"
 fixture verify
 OUTPOST_RESTART_HYSTERIA=1 OUTPOST_RESTART_XRAY=1 \
   /opt/outpost/current/infra/scripts/outpostctl reconcile-engine-presets
 test "$(systemctl show -p MainPID --value hysteria-server)" = "$after_hysteria"
-test "$(systemctl show -p MainPID --value xray)" = "$before_xray"
-echo "Signed baseline update passed with Hysteria preset migration and idempotent reconciliation; Xray stayed running"
+test "$(systemctl show -p MainPID --value xray)" = "$after_xray"
+echo "Signed baseline update passed with Hysteria/Xray preset migrations and idempotent reconciliation"
 
 # Reproduce the VPS restriction only on this disposable host. A public literal
 # routed locally avoids external ICMP filtering and makes the probe deterministic.

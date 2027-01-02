@@ -14,8 +14,8 @@ from pathlib import Path
 
 from native_transports import (BINARIES, NativeTransportProbe, child_process,
                                free_port, timestamp, wait_listener)
-from path_probe import ENDPOINTS, tls_probe
-from probe import SERVER_IP, SERVER_NAME, inspect_network
+from path_probe import OPENSSL, SECONDARY_IP, SECONDARY_NAME, tls_probe
+from probe import SERVER_IP, SERVER_NAME, inspect_network, open_private
 
 
 STRATEGIES = {
@@ -60,11 +60,12 @@ def socks_connect(port, address, target_port, timeout=7):
         raise
 
 
-def https_probe(port, address, domain, log_path):
+def https_probe(port, address, domain, log_path, openssl=None):
     started_at = timestamp()
     result = tls_probe(0, address, domain, 'tls1_3', domain, 0, 7, log_path,
                        connector=lambda interface, host, target_port, timeout:
-                           socks_connect(port, host, target_port, timeout))
+                           socks_connect(port, host, target_port, timeout),
+                       openssl=openssl)
     result.update(started_at=started_at,
                   stage='http' if result['verified'] else 'tls',
                   ok=result['verified'] and result['response'].startswith('HTTP/1.1 200'))
@@ -78,6 +79,19 @@ def main():
     parser.add_argument('--interface-library', type=Path, required=True)
     parser.add_argument('--profiles', type=Path, required=True)
     parser.add_argument('--interface', default='en0')
+    parser.add_argument('--primary-ip', default=SERVER_IP,
+                        help='Primary server IPv4 (env: OUTPOST_PRIMARY_IP)')
+    parser.add_argument('--primary-host', default=SERVER_NAME,
+                        help='Primary server hostname (env: OUTPOST_PRIMARY_HOST)')
+    parser.add_argument('--secondary-ip', default=SECONDARY_IP,
+                        help='Secondary server IPv4 (env: OUTPOST_SECONDARY_IP)')
+    parser.add_argument('--secondary-host', default=SECONDARY_NAME,
+                        help='Secondary server hostname (env: OUTPOST_SECONDARY_HOST)')
+    parser.add_argument('--openssl', default=OPENSSL,
+                        help='Path to openssl binary (env: OUTPOST_OPENSSL)')
+    parser.add_argument('--expected-subnet', type=ipaddress.ip_network,
+                        default=os.environ.get('OUTPOST_EXPECTED_SUBNET') or None,
+                        help='Optional CIDR guard for the selected interface (env: OUTPOST_EXPECTED_SUBNET)')
     parser.add_argument('--strategies', nargs='+', choices=STRATEGIES, default=list(STRATEGIES))
     parser.add_argument('--protocols', nargs='*', choices=['anytls', 'trusttunnel', 'naive'],
                         default=['anytls'])
@@ -85,26 +99,31 @@ def main():
     args = parser.parse_args()
     if args.interval < 5:
         parser.error('Keep at least five seconds between strategy probes')
-    address = subprocess.check_output(['ipconfig', 'getifaddr', args.interface], text=True).strip()
-    if ipaddress.ip_address(address) not in ipaddress.ip_network('192.168.31.0/24'):
-        parser.error('Expected FAMLES LAN; no settings changed')
+    try:
+        primary_ip = str(ipaddress.IPv4Address(args.primary_ip))
+        secondary_ip = str(ipaddress.IPv4Address(args.secondary_ip))
+    except ValueError as error:
+        parser.error(f'Invalid server IP: {error}')
+    if args.expected_subnet is not None:
+        address = subprocess.check_output(['ipconfig', 'getifaddr', args.interface], text=True).strip()
+        if ipaddress.ip_address(address) not in args.expected_subnet:
+            parser.error(f'Expected interface address in {args.expected_subnet}; no settings changed')
     args.directory.mkdir(mode=0o700)
     for name in ['mihomo-modern.yaml', 'sing-box-modern.json']:
         target = args.directory / name
-        shutil.copyfile(args.profiles / name, target)
-        target.chmod(0o600)
-    native = NativeTransportProbe(args.directory, args.interface, BINARIES)
+        with (args.profiles / name).open('rb') as source, open_private(target, 'wb') as destination:
+            shutil.copyfileobj(source, destination)
+    native = NativeTransportProbe(args.directory, args.interface, BINARIES,
+                                  primary_ip=primary_ip, secondary_ip=secondary_ip)
     environment = {**os.environ, 'DYLD_INSERT_LIBRARIES': str(args.interface_library.resolve()),
                    'OUTPOST_TPWS_INTERFACE': args.interface}
     base = [str(args.tpws.resolve()), '--socks', '--bind-addr=127.0.0.1', '--no-resolve',
             '--maxconn=16', '--debug=2']
-    secondary_ip, secondary_name = ENDPOINTS['secondary']
-    before = args.directory / 'network-before.json'
-    before.write_text(json.dumps(inspect_network(args.interface), indent=2))
-    before.chmod(0o600)
+    secondary_name = args.secondary_host
+    with open_private(args.directory / 'network-before.json', 'w') as output:
+        output.write(json.dumps(inspect_network(args.interface), indent=2))
     results_path = args.directory / 'results.jsonl'
-    with results_path.open('x') as output:
-        results_path.chmod(0o600)
+    with open_private(results_path, 'x') as output:
 
         def record(value):
             output.write(json.dumps(value) + '\n')
@@ -138,11 +157,12 @@ def main():
             control_command = base + [f'--port={control_port}', '--filter-l7=tls', *options]
             # This control follows the existing default VPN route. It proves
             # the primary TLS endpoint accepts the modified records; it is
-            # deliberately never counted as success through FAMLES.
+            # deliberately never counted as success through the direct uplink.
             with child_process(control_command, directory / 'default-route-tpws.log') as process:
                 wait_listener(process, control_port)
-                default_control = https_probe(control_port, SERVER_IP, SERVER_NAME,
-                                              directory / 'default-route-tls.log')
+                default_control = https_probe(control_port, primary_ip, args.primary_host,
+                                              directory / 'default-route-tls.log',
+                                              openssl=args.openssl)
                 record({'kind': 'https-default-route-control', 'strategy': strategy,
                         **default_control})
                 if strategy == 'baseline':
@@ -154,13 +174,15 @@ def main():
                         record(control_probe)
             with child_process(command, log, environment) as process:
                 wait_listener(process, port)
-                control = https_probe(port, secondary_ip, secondary_name, directory / 'control-tls.log')
+                control = https_probe(port, secondary_ip, secondary_name,
+                                      directory / 'control-tls.log', openssl=args.openssl)
                 record({'kind': 'https-control', 'strategy': strategy, **control})
                 if not control.get('ok'):
                     record({'kind': 'secondary-control-failed', 'strategy': strategy,
                             'primary_server_acceptance_control': default_control.get('ok', False)})
                 time.sleep(args.interval)
-                result = https_probe(port, SERVER_IP, SERVER_NAME, directory / 'primary-tls.log')
+                result = https_probe(port, primary_ip, args.primary_host,
+                                     directory / 'primary-tls.log', openssl=args.openssl)
                 record({'kind': 'https-primary', 'strategy': strategy, **result})
                 for protocol in args.protocols:
                     time.sleep(args.interval)
@@ -170,9 +192,8 @@ def main():
             if 'interface-guard: bound=' not in log.read_text():
                 raise RuntimeError('No bound outbound socket observed')
             time.sleep(args.interval)
-    after = args.directory / 'network-after.json'
-    after.write_text(json.dumps(inspect_network(args.interface), indent=2))
-    after.chmod(0o600)
+    with open_private(args.directory / 'network-after.json', 'w') as output:
+        output.write(json.dumps(inspect_network(args.interface), indent=2))
 
 
 if __name__ == '__main__':

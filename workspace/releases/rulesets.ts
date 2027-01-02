@@ -75,7 +75,7 @@ try {
     writeFileSync(join(stage, "licenses", `sing-${family}.txt`), await download(current.license));
   }
   const materializedCodes = parseGeoSiteDatabase(geositeDatabase.bytes);
-  const missingCodes = codes.geosite.filter((code) => !materializedCodes.has(code));
+  const missingCodes = codes.geosite.filter((code) => !materializedCodes.get(code)?.length);
   if (missingCodes.length) throw new Error(`dlc.dat does not contain SagerNet categories: ${missingCodes.slice(0, 20).join(", ")}`);
   writeFileSync(join(stage, "licenses", "domain-list-community.txt"), await download(geositeDatabase.license));
 
@@ -102,10 +102,15 @@ try {
   writeFileSync(join(stage, "THIRD_PARTY_NOTICES.md"), `# Outpost rule-set bundle\n\nThe SRS files are generated and published by the official SagerNet sing-geosite and sing-geoip projects. The bundled geosite.dat is the verified dlc.dat release from v2fly/domain-list-community and is expanded by the Outpost server before profiles are rendered. Source revisions and checksums are recorded in sources.json; license texts are included in licenses/.\n`);
 
   mkdirSync(output, { recursive: true });
+  for (const entry of readdirSync(output, { withFileTypes: true })) {
+    if (entry.isFile() && entry.name.startsWith("rulesets-") && entry.name.endsWith(".tar.gz")) {
+      rmSync(join(output, entry.name), { force: true });
+    }
+  }
   const bundleName = `rulesets-${version}.tar.gz`;
   const bundlePath = join(output, bundleName);
-  rmSync(bundlePath, { force: true });
-  await command(["tar", "-czf", bundlePath, "-C", stage, "geosite", "geoip", "geosite.dat", "licenses", "sources.json", "THIRD_PARTY_NOTICES.md"]);
+  const ownerArgs = process.platform === "linux" ? ["--owner=0", "--group=0", "--numeric-owner"] : [];
+  await command(["tar", ...ownerArgs, "-czf", bundlePath, "-C", stage, "geosite", "geoip", "geosite.dat", "licenses", "sources.json", "THIRD_PARTY_NOTICES.md"]);
   const bundleUrl = process.env.OUTPOST_RULESET_BUNDLE_URL
     ?? `https://github.com/${repository}/releases/download/rulesets/${bundleName}`;
   const manifest = {
@@ -176,8 +181,9 @@ async function download(url: string) {
 
 async function request(url: string, headers: Record<string, string> = {}) {
   const token = process.env.GITHUB_TOKEN;
+  const sendAuth = Boolean(token) && new URL(url).hostname === "api.github.com";
   const response = await fetch(url, {
-    headers: { "user-agent": "outpost-ruleset-builder", ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers },
+    headers: { "user-agent": "outpost-ruleset-builder", ...(sendAuth ? { authorization: `Bearer ${token}` } : {}), ...headers },
     signal: AbortSignal.timeout(120_000),
   });
   if (!response.ok) throw new Error(`Download failed (${response.status}): ${url}`);

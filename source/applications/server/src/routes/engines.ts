@@ -2,7 +2,7 @@ import { engineMetadata, isEngine, type EngineId } from "@outpost/shared/engines
 import type { ConnectionSyncService } from "@outpost/core/connections/connection-sync";
 import type { OutpostDatabase } from "@outpost/core/db/database";
 import { ServiceError } from "@outpost/core/errors";
-import { actor, empty, json, type HttpRouter } from "../http-router";
+import { actor, empty, json, requireObjectBody, type HttpRouter } from "../http-router";
 import type { ConnectionCredential } from "@outpost/core/models";
 import type { ConnectionMethodService } from "@outpost/core/engines/connection-methods";
 import type { EngineConfigService } from "@outpost/core/engines/engines";
@@ -43,7 +43,7 @@ export function registerEngineRoutes(
     return json(await connectionSync.reconcile(() => methods.save(body, actor(ctx))), 201);
   });
   router.post("/api/v1/methods/reorder", { scope: "engines:write" }, async (ctx) => {
-    const body = await ctx.json<{ ids: unknown }>();
+    const body = requireObjectBody<{ ids?: unknown }>(await ctx.json());
     return json(await connectionSync.reconcile(() => methods.reorder(body.ids, actor(ctx))));
   });
   router.patch("/api/v1/methods/:id", { scope: "engines:write" }, async (ctx) => {
@@ -57,14 +57,14 @@ export function registerEngineRoutes(
 
   router.get("/api/v1/engines/configurations", { scope: "engines:read" }, () => json(engineConfigs.state()));
   router.post("/api/v1/engines/configurations/preview", { scope: "engines:write" }, async (ctx) => {
-    const body = await ctx.json<{ engine: EngineId; template: string }>();
-    return json(engineConfigs.preview(engineName(body.engine), engineTemplate(body.template), activeCredentials()));
+    const body = requireObjectBody<{ engine?: EngineId; template?: string }>(await ctx.json());
+    return json(engineConfigs.preview(engineName(body.engine ?? ""), engineTemplate(body.template), activeCredentials()));
   });
   router.post("/api/v1/engines/configurations/apply", { scope: "engines:write" }, async (ctx) => {
-    const body = await ctx.json<{ engine: EngineId; template: string }>();
+    const body = requireObjectBody<{ engine?: EngineId; template?: string }>(await ctx.json());
     return json(
       await connectionSync.reconcile(() =>
-        engineConfigs.apply(engineName(body.engine), engineTemplate(body.template), activeCredentials(), actor(ctx)),
+        engineConfigs.apply(engineName(body.engine ?? ""), engineTemplate(body.template), activeCredentials(), actor(ctx)),
       ),
     );
   });

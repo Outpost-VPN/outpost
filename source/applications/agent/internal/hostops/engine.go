@@ -13,9 +13,10 @@ import (
 )
 
 var (
-	ssPIDRegex     = regexp.MustCompile(`pid=([0-9]+)`)
-	portNumberRe   = regexp.MustCompile(`^[0-9]+$`)
-	natRedirectRe  = regexp.MustCompile(`^([0-9]{1,5})-([0-9]{1,5})/udp->([0-9]{1,5})$`)
+	ssPIDRegex          = regexp.MustCompile(`pid=([0-9]+)`)
+	portNumberRe        = regexp.MustCompile(`^[0-9]+$`)
+	natRedirectRe       = regexp.MustCompile(`^([0-9]{1,5})-([0-9]{1,5})/udp->([0-9]{1,5})$`)
+	legacyLetsEncryptRe = regexp.MustCompile(`/etc/letsencrypt/live/([A-Za-z0-9._-]+)/`)
 )
 
 func CheckEngineHealth(ctx context.Context, engine string) error {
@@ -123,14 +124,19 @@ func clearEngineFirewall(ctx context.Context, engine string) error {
 		return err
 	}
 	chain := firewallChain(engine)
-	_, _ = RunCmd(ctx, "iptables", "-D", "ufw-user-input", "-j", chain)
-	_, _ = RunCmd(ctx, "iptables", "-F", chain)
-	_, _ = RunCmd(ctx, "iptables", "-X", chain)
 	nat := natChain(engine)
-	_, _ = RunCmd(ctx, "iptables", "-t", "nat", "-D", "PREROUTING", "-j", nat)
-	_, _ = RunCmd(ctx, "iptables", "-t", "nat", "-F", nat)
-	_, _ = RunCmd(ctx, "iptables", "-t", "nat", "-X", nat)
+	clearFirewallFamily(ctx, "iptables", "ufw-user-input", chain, nat)
+	clearFirewallFamily(ctx, "ip6tables", "ufw6-user-input", chain, nat)
 	return nil
+}
+
+func clearFirewallFamily(ctx context.Context, bin, ufwChain, chain, nat string) {
+	_, _ = RunCmd(ctx, bin, "-D", ufwChain, "-j", chain)
+	_, _ = RunCmd(ctx, bin, "-F", chain)
+	_, _ = RunCmd(ctx, bin, "-X", chain)
+	_, _ = RunCmd(ctx, bin, "-t", "nat", "-D", "PREROUTING", "-j", nat)
+	_, _ = RunCmd(ctx, bin, "-t", "nat", "-F", nat)
+	_, _ = RunCmd(ctx, bin, "-t", "nat", "-X", nat)
 }
 
 func setEngineFirewall(ctx context.Context, engine string) error {
@@ -144,7 +150,7 @@ func setEngineFirewall(ctx context.Context, engine string) error {
 	}
 	var redirects []string
 	if FileExists(DatabasePath) {
-		redirectsOut, err := Outpostctl(ctx, OutpostctlBin, ProdOutpostEnv(), "engine-nat-redirects", engine)
+		redirectsOut, err := OutpostctlAsOutpost(ctx, OutpostctlBin, ProdOutpostEnv(), "engine-nat-redirects", engine)
 		if err != nil {
 			return err
 		}
@@ -158,16 +164,35 @@ func setEngineFirewall(ctx context.Context, engine string) error {
 		}
 		filterEndpoints = append(filterEndpoints, fmt.Sprintf("%d:%d/udp", start, end))
 	}
-	if _, err := RunCmd(ctx, "iptables", "-S", "ufw-user-input"); err != nil {
+	if err := applyFirewallFamily(ctx, "iptables", "iptables-restore", "ufw-user-input", chain, filterEndpoints); err != nil {
 		return err
 	}
-	if _, err := RunCmd(ctx, "iptables", "-N", chain); err != nil {
-		if _, checkErr := RunCmd(ctx, "iptables", "-S", chain); checkErr != nil {
+	if err := setEngineNatRulesFamily(ctx, "iptables", "iptables-restore", engine, redirects); err != nil {
+		return err
+	}
+	// Mirror rules for IPv6 whenever UFW's IPv6 chain is active on the host.
+	if _, err := RunCmd(ctx, "ip6tables", "-S", "ufw6-user-input"); err == nil {
+		if err := applyFirewallFamily(ctx, "ip6tables", "ip6tables-restore", "ufw6-user-input", chain, filterEndpoints); err != nil {
+			return err
+		}
+		if err := setEngineNatRulesFamily(ctx, "ip6tables", "ip6tables-restore", engine, redirects); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func applyFirewallFamily(ctx context.Context, bin, restoreBin, ufwChain, chain string, filterEndpoints []string) error {
+	if _, err := RunCmd(ctx, bin, "-S", ufwChain); err != nil {
+		return err
+	}
+	if _, err := RunCmd(ctx, bin, "-N", chain); err != nil {
+		if _, checkErr := RunCmd(ctx, bin, "-S", chain); checkErr != nil {
 			return checkErr
 		}
 	}
-	if _, err := RunCmd(ctx, "iptables", "-C", "ufw-user-input", "-j", chain); err != nil {
-		if _, insertErr := RunCmd(ctx, "iptables", "-I", "ufw-user-input", "1", "-j", chain); insertErr != nil {
+	if _, err := RunCmd(ctx, bin, "-C", ufwChain, "-j", chain); err != nil {
+		if _, insertErr := RunCmd(ctx, bin, "-I", ufwChain, "1", "-j", chain); insertErr != nil {
 			return insertErr
 		}
 	}
@@ -176,27 +201,25 @@ func setEngineFirewall(ctx context.Context, engine string) error {
 		return err
 	}
 	// Replace only our chain atomically; preserve all UFW and other service rules.
-	if _, err := RunCmdEnv(ctx, nil, rules, "iptables-restore", "--noflush"); err != nil {
-		return err
-	}
-	return setEngineNatRules(ctx, engine, redirects)
+	_, err = RunCmdEnv(ctx, nil, rules, restoreBin, "--noflush")
+	return err
 }
 
-func setEngineNatRules(ctx context.Context, engine string, redirects []string) error {
+func setEngineNatRulesFamily(ctx context.Context, bin, restoreBin, engine string, redirects []string) error {
 	nat := natChain(engine)
 	if len(redirects) == 0 {
-		_, _ = RunCmd(ctx, "iptables", "-t", "nat", "-D", "PREROUTING", "-j", nat)
-		_, _ = RunCmd(ctx, "iptables", "-t", "nat", "-F", nat)
-		_, _ = RunCmd(ctx, "iptables", "-t", "nat", "-X", nat)
+		_, _ = RunCmd(ctx, bin, "-t", "nat", "-D", "PREROUTING", "-j", nat)
+		_, _ = RunCmd(ctx, bin, "-t", "nat", "-F", nat)
+		_, _ = RunCmd(ctx, bin, "-t", "nat", "-X", nat)
 		return nil
 	}
-	if _, err := RunCmd(ctx, "iptables", "-t", "nat", "-N", nat); err != nil {
-		if _, checkErr := RunCmd(ctx, "iptables", "-t", "nat", "-S", nat); checkErr != nil {
+	if _, err := RunCmd(ctx, bin, "-t", "nat", "-N", nat); err != nil {
+		if _, checkErr := RunCmd(ctx, bin, "-t", "nat", "-S", nat); checkErr != nil {
 			return checkErr
 		}
 	}
-	if _, err := RunCmd(ctx, "iptables", "-t", "nat", "-C", "PREROUTING", "-j", nat); err != nil {
-		if _, insertErr := RunCmd(ctx, "iptables", "-t", "nat", "-I", "PREROUTING", "1", "-j", nat); insertErr != nil {
+	if _, err := RunCmd(ctx, bin, "-t", "nat", "-C", "PREROUTING", "-j", nat); err != nil {
+		if _, insertErr := RunCmd(ctx, bin, "-t", "nat", "-I", "PREROUTING", "1", "-j", nat); insertErr != nil {
 			return insertErr
 		}
 	}
@@ -204,7 +227,7 @@ func setEngineNatRules(ctx context.Context, engine string, redirects []string) e
 	if err != nil {
 		return err
 	}
-	_, err = RunCmdEnv(ctx, nil, rules, "iptables-restore", "--noflush")
+	_, err = RunCmdEnv(ctx, nil, rules, restoreBin, "--noflush")
 	return err
 }
 
@@ -298,7 +321,7 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 			return "", err
 		}
 		effectiveSource = filepath.Join(stageDir, filepath.Base(targetPath))
-		if err := copyFileRaw(sourcePath, effectiveSource, 0600); err != nil {
+		if err := CopyRegularBeneath(RuntimeDir, sourcePath, effectiveSource, 0600); err != nil {
 			return "", err
 		}
 	}
@@ -318,7 +341,7 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 	switch engine + ":" + targetPath {
 	case "xray:/etc/outpost/engines/xray.json":
 		service = "xray"
-		if out, err := RunCmd(ctx, "/opt/outpost/engines/xray/current/xray", "run", "-test", "-config", effectiveSource); err != nil {
+		if out, err := ValidateEngineConfig(ctx, "xray", effectiveSource); err != nil {
 			return out, err
 		}
 	case "hysteria:/etc/outpost/engines/hysteria.yaml":
@@ -331,33 +354,29 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 		if err != nil {
 			return native, err
 		}
-		tmp, err := os.CreateTemp("", "outpost-awg-*")
-		if err != nil {
-			return "", err
-		}
-		awgNativePath = tmp.Name()
-		if _, err := tmp.WriteString(native); err != nil {
-			_ = tmp.Close()
-			return "", err
-		}
-		if err := tmp.Close(); err != nil {
-			return "", err
+		if stageDir != "" {
+			awgNativePath = filepath.Join(stageDir, "amneziawg.conf")
+			if err := os.WriteFile(awgNativePath, []byte(native), 0600); err != nil {
+				return "", err
+			}
+		} else {
+			tmp, err := os.CreateTemp("", "outpost-awg-*")
+			if err != nil {
+				return "", err
+			}
+			awgNativePath = tmp.Name()
+			if _, err := tmp.WriteString(native); err != nil {
+				_ = tmp.Close()
+				return "", err
+			}
+			if err := tmp.Close(); err != nil {
+				return "", err
+			}
 		}
 	case "mihomo:/etc/outpost/engines/mihomo.yaml":
 		service = "outpost-mihomo"
 		if IsExecutable("/opt/outpost/engines/mihomo/current/mihomo") {
-			mihomoHome, err := os.MkdirTemp("", "outpost-mihomo-test-*")
-			if err != nil {
-				return "", err
-			}
-			defer os.RemoveAll(mihomoHome)
-			validationSource, cleanupValidation, err := writeValidationConfigCopy(effectiveSource, "outpost-mihomo.service")
-			if err != nil {
-				return "", err
-			}
-			defer cleanupValidation()
-			safePaths := "SAFE_PATHS=" + TLSMirrorDir + ":/etc/outpost:/etc/letsencrypt"
-			if out, err := RunCmdEnv(ctx, []string{safePaths}, "", "/opt/outpost/engines/mihomo/current/mihomo", "-t", "-f", validationSource, "-d", mihomoHome); err != nil {
+			if out, err := ValidateEngineConfig(ctx, "mihomo", effectiveSource); err != nil {
 				return out, err
 			}
 		} else if restart != "0" {
@@ -366,12 +385,7 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 	case "sing-box:/etc/outpost/engines/sing-box.json":
 		service = "outpost-sing-box"
 		if IsExecutable("/opt/outpost/engines/sing-box/current/sing-box") {
-			validationSource, cleanupValidation, err := writeValidationConfigCopy(effectiveSource, "outpost-sing-box.service")
-			if err != nil {
-				return "", err
-			}
-			defer cleanupValidation()
-			if out, err := RunCmd(ctx, "/opt/outpost/engines/sing-box/current/sing-box", "check", "-c", validationSource); err != nil {
+			if out, err := ValidateEngineConfig(ctx, "sing-box", effectiveSource); err != nil {
 				return out, err
 			}
 		} else if restart != "0" {
@@ -393,22 +407,14 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 		return "", nil
 	}
 
-	backupPath := targetPath + ".previous"
+	backupPath := filepath.Join(stageDir, "previous")
 	hadTarget := false
 	if FileExists(targetPath) {
 		hadTarget = true
-		if err := copyFileRaw(targetPath, backupPath, 0640); err != nil {
+		if err := copyFileRaw(targetPath, backupPath, 0600); err != nil {
 			return "", err
 		}
-		if gid, err := LookupGroupGID("outpost"); err == nil {
-			_ = os.Chown(backupPath, 0, gid)
-		}
 	}
-	defer func() {
-		if hadTarget {
-			_ = os.Remove(backupPath)
-		}
-	}()
 	wasActive := IsServiceActive(ctx, service)
 
 	restore := func() {
@@ -416,9 +422,14 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 			_ = AtomicCopyFile(backupPath, targetPath, 0640, "root", "outpost")
 			if wasActive {
 				_, _ = Systemctl(ctx, "restart", service)
+			} else if restart != "0" {
+				_, _ = Systemctl(ctx, "stop", service)
 			}
 			_ = ApplyEngineFirewall(ctx, engine)
 		} else {
+			if restart != "0" {
+				_, _ = Systemctl(ctx, "stop", service)
+			}
 			_ = os.Remove(targetPath)
 			_ = ApplyEngineFirewall(ctx, engine, "--clear")
 		}
@@ -459,31 +470,118 @@ func credentialPrefixForService(serviceUnit string) string {
 }
 
 func rewriteTLSCredentialPaths(config []byte, serviceUnit string) []byte {
-	return bytes.ReplaceAll(config, []byte(credentialPrefixForService(serviceUnit)), []byte(TLSMirrorDir+"/"))
+	return rewriteValidationTLSPaths(config, serviceUnit, TLSMirrorDir)
 }
 
-func writeValidationConfigCopy(sourcePath, serviceUnit string) (string, func(), error) {
+func rewriteValidationTLSPaths(config []byte, serviceUnit, tlsDir string) []byte {
+	replacement := []byte(tlsDir + "/")
+	out := bytes.ReplaceAll(config, []byte(credentialPrefixForService(serviceUnit)), replacement)
+	out = bytes.ReplaceAll(out, []byte(TLSMirrorDir+"/"), replacement)
+	out = bytes.ReplaceAll(out, []byte("/etc/outpost-tls/"), replacement)
+	return legacyLetsEncryptRe.ReplaceAllFunc(out, func(match []byte) []byte {
+		sub := legacyLetsEncryptRe.FindSubmatch(match)
+		if len(sub) != 2 {
+			return match
+		}
+		domain := string(sub[1])
+		if domain == "." || strings.Contains(domain, "..") {
+			return match
+		}
+		return replacement
+	})
+}
+
+func prepareValidationDir(engine, sourcePath string) (string, string, int, int, error) {
 	data, err := os.ReadFile(sourcePath)
 	if err != nil {
-		return "", func() {}, err
-	}
-	prefix := []byte(credentialPrefixForService(serviceUnit))
-	if !bytes.Contains(data, prefix) {
-		return sourcePath, func() {}, nil
+		return "", "", -1, -1, err
 	}
 	dir, err := os.MkdirTemp("", "outpost-validate-*")
 	if err != nil {
-		return "", func() {}, err
+		return "", "", -1, -1, err
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
+
+	uid, gid, err := unprivilegedValidationIdentity()
+	if err != nil {
+		cleanup()
+		return "", "", -1, -1, err
+	}
 	if err := os.Chmod(dir, 0700); err != nil {
 		cleanup()
-		return "", func() {}, err
+		return "", "", -1, -1, err
 	}
-	dst := filepath.Join(dir, filepath.Base(sourcePath))
-	if err := os.WriteFile(dst, rewriteTLSCredentialPaths(data, serviceUnit), 0600); err != nil {
+	if uid >= 0 && gid >= 0 && os.Geteuid() == 0 {
+		if err := os.Chown(dir, uid, gid); err != nil {
+			cleanup()
+			return "", "", -1, -1, err
+		}
+	}
+
+	var serviceUnit string
+	switch engine {
+	case "xray":
+		serviceUnit = "xray.service"
+	case "mihomo":
+		serviceUnit = "outpost-mihomo.service"
+	case "sing-box":
+		serviceUnit = "outpost-sing-box.service"
+	default:
 		cleanup()
-		return "", func() {}, err
+		return "", "", -1, -1, fmt.Errorf("unsupported validation engine: %s", engine)
 	}
-	return dst, cleanup, nil
+
+	if engine == "mihomo" || engine == "sing-box" {
+		if err := writeEphemeralValidationTLS(dir, uid, gid); err != nil {
+			cleanup()
+			return "", "", -1, -1, err
+		}
+		data = rewriteValidationTLSPaths(data, serviceUnit, dir)
+	}
+
+	cfgPath := filepath.Join(dir, filepath.Base(sourcePath))
+	if err := os.WriteFile(cfgPath, data, 0400); err != nil {
+		cleanup()
+		return "", "", -1, -1, err
+	}
+	if uid >= 0 && gid >= 0 && os.Geteuid() == 0 {
+		if err := os.Chown(cfgPath, uid, gid); err != nil {
+			cleanup()
+			return "", "", -1, -1, err
+		}
+	}
+	return dir, cfgPath, uid, gid, nil
+}
+
+// ValidateEngineConfig runs engine config validation as an unprivileged user
+// inside an isolated temporary directory with ephemeral self-signed TLS files
+// so untrusted configs never run as root or touch real private keys.
+func ValidateEngineConfig(ctx context.Context, engine, sourcePath string) (string, error) {
+	dir, cfgPath, uid, gid, err := prepareValidationDir(engine, sourcePath)
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+
+	env := []string{"HOME=" + dir, "TMPDIR=" + dir}
+	switch engine {
+	case "xray":
+		return runCmdConfigured(ctx, uid, gid, env, "", dir, "/opt/outpost/engines/xray/current/xray", "run", "-test", "-config", cfgPath)
+	case "mihomo":
+		homeDir := filepath.Join(dir, "home")
+		if err := os.Mkdir(homeDir, 0700); err != nil {
+			return "", err
+		}
+		if uid >= 0 && gid >= 0 && os.Geteuid() == 0 {
+			if err := os.Chown(homeDir, uid, gid); err != nil {
+				return "", err
+			}
+		}
+		env = append(env, "SAFE_PATHS="+dir)
+		return runCmdConfigured(ctx, uid, gid, env, "", dir, "/opt/outpost/engines/mihomo/current/mihomo", "-t", "-f", cfgPath, "-d", homeDir)
+	case "sing-box":
+		return runCmdConfigured(ctx, uid, gid, env, "", dir, "/opt/outpost/engines/sing-box/current/sing-box", "check", "-c", cfgPath)
+	default:
+		return "", fmt.Errorf("unsupported validation engine: %s", engine)
+	}
 }

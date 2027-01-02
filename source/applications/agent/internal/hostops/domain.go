@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -57,6 +58,7 @@ func FinalizeDomain(ctx context.Context, domain, publicIP string) (string, error
 		"--non-interactive",
 		"--agree-tos",
 		"--register-unsafely-without-email",
+		"--keep-until-expiring",
 		"--webroot",
 		"--webroot-path", AcmeWebroot,
 		"--cert-name", domain,
@@ -145,10 +147,14 @@ func FinalizeDomain(ctx context.Context, domain, publicIP string) (string, error
 		return "", err
 	}
 
-	renderedNginx := RenderNginxConfig(string(nginxTemplate), domain, publicIP, xhttpPath, grpcService)
+	existingEnvBytes, err := os.ReadFile(filepath.Join(stage, "env.previous"))
+	if err != nil {
+		return "", err
+	}
+	renderedNginx := RenderNginxConfig(string(nginxTemplate), domain, publicIP, adminPath, xhttpPath, grpcService)
 	renderedHysteria := RenderHysteriaConfig(string(hysteriaTemplate), domain, statsSecret)
 	renderedXray := RenderXrayConfig(string(xrayTemplate), xhttpPath, grpcService)
-	renderedEnv := RenderOutpostEnv(version, publicIP, domain, adminPath, xhttpPath, grpcService, statsSecret)
+	renderedEnv := MergeOutpostEnv(existingEnvBytes, RenderOutpostEnv(version, publicIP, domain, adminPath, xhttpPath, grpcService, statsSecret))
 
 	if err := AtomicWriteBytes(NginxSitePath, []byte(renderedNginx), 0644, "root", "root"); err != nil {
 		return "", err
@@ -179,10 +185,15 @@ func FinalizeDomain(ctx context.Context, domain, publicIP string) (string, error
 	return "https://" + domain + adminPath + "/onboarding", nil
 }
 
-func RenderNginxConfig(tmpl, domain, publicIP, xhttpPath, grpcService string) string {
+func RenderNginxConfig(tmpl, domain, publicIP, adminPath, xhttpPath, grpcService string) string {
+	segment := strings.TrimPrefix(strings.TrimSpace(adminPath), "/")
+	if segment == "" {
+		segment = "admin"
+	}
 	return strings.NewReplacer(
 		"__DOMAIN__", domain,
 		"__PUBLIC_IP__", publicIP,
+		"__ADMIN_PATH_SEGMENT__", regexp.QuoteMeta(segment),
 		"__XHTTP_PATH__", xhttpPath,
 		"__GRPC_SERVICE__", grpcService,
 	).Replace(tmpl)

@@ -211,7 +211,7 @@ export function journalPresentation(type: string, data: Data, language: Locale, 
   if (language === "ru") return { title: fallbackTitle, description: fallbackDescription };
   const template = titles[language][type] ?? type;
   const title = interpolate(template, data);
-  return { title, description: description(data, language, fallbackDescription) };
+  return { title, description: description(type, data, language, fallbackDescription) };
 }
 
 export function journalActor(label: string, language: Locale) {
@@ -231,26 +231,195 @@ const uaLabels: Record<Exclude<Locale, "ru">, Record<string, string>> = {
   fa: { "Неизвестный браузер": "مرورگر ناشناخته", "Неизвестная система": "سیستم‌عامل ناشناخته", "Другой браузер": "مرورگر دیگر" },
 };
 
-function description(data: Data, language: Exclude<Locale, "ru">, fallback: string) {
+const rulesetErrors: Record<Exclude<Locale, "ru">, Record<string, string>> = {
+  en: {
+    "Индекс наборов недоступен": "Ruleset index is unavailable",
+    "Подпись индекса наборов недействительна": "Ruleset index signature is invalid",
+    "Архив наборов недоступен": "Ruleset bundle is unavailable",
+    "Checksum архива наборов не совпал": "Ruleset bundle checksum mismatch",
+    "Архив наборов повреждён": "Ruleset bundle is corrupted",
+    "Архив наборов содержит небезопасные пути": "Ruleset bundle contains unsafe paths",
+    "Не удалось распаковать наборы": "Failed to unpack rulesets",
+    "Новый набор не содержит кодов опубликованных маршрутов": "New ruleset is missing codes used by published routes",
+    "Некорректный индекс наборов": "Invalid ruleset index",
+    "Некорректная версия наборов": "Invalid ruleset version",
+    "Некорректное описание архива наборов": "Invalid ruleset bundle metadata",
+    "Индекс наборов не содержит каталог кодов": "Ruleset index is missing the code catalog",
+    "В архиве отсутствует geosite.dat": "Bundle is missing geosite.dat",
+    "GeoSite-база на сервере повреждена или отсутствует": "GeoSite database on the server is corrupted or missing",
+  },
+  "zh-CN": {
+    "Индекс наборов недоступен": "规则集索引不可用",
+    "Подпись индекса наборов недействительна": "规则集索引签名无效",
+    "Архив наборов недоступен": "规则集压缩包不可用",
+    "Checksum архива наборов не совпал": "规则集压缩包校验和不匹配",
+    "Архив наборов повреждён": "规则集压缩包已损坏",
+    "Архив наборов содержит небезопасные пути": "规则集压缩包包含不安全路径",
+    "Не удалось распаковать наборы": "解压规则集失败",
+    "Новый набор не содержит кодов опубликованных маршрутов": "新规则集缺少已发布路由使用的代码",
+    "Некорректный индекс наборов": "无效的规则集索引",
+    "Некорректная версия наборов": "无效的规则集版本",
+    "Некорректное описание архива наборов": "无效的规则集压缩包信息",
+    "Индекс наборов не содержит каталог кодов": "规则集索引缺少代码目录",
+    "В архиве отсутствует geosite.dat": "压缩包中缺少 geosite.dat",
+    "GeoSite-база на сервере повреждена или отсутствует": "服务器上的 GeoSite 数据库已损坏或缺失",
+  },
+  fa: {
+    "Индекс наборов недоступен": "نمایهٔ مجموعهٔ قوانین در دسترس نیست",
+    "Подпись индекса наборов недействительна": "امضای نمایهٔ مجموعهٔ قوانین نامعتبر است",
+    "Архив наборов недоступен": "بایگانی مجموعهٔ قوانین در دسترس نیست",
+    "Checksum архива наборов не совпал": "مجموع کنترلی بایگانی مجموعهٔ قوانین مطابقت ندارد",
+    "Архив наборов повреждён": "بایگانی مجموعهٔ قوانین آسیب دیده است",
+    "Архив наборов содержит небезопасные пути": "بایگانی مجموعهٔ قوانین دارای مسیرهای ناامن است",
+    "Не удалось распаковать наборы": "استخراج مجموعهٔ قوانین ناموفق بود",
+    "Новый набор не содержит кодов опубликованных маршрутов": "مجموعهٔ جدید فاقد کدهای مورد نیاز مسیرهای منتشرشده است",
+    "Некорректный индекс наборов": "نمایهٔ مجموعهٔ قوانین نامعتبر است",
+    "Некорректная версия наборов": "نسخهٔ مجموعهٔ قوانین نامعتبر است",
+    "Некорректное описание архива наборов": "اطلاعات بایگانی مجموعهٔ قوانین نامعتبر است",
+    "Индекс наборов не содержит каталог кодов": "نمایهٔ مجموعهٔ قوانین فاقد فهرست کدها است",
+    "В архиве отсутствует geosite.dat": "فایل geosite.dat در بایگانی وجود ندارد",
+    "GeoSite-база на сервере повреждена или отсутствует": "پایگاه دادهٔ GeoSite روی سرور آسیب دیده یا موجود نیست",
+  },
+};
+
+function translateRulesetError(message: string, language: Exclude<Locale, "ru">): string {
+  const dict = rulesetErrors[language];
+  if (dict[message]) return dict[message];
+  const sep = message.indexOf(": ");
+  if (sep > 0) {
+    const head = message.slice(0, sep);
+    const tail = message.slice(sep + 2);
+    if (dict[head]) return `${dict[head]}: ${translateRulesetError(tail, language)}`;
+  }
+  const missingSite = message.match(/^GeoSite\.dat не содержит категории:\s*(.+)$/);
+  if (missingSite) {
+    return language === "en" ? `GeoSite.dat is missing categories: ${missingSite[1]}`
+      : language === "zh-CN" ? `GeoSite.dat 缺少类别：${missingSite[1]}`
+        : `فایل GeoSite.dat فاقد این دسته‌ها است: ${missingSite[1]}`;
+  }
+  const missingFile = message.match(/^В архиве отсутствует\s+(.+)$/);
+  if (missingFile) {
+    return language === "en" ? `Bundle is missing ${missingFile[1]}`
+      : language === "zh-CN" ? `压缩包中缺少 ${missingFile[1]}`
+        : `مورد ${missingFile[1]} در بایگانی وجود ندارد`;
+  }
+  const badSrs = message.match(/^Некорректная структура SRS для\s+(.+)$/);
+  if (badSrs) {
+    return language === "en" ? `Invalid SRS structure for ${badSrs[1]}`
+      : language === "zh-CN" ? `${badSrs[1]} 的 SRS 结构无效`
+        : `ساختار SRS برای ${badSrs[1]} نامعتبر است`;
+  }
+  const emptyCat = message.match(/^GeoSite-категория\s+(\S+)\s+не содержит доменных правил$/);
+  if (emptyCat) {
+    return language === "en" ? `GeoSite category ${emptyCat[1]} contains no domain rules`
+      : language === "zh-CN" ? `GeoSite 类别 ${emptyCat[1]} 不包含域名规则`
+        : `دستهٔ GeoSite با کد ${emptyCat[1]} هیچ قانون دامنه‌ای ندارد`;
+  }
+  return message;
+}
+
+function description(type: string, data: Data, language: Exclude<Locale, "ru">, fallback: string) {
+  if (type === "rulesets.update_failed") {
+    const raw = typeof data.error === "string" && data.error ? data.error : fallback;
+    return raw ? translateRulesetError(raw, language) : "";
+  }
+  if (type === "routes.published") {
+    const count = data.rulesCount ?? data.rules ?? "—";
+    const rulesText = language === "en"
+      ? `${count} ${count === 1 ? "rule" : "rules"}`
+      : language === "zh-CN"
+        ? `${count} 条规则`
+        : `${count} قانون`;
+    const parts = [rulesText];
+    if (typeof data.note === "string" && data.note) parts.push(data.note);
+    return parts.join(" · ");
+  }
+  if (type === "routes.subscription_synced") {
+    const from = data.fromVersion ?? data.previousVersion;
+    const to = data.version ?? data.toVersion;
+    const parts: string[] = [];
+    if (from != null && to != null) {
+      parts.push(`${from} → ${to}`);
+    } else if (to != null) {
+      parts.push(`${language === "en" ? "Version" : language === "zh-CN" ? "版本" : "نسخه"} ${to}`);
+    }
+    if (data.rulesCount != null) {
+      const count = data.rulesCount;
+      parts.push(
+        language === "en"
+          ? `${count} ${count === 1 ? "rule" : "rules"}`
+          : language === "zh-CN"
+            ? `${count} 条规则`
+            : `${count} قانون`,
+      );
+    }
+    return parts.join(" · ");
+  }
+  if (type === "rulesets.updated") return "";
+  if (type === "engine.telemetry_unavailable") {
+    return language === "en"
+      ? "Connection statuses are temporarily unknown"
+      : language === "zh-CN"
+        ? "连接状态暂时未知"
+        : "وضعیت اتصال‌ها موقتاً نامشخص است";
+  }
+  if (type === "engine.telemetry_restored") {
+    return language === "en"
+      ? "Status and traffic collection is working again"
+      : language === "zh-CN"
+        ? "状态和流量收集已恢复正常"
+        : "دریافت وضعیت و ترافیک دوباره فعال شد";
+  }
+  if (type === "token.created" || type === "token.revoked") {
+    return typeof data.name === "string" && data.name ? data.name : "";
+  }
   if (typeof data.connectionName === "string") return data.connectionName;
   if (data.browser || data.os) {
     const mapUa = (v: unknown) => typeof v === "string" ? (uaLabels[language][v] ?? v) : "";
     return [mapUa(data.browser), mapUa(data.os)].filter(Boolean).join(" · ");
   }
-  if (data.fromVersion !== undefined || data.previousVersion !== undefined || data.version !== undefined || data.toVersion !== undefined) {
+  if (type === "method.configured" || type === "method.reordered") {
+    const parts: string[] = [];
+    if (data.engine !== undefined && data.engine !== null && data.engine !== "") {
+      parts.push(engineName(data.engine));
+    }
+    if (typeof data.count === "number") {
+      parts.push(
+        language === "en"
+          ? `${data.count} ${data.count === 1 ? "method" : "methods"}`
+          : language === "zh-CN"
+            ? `${data.count} 种方式`
+            : `${data.count} روش`,
+      );
+    }
+    if (parts.length) return parts.join(" · ");
+  }
+  if (data.fromVersion != null || data.previousVersion != null || data.version != null || data.toVersion != null) {
     const from = data.fromVersion ?? data.previousVersion;
     const to = data.version ?? data.toVersion;
-    if (from !== undefined && to !== undefined) return `${from} → ${to}`;
-    if (to !== undefined) return `${language === "en" ? "Version" : language === "zh-CN" ? "版本" : "نسخه"} ${to}`;
+    if (from != null && to != null) return `${from} → ${to}`;
+    if (to != null) return `${language === "en" ? "Version" : language === "zh-CN" ? "版本" : "نسخه"} ${to}`;
   }
-  if (typeof data.count === "number") {
-    return language === "en" ? `${data.count} sessions` : language === "zh-CN" ? `${data.count} 个会话` : `${data.count} نشست`;
+  if (type === "sessions.revoked_others" && typeof data.revoked === "number") {
+    return language === "en"
+      ? `${data.revoked} ${data.revoked === 1 ? "session" : "sessions"}`
+      : language === "zh-CN"
+        ? `${data.revoked} 个会话`
+        : `${data.revoked} نشست`;
   }
-  if (typeof data.usedPercent === "number") {
-    return `${data.usedPercent}%`;
+  if (typeof data.percent === "number") {
+    return language === "en"
+      ? `${data.percent}% used`
+      : language === "zh-CN"
+        ? `已使用 ${data.percent}%`
+        : `${data.percent}% مصرف شده`;
   }
-  if (typeof data.daysLeft === "number") {
-    return language === "en" ? `${data.daysLeft} days left` : language === "zh-CN" ? `剩余 ${data.daysLeft} 天` : `${data.daysLeft} روز باقی‌مانده`;
+  if (typeof data.days === "number") {
+    return language === "en"
+      ? `${data.days} ${data.days === 1 ? "day" : "days"} left`
+      : language === "zh-CN"
+        ? `剩余 ${data.days} 天`
+        : `${data.days} روز باقی‌مانده`;
   }
   if (typeof data.size === "number" || typeof data.encrypted === "boolean") {
     const encrypted = data.encrypted !== false;
@@ -264,6 +433,9 @@ function description(data: Data, language: Exclude<Locale, "ru">, fallback: stri
   }
   if (data.rulesCount !== undefined || data.rules !== undefined) {
     return `${data.rulesCount ?? data.rules} ${language === "en" ? "rules" : language === "zh-CN" ? "条规则" : "قانون"}`;
+  }
+  if (typeof data.error === "string" && data.error && fallback === data.error) {
+    return translateRulesetError(fallback, language);
   }
   return /[А-Яа-яЁё]/.test(fallback) ? "" : fallback;
 }

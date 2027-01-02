@@ -1,7 +1,7 @@
 import './base.imba'
 import './pages/connections/avatar-picker.imba'
 import './pages/overview/journal.imba'
-import './pages/auth/security.imba'
+import './pages/access/security.imba'
 import './pages/settings/settings.imba'
 import './shell.imba'
 import './pages/overview/home.imba'
@@ -20,22 +20,24 @@ await initLanguage!
 const store = new Store
 const meta = window.document.querySelector('meta[name="outpost-surface"]')
 const surface = meta ? meta.getAttribute('content') : 'admin'
-const params = new URLSearchParams(window.location.search)
-const preview = window.location.pathname.startsWith('/admin') and params.get('preview') == 'setup'
-const install = surface == 'setup' or preview
 
 tag App
+	get install?
+		return true if surface == 'setup'
+		const params = new URLSearchParams(window.location.search)
+		window.location.pathname.startsWith('/admin') and !store.path.startsWith('/onboarding') and params.get('preview') == 'setup'
+
 	def mount
-		if install
+		if install?
 			window.document.title = "Outpost · {t('title.setup')}"
 		else
 			store.start!
 
 	def unmount
-		store.destroy! unless install
+		store.destroy! unless install?
 
 	<self>
-		if install
+		if install?
 			<outpost-setup store=store>
 		elif store.path.startsWith('/onboarding')
 			<outpost-onboarding store=store>
@@ -58,15 +60,13 @@ tag App
 			elif store.dialog == 'archive'
 				<outpost-archive-modal key=store.dialogKey store=store>
 			elif store.dialog == 'confirm'
-				<outpost-confirm-modal store=store>
+				<outpost-confirm-modal key=store.dialogKey store=store>
 			elif store.dialog == 'method'
 				<outpost-method-editor key=store.dialogKey store=store>
 			elif store.dialog == 'engine'
-				<outpost-engine-modal store=store>
+				<outpost-engine-modal key=store.dialogKey store=store>
 			elif store.dialog == 'backup'
-				<outpost-backup-modal store=store>
-			elif store.dialog == 'domain'
-				<outpost-domain-modal store=store>
+				<outpost-backup-modal key=store.dialogKey store=store>
 			elif store.dialog == 'token'
 				<outpost-token-modal key=store.dialogKey store=store>
 			elif store.dialog == 'passkey'

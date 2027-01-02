@@ -1,11 +1,20 @@
 import { z } from "zod";
-import { isIP } from "node:net";
 import type { OutpostDatabase } from "../db/database";
 import { now } from "../db/database";
 import type { RouteRule } from "../models";
-import type { FeedRouteRule } from "@outpost/shared/route-subscription";
+import {
+  isSystemRouteRule,
+  localNetworks,
+  normalizeRouteRuleValue,
+  routeRuleIdentity,
+  RouteRuleValidationError,
+  validateRouteRuleValue,
+  type FeedRouteRule,
+} from "@outpost/shared/route-subscription";
 import { ServiceError } from "../errors";
-import { JournalService } from "../observability/journal";
+import { JournalService } from "../journal/journal";
+
+const maxLocalRules = 5000;
 
 type ValidatableRoute = Pick<RouteRule, "matcher" | "value" | "enabled">;
 
@@ -27,10 +36,6 @@ const routeInput = z.object({
   enabled: z.boolean().default(true),
 });
 const routeUpdate = routeInput.partial().extend({ enabled: z.boolean().optional() });
-const localNetworks = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
-const dnsLabel = String.raw`[\p{L}0-9](?:[\p{L}0-9-]{0,61}[\p{L}0-9])?`;
-const domainPattern = new RegExp(`^${dnsLabel}(?:\\.${dnsLabel})+$`, "u");
-const suffixPattern = new RegExp(`^${dnsLabel}(?:\\.${dnsLabel})*$`, "u");
 
 export class RouteService {
   private journal: JournalService;
@@ -78,8 +83,7 @@ export class RouteService {
     const result: RouteRule[] = [];
     for (const input of rules) {
       const value = this.validateValue(input.matcher, input.value);
-      if (this.terminal({ matcher: input.matcher, value })) continue;
-      if (input.matcher === "IP_CIDR" && localNetworks.includes(value)) continue;
+      if (isSystemRouteRule(input.matcher, value)) continue;
       const key = this.identity({ matcher: input.matcher, value });
       if (seen.has(key)) continue;
       seen.add(key);
@@ -113,6 +117,9 @@ export class RouteService {
     if (this.terminal(candidate)) throw new ServiceError(409, "Последнее правило уже существует", undefined, "route.catch_all_exists");
     if (this.duplicate(candidate)) throw new ServiceError(409, "Правило с таким условием уже существует", undefined, "route.duplicate");
     const current = this.draft();
+    if (current.length >= maxLocalRules) {
+      throw new ServiceError(409, `Достигнут лимит локальных правил (${maxLocalRules})`, undefined, "route.limit_exceeded");
+    }
     const timestamp = now();
     const locals = current.filter((entry) => this.local(entry));
     const others = current.filter((entry) => !this.local(entry));
@@ -134,7 +141,7 @@ export class RouteService {
       const move = this.db.raw.query("UPDATE route_drafts SET position = ?, updated_at = ? WHERE id = ?");
       [...locals.map((entry) => entry.id), rule.id, ...others.map((entry) => entry.id)]
         .forEach((id, position) => move.run(position, timestamp, id));
-    })();
+    }).immediate();
     this.db.audit({ actor, action: "routes.create", resource: "route", resourceId: rule.id, after: rule });
     return this.state();
   }
@@ -179,7 +186,7 @@ export class RouteService {
     this.db.raw.transaction(() => {
       this.db.raw.query("DELETE FROM route_drafts WHERE id = ?").run(id);
       this.reindex();
-    })();
+    }).immediate();
     this.db.audit({ actor, action: "routes.delete", resource: "route", resourceId: id, before });
     return this.state();
   }
@@ -202,7 +209,7 @@ export class RouteService {
       this.db.raw.exec("UPDATE route_drafts SET position = position + 10000");
       const update = this.db.raw.query("UPDATE route_drafts SET position = ?, updated_at = ? WHERE id = ?");
       ids.forEach((id, position) => update.run(position, now(), id));
-    })();
+    }).immediate();
     this.db.audit({ actor, action: "routes.reorder", resource: "routes", after: ids });
     return this.state();
   }
@@ -218,14 +225,15 @@ export class RouteService {
     if (rules.length === 0) throw new ServiceError(409, "Нельзя опубликовать пустой набор маршрутов", undefined, "route.empty");
     rules.forEach((rule) => this.validateValue(rule.matcher, rule.value));
     this.assertUnique(rules);
-    const activateRulesetCache = this.rulesets?.prepare(rules);
-    const rulesetVersion = this.rulesets?.version(rules) ?? null;
+    const mergedRules = this.subscription ? this.subscription.merge(rules) : rules;
+    const activateRulesetCache = this.rulesets?.prepare(mergedRules);
+    const rulesetVersion = this.rulesets?.version(mergedRules) ?? null;
     const version = (this.db.raw.query<{ version: number }, []>("SELECT MAX(version) AS version FROM route_revisions").get()?.version ?? 0) + 1;
     const id = crypto.randomUUID();
     this.journal.change(
       eventType,
       () => {
-        if (replacement) this.writeDraft(replacement);
+        if (replacement) this.writeDraft(replacement, true);
         this.db.raw.query(`
           INSERT INTO route_revisions (id, version, rules_json, note, created_at, actor, ruleset_version)
           VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -303,7 +311,7 @@ export class RouteService {
     this.db.raw.transaction(() => {
       const update = this.db.raw.query("UPDATE route_drafts SET action = ?, updated_at = ? WHERE id = ?");
       before.forEach((rule) => update.run(action, timestamp, rule.id));
-    })();
+    }).immediate();
     this.db.audit({
       actor,
       action: "routes.update",
@@ -318,7 +326,7 @@ export class RouteService {
   private replaceDraft(rules: RouteRule[], preserve = false) {
     this.db.raw.transaction(() => {
       this.writeDraft(rules, preserve);
-    })();
+    }).immediate();
   }
 
   private writeDraft(rules: RouteRule[], preserve = false) {
@@ -359,7 +367,7 @@ export class RouteService {
   }
 
   private identity(rule: Pick<RouteRule, "matcher" | "value">) {
-    return `${rule.matcher}\u0000${this.normalizeValue(rule.matcher, rule.value)}`;
+    return routeRuleIdentity(rule);
   }
 
   private local(rule: Pick<RouteRule, "source" | "matcher" | "value">) {
@@ -367,38 +375,18 @@ export class RouteService {
   }
 
   private validateValue(matcher: RouteRule["matcher"], raw: string) {
-    const value = this.normalizeValue(matcher, raw);
-    if (matcher === "IP_CIDR") {
-      const addressFamily = isIP(value);
-      if (addressFamily) return `${value}/${addressFamily === 4 ? 32 : 128}`;
-      const [address, rawPrefix, extra] = value.split("/");
-      const family = isIP(address ?? "");
-      const prefix = Number(rawPrefix);
-      if (extra !== undefined || !family || rawPrefix === undefined || !/^\d{1,3}$/.test(rawPrefix)
-        || rawPrefix !== String(prefix)
-        || !Number.isInteger(prefix) || prefix < 0 || prefix > (family === 4 ? 32 : 128)) {
-        throw new ServiceError(400, "Укажите IP-адрес или CIDR, например 192.0.2.1 или 2001:db8::/32", undefined, "route.cidr_invalid");
+    try {
+      return validateRouteRuleValue(matcher, raw);
+    } catch (error) {
+      if (error instanceof RouteRuleValidationError) {
+        throw new ServiceError(400, error.message, undefined, `route.${error.code}`);
       }
+      throw error;
     }
-    if (matcher === "DOMAIN" && !domainPattern.test(value)) {
-      throw new ServiceError(400, "Укажите полный домен, например example.com", undefined, "route.domain_invalid");
-    }
-    if (matcher === "SUFFIX" && value !== "*" && !suffixPattern.test(value)) {
-      throw new ServiceError(400, "Укажите доменный суффикс, например example.com или ru", undefined, "route.suffix_invalid");
-    }
-    if ((matcher === "GEOSITE" || matcher === "GEOIP") && !/^[a-z0-9_@.!+-]{1,80}$/.test(value)) {
-      throw new ServiceError(400, "Укажите код GeoSite/GeoIP без префикса, например google или ru", undefined, "route.geo_invalid");
-    }
-    return value;
   }
 
   private normalizeValue(matcher: RouteRule["matcher"], raw: string) {
-    let value = raw.trim();
-    if (matcher === "SUFFIX" && value !== "*") value = value.replace(/^\./, "");
-    if (matcher === "DOMAIN" || matcher === "SUFFIX" || matcher === "GEOSITE" || matcher === "GEOIP" || matcher === "IP_CIDR") {
-      value = value.toLowerCase();
-    }
-    return value;
+    return normalizeRouteRuleValue(matcher, raw);
   }
 
   private normalize(rules: RouteRule[]) {

@@ -4,7 +4,7 @@ import type { EngineRuntimeService } from "../engines/engine-runtime";
 import { ConnectionService} from "./connections";
 import { ServiceError } from "../errors";
 
-type ConnectionEngine = Pick<EngineRuntimeService, "add" | "rotate" | "revoke">;
+type ConnectionEngine = Pick<EngineRuntimeService, "add" | "rotate" | "revoke"> & Partial<Pick<EngineRuntimeService, "kickHysteria">>;
 type SyncKind = "activate" | "rotate" | "revoke" | "suspend" | "resume";
 type SyncStatus = "pending" | "running" | "failed" | "completed" | "cancelled";
 
@@ -71,33 +71,41 @@ export class ConnectionSyncService {
   }
 
   async rotate(connectionId: string, actor = "owner") {
-    this.connections.prepareRotation(connectionId, actor);
-    await this.run(connectionId);
+    await this.withLock("engine-snapshot", async () => {
+      this.connections.prepareRotation(connectionId, actor);
+      await this.runLocked(connectionId, true);
+    });
     return this.connection(connectionId);
   }
 
   async suspend(connectionId: string, actor = "owner") {
-    const connection = this.connections.get(connectionId);
-    if (connection.status !== "active") throw new ServiceError(409, "Подключение пока нельзя приостановить", undefined, "connection.cannot_suspend");
-    const job = this.open(connectionId);
-    if (!connection.suspended_at || job?.kind === "resume") this.connections.prepareSuspend(connectionId, actor);
-    if (this.open(connectionId)?.kind === "suspend") await this.run(connectionId);
+    await this.withLock("engine-snapshot", async () => {
+      const connection = this.connections.get(connectionId);
+      if (connection.status !== "active") throw new ServiceError(409, "Подключение пока нельзя приостановить", undefined, "connection.cannot_suspend");
+      const job = this.open(connectionId);
+      if (!connection.suspended_at || job?.kind === "resume") this.connections.prepareSuspend(connectionId, actor);
+      if (this.open(connectionId)?.kind === "suspend") await this.runLocked(connectionId, true);
+    });
     return this.connection(connectionId);
   }
 
   async resume(connectionId: string, actor = "owner") {
-    const connection = this.connections.get(connectionId);
-    if (connection.status !== "active") throw new ServiceError(409, "Подключение пока нельзя возобновить", undefined, "connection.cannot_resume");
-    if (!connection.suspended_at) return this.connection(connectionId);
-    const job = this.open(connectionId);
-    if (job?.kind !== "resume") this.connections.prepareResume(connectionId, actor);
-    await this.run(connectionId);
+    await this.withLock("engine-snapshot", async () => {
+      const connection = this.connections.get(connectionId);
+      if (connection.status !== "active") throw new ServiceError(409, "Подключение пока нельзя возобновить", undefined, "connection.cannot_resume");
+      if (!connection.suspended_at) return;
+      const job = this.open(connectionId);
+      if (job?.kind !== "resume") this.connections.prepareResume(connectionId, actor);
+      await this.runLocked(connectionId, true);
+    });
     return this.connection(connectionId);
   }
 
   async archive(connectionId: string, actor = "owner") {
-    this.connections.prepareArchive(connectionId, actor);
-    await this.run(connectionId);
+    await this.withLock("engine-snapshot", async () => {
+      this.connections.prepareArchive(connectionId, actor);
+      await this.runLocked(connectionId, true);
+    });
     return this.connection(connectionId, true);
   }
 
@@ -172,7 +180,11 @@ export class ConnectionSyncService {
     return this.db.raw.query<SyncJob, []>("SELECT * FROM connection_sync_jobs ORDER BY created_at DESC").all();
   }
 
-  private async run(connectionId: string, force = true) {
+  private run(connectionId: string, force = true) {
+    return this.withLock("engine-snapshot", () => this.runLocked(connectionId, force));
+  }
+
+  private async runLocked(connectionId: string, force = true) {
     const job = this.open(connectionId);
     if (!job) return false;
     const timestamp = now();
@@ -187,22 +199,25 @@ export class ConnectionSyncService {
         `).run(timestamp, job.id, timestamp);
     if (!claimed.changes) return false;
     const current = this.job(job.id);
-    return this.withLock("engine-snapshot", async () => {
-      try {
-        if (this.job(current.id).status !== "running") return false;
-        if (current.kind === "activate") await this.engines.add(connectionId, current.generation);
-        if (current.kind === "rotate") await this.engines.rotate(connectionId, current.previous_generation!, current.generation);
-        if (current.kind === "suspend") await this.engines.revoke(connectionId, current.generation);
-        if (current.kind === "resume") await this.engines.add(connectionId, current.generation);
-        if (current.kind === "revoke") {
-          const credential = this.db.raw.query<{ generation: number }, string>(`
-            SELECT generation FROM credentials
-            WHERE connection_id = ? AND state != 'revoked'
-            ORDER BY CASE state WHEN 'active' THEN 0 ELSE 1 END, generation DESC
-            LIMIT 1
-          `).get(connectionId);
-          if (credential) await this.engines.revoke(connectionId, credential.generation);
+    try {
+      if (this.job(current.id).status !== "running") return false;
+      if (current.kind === "activate") await this.engines.add(connectionId, current.generation);
+      if (current.kind === "rotate") await this.engines.rotate(connectionId, current.previous_generation!, current.generation);
+      if (current.kind === "suspend") await this.engines.revoke(connectionId, current.generation);
+      if (current.kind === "resume") await this.engines.add(connectionId, current.generation);
+      if (current.kind === "revoke") {
+        const credentials = this.db.raw.query<{ generation: number }, string>(`
+          SELECT generation FROM credentials
+          WHERE connection_id = ? AND state != 'revoked'
+          GROUP BY generation
+          ORDER BY MIN(CASE state WHEN 'active' THEN 0 ELSE 1 END), generation DESC
+        `).all(connectionId);
+        for (let i = 0; i < credentials.length; i += 1) {
+          const isLast = i === credentials.length - 1;
+          await this.engines.revoke(connectionId, credentials[i]!.generation, isLast ? undefined : { syncOptional: false });
         }
+      }
+      const completed = this.db.raw.transaction(() => {
         const latest = this.job(current.id);
         if (latest.status !== "running") return false;
         if (current.kind === "revoke") this.connections.completeArchive(connectionId, current.actor);
@@ -211,17 +226,22 @@ export class ConnectionSyncService {
         else this.connections.completeActivation(connectionId, current.generation, current.actor);
         this.complete(current.id);
         return true;
-      } catch (error) {
-        const failedAt = now();
-        this.db.raw.query(`
-          UPDATE connection_sync_jobs
-          SET status = 'failed', next_attempt_at = ?, last_error = ?, updated_at = ?
-          WHERE id = ? AND status = 'running'
-        `).run(nextRetry(current.attempts), safeError(error), failedAt, current.id);
-        if (force) console.error(`[CONNECTION_SYNC] ${current.kind} ${current.id} queued for retry:`, safeError(error));
-        return false;
+      }).immediate();
+      if (!completed) return false;
+      if (current.kind === "suspend" || current.kind === "revoke" || current.kind === "rotate") {
+        await this.engines.kickHysteria?.(connectionId);
       }
-    });
+      return true;
+    } catch (error) {
+      const failedAt = now();
+      this.db.raw.query(`
+        UPDATE connection_sync_jobs
+        SET status = 'failed', next_attempt_at = ?, last_error = ?, updated_at = ?
+        WHERE id = ? AND status = 'running'
+      `).run(nextRetry(current.attempts), safeError(error), failedAt, current.id);
+      if (force) console.error(`[CONNECTION_SYNC] ${current.kind} ${current.id} queued for retry:`, safeError(error));
+      return false;
+    }
   }
 
   private complete(id: string) {

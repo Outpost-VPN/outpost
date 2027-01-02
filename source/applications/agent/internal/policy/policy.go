@@ -37,8 +37,9 @@ func init() {
 }
 
 var (
-	uuidLowerRegex = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	xrayEmailRegex = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[0-9]+)?@outpost\.local$`)
+	uuidLowerRegex      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	xrayEmailRegex      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[0-9]+)?@outpost\.local$`)
+	backupFileNameRegex = regexp.MustCompile(`^[A-Za-z0-9._-]+\.(age|tar)$`)
 )
 
 type Request struct {
@@ -167,12 +168,11 @@ func Validate(request Request) error {
 		if err := requirePath(request.Payload, "output", "/var/lib/outpost/backups"); err != nil {
 			return err
 		}
-		output := request.Payload["output"].(string)
-		encrypted := strings.HasSuffix(output, ".age")
-		plain := strings.HasSuffix(output, ".tar")
-		if !encrypted && !plain {
-			return errors.New("backup output must end with .age or .tar")
+		output := filepath.Clean(request.Payload["output"].(string))
+		if filepath.Dir(output) != "/var/lib/outpost/backups" || !backupFileNameRegex.MatchString(filepath.Base(output)) {
+			return errors.New("backup output must be a flat .age or .tar file inside /var/lib/outpost/backups")
 		}
+		encrypted := strings.HasSuffix(output, ".age")
 		passphrase, hasPassphrase := request.Payload["passphrase"]
 		if encrypted {
 			value, valid := passphrase.(string)

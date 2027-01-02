@@ -18,8 +18,8 @@ import yaml
 
 from capture_server import ssh_command
 from compare import download
-from path_probe import ENDPOINTS
-from probe import SERVER_IP, SERVER_NAME, connect_bound, inspect_network
+from path_probe import ENDPOINTS, SECONDARY_IP
+from probe import SERVER_IP, SERVER_NAME, connect_bound, inspect_network, open_private
 from workspace import NATIVE_TOOLS, ROOT
 
 
@@ -66,10 +66,13 @@ def child_process(command, log_path, environment=None):
 
 
 class NativeTransportProbe:
-    def __init__(self, directory, interface, binaries):
+    def __init__(self, directory, interface, binaries,
+                 primary_ip=SERVER_IP, secondary_ip=SECONDARY_IP):
         self.directory = directory
         self.interface = interface
         self.binaries = binaries
+        self.primary_ip = primary_ip
+        self.secondary_ip = secondary_ip
         self.profiles = {
             'mihomo': yaml.safe_load((directory / 'mihomo-modern.yaml').read_text()),
             'sing-box': json.loads((directory / 'sing-box-modern.json').read_text()),
@@ -89,11 +92,13 @@ class NativeTransportProbe:
     @contextlib.contextmanager
     def endpoint(self, path, port, directory):
         if path == 'direct':
-            yield SERVER_IP, port
+            yield self.primary_ip, port
             return
         local_port = free_port()
-        command = ssh_command('', 'en0', ENDPOINTS['secondary'][0])[:-1]
-        command[1:1] = ['-N', '-L', f'127.0.0.1:{local_port}:{SERVER_IP}:{port}',
+        command = ssh_command('', 'direct', self.secondary_ip,
+                              local_interface=self.interface,
+                              secondary_address=self.secondary_ip)[:-1]
+        command[1:1] = ['-N', '-L', f'127.0.0.1:{local_port}:{self.primary_ip}:{port}',
                         '-o', 'ExitOnForwardFailure=yes']
         with child_process(command, directory / 'control-ssh.log') as process:
             wait_listener(process, local_port)
@@ -117,7 +122,8 @@ class NativeTransportProbe:
                 config['proxies'].append({'name': 'diagnostic-upstream', 'type': 'socks5',
                                           'server': '127.0.0.1', 'port': upstream_socks, 'udp': False})
             config_path = directory / 'client.yaml'
-            config_path.write_text(yaml.safe_dump(config, allow_unicode=True))
+            with open_private(config_path, 'w') as output:
+                output.write(yaml.safe_dump(config, allow_unicode=True))
             command = [str(self.binaries / 'mihomo'), '-d', str(directory), '-f', str(config_path)]
         else:
             proxy['server_port'] = port
@@ -133,9 +139,9 @@ class NativeTransportProbe:
                 config['outbounds'].append({'type': 'socks', 'tag': 'diagnostic-upstream',
                                            'server': '127.0.0.1', 'server_port': upstream_socks})
             config_path = directory / 'client.json'
-            config_path.write_text(json.dumps(config))
+            with open_private(config_path, 'w') as output:
+                output.write(json.dumps(config))
             command = [str(self.binaries / 'sing-box'), 'run', '-c', str(config_path)]
-        config_path.chmod(0o600)
         return command
 
     def run(self, protocol, path, attempt, upstream_socks=None):
@@ -159,7 +165,7 @@ class NativeTransportProbe:
                                               ('egress', 'https://api.ipify.org', '200')]:
                         result['stage'] = name
                         body = directory / (name + '.body')
-                        body.touch(mode=0o600)
+                        os.close(os.open(body, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
                         request = subprocess.run(
                             ['curl', '--silent', '--show-error', '--noproxy', '',
                              '--socks5-hostname', f'127.0.0.1:{socks_port}',
@@ -173,7 +179,7 @@ class NativeTransportProbe:
                             result['ok'] = False
                             break
                         if name == 'egress':
-                            result['egress']['matches_primary'] = body.read_text().strip() == SERVER_IP
+                            result['egress']['matches_primary'] = body.read_text().strip() == self.primary_ip
                             result['ok'] = result['egress']['matches_primary']
                     if result.get('ok'):
                         result['stage'] = 'download'
@@ -188,16 +194,16 @@ def timestamp():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
-def tls_preflight(interface, port):
+def tls_preflight(interface, port, server_ip=SERVER_IP, server_name=SERVER_NAME):
     result = {'kind': 'tls-preflight', 'port': port, 'started_at': timestamp()}
     started = time.monotonic()
     try:
-        with connect_bound(socket.if_nametoindex(interface), SERVER_IP, port, 5) as connection:
+        with connect_bound(socket.if_nametoindex(interface), server_ip, port, 5) as connection:
             result['source_port'] = connection.getsockname()[1]
             result['tcp_ms'] = round((time.monotonic() - started) * 1000)
             context = ssl.create_default_context()
             context.set_alpn_protocols(['h2', 'http/1.1'])
-            with context.wrap_socket(connection, server_hostname=SERVER_NAME) as secure:
+            with context.wrap_socket(connection, server_hostname=server_name) as secure:
                 result.update(verified=True, tls=secure.version(), alpn=secure.selected_alpn_protocol())
     except (OSError, ssl.SSLError) as error:
         result.update(verified=False, error_type=type(error).__name__)
@@ -209,6 +215,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', type=Path, required=True)
     parser.add_argument('--interface', default='en0')
+    parser.add_argument('--primary-ip', default=SERVER_IP,
+                        help='Primary server IPv4 (env: OUTPOST_PRIMARY_IP)')
+    parser.add_argument('--primary-host', default=SERVER_NAME,
+                        help='Primary server hostname (env: OUTPOST_PRIMARY_HOST)')
+    parser.add_argument('--secondary-ip', default=SECONDARY_IP,
+                        help='Secondary jump host IPv4 (env: OUTPOST_SECONDARY_IP)')
+    parser.add_argument('--expected-subnet', type=ipaddress.ip_network,
+                        default=os.environ.get('OUTPOST_EXPECTED_SUBNET') or None,
+                        help='Optional CIDR guard for the selected interface (env: OUTPOST_EXPECTED_SUBNET)')
     parser.add_argument('--binaries', type=Path, default=BINARIES)
     parser.add_argument('--attempts', type=int, choices=range(1, 6), default=2)
     parser.add_argument('--protocols', nargs='+', choices=PROTOCOLS,
@@ -216,17 +231,24 @@ def main():
     parser.add_argument('--paths', nargs='+', choices=['direct', 'via-secondary'],
                         default=['via-secondary', 'direct'])
     arguments = parser.parse_args()
-    address = subprocess.check_output(['ipconfig', 'getifaddr', arguments.interface], text=True).strip()
-    if ipaddress.ip_address(address) not in ipaddress.ip_network('192.168.31.0/24'):
-        raise SystemExit('Expected FAMLES LAN on the selected interface; nothing changed')
+    try:
+        primary_ip = str(ipaddress.IPv4Address(arguments.primary_ip))
+        secondary_ip = str(ipaddress.IPv4Address(arguments.secondary_ip))
+    except ValueError as error:
+        parser.error(f'Invalid server IP: {error}')
+    if arguments.expected_subnet is not None:
+        address = subprocess.check_output(['ipconfig', 'getifaddr', arguments.interface], text=True).strip()
+        if ipaddress.ip_address(address) not in arguments.expected_subnet:
+            raise SystemExit(
+                f'Expected interface address in {arguments.expected_subnet}; nothing changed'
+            )
     if {'hysteria2', 'amneziawg'}.intersection(arguments.protocols) and 'via-secondary' in arguments.paths:
         parser.error('The SSH control forward is TCP-only; use direct for UDP methods')
-    probe = NativeTransportProbe(arguments.directory, arguments.interface, arguments.binaries)
-    network = arguments.directory / 'network-before.json'
-    network.write_text(json.dumps(inspect_network(arguments.interface), indent=2))
-    network.chmod(0o600)
-    with (arguments.directory / 'results.jsonl').open('x') as output:
-        Path(output.name).chmod(0o600)
+    probe = NativeTransportProbe(arguments.directory, arguments.interface, arguments.binaries,
+                                 primary_ip=primary_ip, secondary_ip=secondary_ip)
+    with open_private(arguments.directory / 'network-before.json', 'w') as output:
+        output.write(json.dumps(inspect_network(arguments.interface), indent=2))
+    with open_private(arguments.directory / 'results.jsonl', 'x') as output:
 
         def record(value):
             line = json.dumps(value)
@@ -237,14 +259,14 @@ def main():
         if 'direct' in arguments.paths:
             for protocol in arguments.protocols:
                 if protocol not in ('hysteria2', 'amneziawg'):
-                    record(tls_preflight(arguments.interface, probe.listener(protocol)[0]))
+                    record(tls_preflight(arguments.interface, probe.listener(protocol)[0],
+                                         server_ip=primary_ip, server_name=arguments.primary_host))
         for path in arguments.paths:
             for protocol in arguments.protocols:
                 for attempt in range(1, (arguments.attempts if path == 'direct' else 1) + 1):
                     record(probe.run(protocol, path, attempt))
-    network = arguments.directory / 'network-after.json'
-    network.write_text(json.dumps(inspect_network(arguments.interface), indent=2))
-    network.chmod(0o600)
+    with open_private(arguments.directory / 'network-after.json', 'w') as output:
+        output.write(json.dumps(inspect_network(arguments.interface), indent=2))
 
 
 if __name__ == '__main__':

@@ -1,7 +1,7 @@
 import {Reorder} from '../../reorder.imba'
 import {reorder} from '@outpost/shared/reorder'
-import {intl, t} from '../../locales/i18n.imba'
-import {localNetworkValues} from '../../context.imba'
+import {t} from '../../locales/i18n.imba'
+import {currentTimezone, dateFormat, fmt, localNetworkValues} from '../../context.imba'
 import './route-rows.imba'
 
 tag outpost-route-modes
@@ -131,14 +131,17 @@ tag outpost-ruleset-banner
 	get detail
 		return error or rulesets.lastError if failed?
 		return t('routes.rulesets.never') unless rulesets.checkedAt
-		t('routes.rulesets.checked', {date: new Intl.DateTimeFormat(intl!, {dateStyle: 'medium', timeStyle: 'short'}).format(new Date(rulesets.checkedAt))})
+		t('routes.rulesets.checked', {date: dateFormat({dateStyle: 'medium', timeStyle: 'short'}, currentTimezone!).format(new Date(rulesets.checkedAt))})
 
 	def sync
 		return if busy
 		busy = true
 		error = null
+		const runEpoch = store.epoch
 		try
-			store.data.system.rulesets = await store.api('POST', '/api/v1/rulesets/refresh')
+			const updated = await store.api('POST', '/api/v1/rulesets/refresh')
+			if store.data and store.epoch == runEpoch
+				store.data.system.rulesets = updated
 		catch issue
 			error = issue.message
 		finally
@@ -197,18 +200,30 @@ tag outpost-route-subscription
 	url = ''
 	token = ''
 	interval = 30
+	seen = ''
+
+	get signature
+		return '' unless store and store.data and store.data.routes
+		JSON.stringify([store.data.routes.activeVersion or 0, store.data.routes.subscription or null])
 
 	def mount
+		seen = signature
 		await fetch!
 
+	def rendered
+		const next = signature
+		if next and next != seen and !loading and !editing and !saving
+			seen = next
+			fetch!
+
 	def fetch
-		return if loading
+		return if loading or editing or saving
 		loading = true
 		try
 			const data = await store.api('GET', '/api/v1/routes/subscription')
-			apply(data)
+			apply(data) unless editing or saving
 		catch issue
-			error = issue.message
+			error = issue.message unless editing or saving
 		finally
 			loading = false
 			imba.commit!
@@ -228,19 +243,25 @@ tag outpost-route-subscription
 
 	def save
 		return if saving
-		saving = true
 		error = null
+		const raw = interval == null ? '' : String(interval).trim!
+		const minutes = raw.length ? Number(raw) : NaN
+		if !Number.isInteger(minutes) or minutes < 5 or minutes > 1440
+			error = t('routes.subscription.interval_invalid')
+			imba.commit!
+			return
+		saving = true
 		try
-			const payload = {enabled: enabled, url: url.trim!, intervalMinutes: Number(interval) or 30}
+			const payload = {enabled: enabled, url: url.trim!, intervalMinutes: minutes}
 			payload.token = token.trim! if token.trim!.length > 0
 			const data = await store.api('PUT', '/api/v1/routes/subscription', payload)
 			apply(data)
 			editing = false
+			await store.load!
 		catch issue
 			error = issue.message
 		finally
 			saving = false
-			imba.commit!
 			imba.commit!
 
 	def sync
@@ -249,14 +270,16 @@ tag outpost-route-subscription
 		error = null
 		try
 			const data = await store.api('POST', '/api/v1/routes/subscription/refresh')
-			apply(data)
+			state = data
+			apply(data) unless editing or saving
+			await store.load!
 		catch issue
 			error = issue.message
 		finally
 			refreshing = false
 			imba.commit!
 
-	get failed? do !!error or !!state..lastError
+	get failed? do !!error or Boolean(state and state.enabled and state.lastError)
 	get ready? do state and state.enabled and state.remoteVersion
 	get summary
 		return t('routes.subscription.disabled') unless state and state.enabled
@@ -266,7 +289,7 @@ tag outpost-route-subscription
 	get detail
 		return error or state..lastError if failed?
 		return '' unless state and state.checkedAt
-		t('routes.rulesets.checked', {date: new Intl.DateTimeFormat(intl!, {dateStyle: 'medium', timeStyle: 'short'}).format(new Date(state.checkedAt))})
+		t('routes.rulesets.checked', {date: dateFormat({dateStyle: 'medium', timeStyle: 'short'}, currentTimezone!).format(new Date(state.checkedAt))})
 
 	get remoteRules
 		state..rules or []
@@ -316,8 +339,8 @@ tag outpost-route-subscription
 					<div.sub-list>
 						for rule in remoteRules
 							<div.sub-row .over=rule.overridden>
-								<span.sub-action data-action=rule.action> rule.action
-								<span.sub-matcher> rule.matcher
+								<span.sub-action data-action=rule.action> fmt.action(rule.action)
+								<span.sub-matcher> fmt.matcher(rule.matcher)
 								<span.sub-value.technical> rule.value
 								if rule.overridden
 									<span.sub-badge> t('routes.subscription.overridden')
@@ -348,7 +371,7 @@ tag outpost-route-subscription
 		.sub-list-wrap border-top:1px solid var(--outpost-line)
 		.sub-toggle w:100% d:flex ai:center g:8px p:12px 18px bd:0 bgc:transparent c:var(--outpost-brand) fs:12px fw:700 cursor:pointer ta:start
 		.sub-list max-height:360px of:auto border-top:1px solid var(--outpost-line)
-		.sub-row d:grid gtc:74px 86px minmax(0,1fr) auto ai:center g:10px p:9px 18px border-bottom:1px solid var(--outpost-line) fs:12px
+		.sub-row d:grid gtc:minmax(78px, max-content) minmax(96px, max-content) minmax(0,1fr) auto ai:center g:10px p:9px 18px border-bottom:1px solid var(--outpost-line) fs:12px
 		.sub-row.over o:0.55
 		.sub-action fs:10px fw:800 c:var(--outpost-brand)
 		.sub-action[data-action="BLOCK"] c:var(--outpost-danger)
@@ -486,7 +509,7 @@ tag outpost-routes
 		rule.matcher == 'SUFFIX' and rule.value == '*'
 
 	def slot rule
-		shown.findIndex(do(item) item.id == rule.id) + 1 + (creating ? 1 : 0)
+		shown.findIndex(do(item) item.id == rule.id) + (locals.length ? 1 : 0) + (creating ? 1 : 0)
 
 	def position rule
 		store.data.routes.draft.findIndex do(item) item.id == rule.id
@@ -566,7 +589,7 @@ tag outpost-routes
 			if locals.length
 				<outpost-route-system routes=self rules=locals changed=grouped?>
 			if creating
-				<outpost-route-create key="new-route" store=store routes=self index=2>
+				<outpost-route-create key="new-route" store=store routes=self index=(locals.length ? 2 : 1)>
 			for rule in shown
 				<outpost-route-row key=rule.id routes=self rule=rule index=slot(rule) changed=changed(rule) exception=exception(rule,position(rule)) drag=ordering.drag over=ordering.over busy=removing.has(rule.id)>
 			if error

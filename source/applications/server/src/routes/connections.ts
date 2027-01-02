@@ -1,7 +1,7 @@
 import type { ConnectionMethod } from "@outpost/shared/connection-methods";
 import type { EngineId } from "@outpost/shared/engines";
 import type { Locale } from "@outpost/shared/i18n";
-import { actor, json, type HttpRouter, type RequestContext } from "../http-router";
+import { actor, json, requireObjectBody, type HttpRouter, type RequestContext } from "../http-router";
 import type { ConnectionDiagnostics } from "@outpost/core/observability/connection-diagnostics";
 import { advanced, catalog, catalogVersion } from "@outpost/core/subscriptions/catalog";
 import type { ConnectionSyncService } from "@outpost/core/connections/connection-sync";
@@ -81,7 +81,10 @@ export function registerConnectionRoutes(
   );
   router.post("/api/v1/connections/:id/retry", { scope: "connections:write" }, async (ctx) => {
     const state = await connectionSync.retry(ctx.params.id!);
-    return json(formatResult(state, ctx.language, canReadSecret(ctx)), state.state === "ready" ? 200 : 202);
+    return json(
+      formatResult(state, ctx.language, canReadSecret(ctx)),
+      ["ready", "suspended", "archived"].includes(state.state) ? 200 : 202,
+    );
   });
   router.post("/api/v1/connections/:id/rotate", "owner", async (ctx) => {
     const state = await connectionSync.rotate(ctx.params.id!, actor(ctx));
@@ -97,7 +100,7 @@ export function registerConnectionRoutes(
   });
 
   router.post("/internal/hysteria/auth", "public", async (ctx) => {
-    const body = await ctx.json<{ auth?: string }>();
-    return json(connections.authenticateHysteria(body.auth ?? ""));
+    const body = requireObjectBody<{ auth?: unknown }>(await ctx.json());
+    return json(typeof body.auth === "string" ? connections.authenticateHysteria(body.auth) : { ok: false });
   });
 }

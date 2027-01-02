@@ -3,12 +3,9 @@ set -euo pipefail
 umask 077
 interface=outpost-awg
 root=/opt/outpost/engines/amneziawg/current
-snapshot=${1:-/etc/outpost/engines/amneziawg.json}
-native=$(mktemp)
-child=
-cleanup() {
-  trap - EXIT INT TERM
-  if test -n "$child"; then kill "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; fi
+marker="${RUNTIME_DIRECTORY:-/run/amneziawg}/owned"
+
+teardown_network() {
   iptables -D INPUT -i "$interface" -j DROP 2>/dev/null || true
   iptables -D FORWARD -i "$interface" -j OUTPOST_AWG 2>/dev/null || true
   iptables -D FORWARD -o "$interface" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
@@ -16,7 +13,24 @@ cleanup() {
   iptables -F OUTPOST_AWG 2>/dev/null || true
   iptables -X OUTPOST_AWG 2>/dev/null || true
   ip link delete "$interface" 2>/dev/null || true
-  rm -f "$native"
+}
+
+if test "${1:-}" = "--cleanup"; then
+  if test -f "$marker"; then
+    teardown_network
+    rm -f "$marker"
+  fi
+  exit 0
+fi
+
+snapshot=${1:-/etc/outpost/engines/amneziawg.json}
+native=$(mktemp)
+child=
+cleanup() {
+  trap - EXIT INT TERM
+  if test -n "$child"; then kill "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; fi
+  teardown_network
+  rm -f "$marker" "$native"
 }
 trap 'rm -f "$native"' EXIT
 # Refuse to take over a pre-existing interface or an existing subnet route.
@@ -26,6 +40,7 @@ if ip link show "$interface" >/dev/null 2>&1 || test -n "$routes" || iptables -S
   exit 1
 fi
 /opt/outpost/current/bin/outpost awg-native "$snapshot" >"$native"
+if test -d "$(dirname "$marker")"; then : >"$marker"; fi
 trap cleanup EXIT
 trap 'exit 0' INT TERM
 "$root/amneziawg-go" -f "$interface" &
@@ -42,7 +57,7 @@ ip link set mtu 1280 up dev "$interface"
 # destinations stay inaccessible; NAT and forwarding rules have explicit owners.
 sysctl -w net.ipv4.ip_forward=1 >/dev/null
 iptables -N OUTPOST_AWG
-for cidr in 0.0.0.0/8 10.0.0.0/8 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4; do
+for cidr in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 168.63.129.16/32 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4; do
   iptables -A OUTPOST_AWG -d "$cidr" -j REJECT
 done
 iptables -A OUTPOST_AWG -p udp --dport 443 -j REJECT

@@ -1,7 +1,7 @@
 import type { OutpostDatabase } from "../db/database";
 import type { EngineId, PresenceStatus, TrafficPoint } from "../models";
 import {telemetryEngines} from "@outpost/shared/engines";
-import { JournalService } from "./journal";
+import { JournalService } from "../journal/journal";
 import {ConnectionService} from "../connections/connections";
 import { ServiceError } from "../errors";
 
@@ -53,7 +53,7 @@ export class TrafficService {
               if (delta.upload > 0 || delta.download > 0) changed = true;
               if (delta.activity) active.add(point.connectionId);
             }
-          })();
+          }).immediate();
           if (this.updatePresence(collector.id, snapshot.online, active, reference)) changed = true;
           if (this.telemetrySuccess(collector.id, reference)) changed = true;
         } catch (error) {
@@ -71,7 +71,7 @@ export class TrafficService {
   }
 
   recordCumulative(engine: string, point: TrafficPoint, observedAt = new Date()) {
-    return this.db.raw.transaction(() => this.recordCumulativeRow(engine, point, observedAt))();
+    return this.db.raw.transaction(() => this.recordCumulativeRow(engine, point, observedAt)).immediate();
   }
 
   private recordCumulativeRow(engine: string, point: TrafficPoint, observedAt: Date) {
@@ -82,8 +82,8 @@ export class TrafficService {
       SELECT upload, download FROM traffic_cursors WHERE connection_id = ? AND engine = ? AND counter_id = ?
     `).get(point.connectionId, engine, point.counterId ?? "");
     const reset = Boolean(cursor && (point.upload < cursor.upload || point.download < cursor.download));
-    const upload = cursor && point.upload >= cursor.upload ? point.upload - cursor.upload : point.upload;
-    const download = cursor && point.download >= cursor.download ? point.download - cursor.download : point.download;
+    const upload = cursor && !reset ? point.upload - cursor.upload : point.upload;
+    const download = cursor && !reset ? point.download - cursor.download : point.download;
     const bucketAt = floorDate(observedAt, 5).toISOString();
     this.db.raw.query(`
       INSERT INTO traffic_cursors (connection_id, engine, counter_id, upload, download, observed_at) VALUES (?, ?, ?, ?, ?, ?)
@@ -144,7 +144,7 @@ export class TrafficService {
       if (values.length > maxPoints && requested) throw new ServiceError(400, "Traffic series exceeds maxPoints; use auto resolution", undefined, "traffic.max_points_exceeded");
       return values;
     };
-    const connections = this.connections.list().filter(c => !c.archived_at && (!options.connectionId || c.id === options.connectionId)).map(c => ({
+    const connections = this.connections.list(Boolean(options.connectionId)).filter(c => options.connectionId ? c.id === options.connectionId : !c.archived_at).map(c => ({
       connection_id: c.id, name: c.name, upload: rows.find(row => row.connection_id === c.id)?.upload ?? 0,
       download: rows.find(row => row.connection_id === c.id)?.download ?? 0, series: seriesFor(c.id),
     })).sort((a,b) => b.upload + b.download - a.upload - a.download);
@@ -161,7 +161,7 @@ export class TrafficService {
       this.rollup("1h", "1d", hourlyCutoff, 24 * 60);
       this.db.raw.query("DELETE FROM traffic_samples WHERE bucket = '1h' AND bucket_at < ?").run(hourlyCutoff);
       this.db.raw.query("DELETE FROM traffic_cursors WHERE engine IN ('mihomo', 'sing-box') AND observed_at < ?").run(fiveMinuteCutoff);
-    })();
+    }).immediate();
   }
 
   seedDemo() {
@@ -202,7 +202,7 @@ export class TrafficService {
           WHERE connection_id = ?
         `).run(weight, weight, id);
       });
-    })();
+    }).immediate();
   }
 
   private updatePresence(engine: EngineId, online: Record<string, number> | undefined, active: Set<string>, reference: Date): boolean {
@@ -237,7 +237,7 @@ export class TrafficService {
     for (const connection of this.activeConnections()) {
       const previous = this.presence(connection.id, engine);
       if (previous?.status !== "unknown") changed = true;
-      const signal = previous?.signal ?? (engine === "hysteria" ? "connections" : "traffic");
+      const signal = previous?.signal ?? (engine === "hysteria" || engine === "mihomo" || engine === "sing-box" ? "connections" : "traffic");
       this.savePresence(connection.id, engine, "unknown", signal, timestamp, {
         connections: previous?.connections ?? null,
         misses: previous?.misses ?? 0,
@@ -275,14 +275,17 @@ export class TrafficService {
       const rows = Object.values(connection.presence!.engines);
       const online = rows.filter((row) => row.status === "online");
       if (online.length) {
-        const seenAt = online.map((row) => row.last_active_at).filter(Boolean).sort().at(-1) ?? timestamp;
+        const candidate = online.map((row) => row.last_active_at).filter(Boolean).sort().at(-1) ?? timestamp;
+        const existing = connection.last_seen_at;
+        const nextLastSeen = !existing || candidate > existing ? candidate : existing;
         const first = !connection.first_seen_at;
         const returned = Boolean(connection.absence_notified_at);
-        if (first || returned || connection.last_seen_at !== seenAt) changed = true;
+        if (first || returned || nextLastSeen !== existing) changed = true;
         this.db.raw.query(`
           UPDATE connections SET first_seen_at = COALESCE(first_seen_at, ?),
-            last_seen_at = ?, absence_notified_at = NULL WHERE id = ?
-        `).run(seenAt, seenAt, connection.id);
+            last_seen_at = CASE WHEN last_seen_at IS NULL OR ? > last_seen_at THEN ? ELSE last_seen_at END,
+            absence_notified_at = NULL WHERE id = ?
+        `).run(candidate, candidate, candidate, connection.id);
         if (first) this.activity("connection.first_seen", connection.id, connection.name, timestamp);
         else if (returned) this.activity("connection.returned", connection.id, connection.name, timestamp, {
           absentSince: connection.absence_notified_at,
@@ -453,10 +456,19 @@ export function periodStart(period: TrafficPeriod, timeZone = "UTC", reference =
 type DateParts = { year: number; month: number; day: number; hour: number; minute: number; second: number };
 
 function dateParts(date: Date, timeZone: string): DateParts {
-  const values = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
-    timeZone, year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
-  }).formatToParts(date).filter((part) => part.type !== "literal").map((part) => [part.type, Number(part.value)]));
+  let formatter: Intl.DateTimeFormat;
+  try {
+    formatter = new Intl.DateTimeFormat("en-CA", {
+      timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+    });
+  } catch {
+    formatter = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "UTC", year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+    });
+  }
+  const values = Object.fromEntries(formatter.formatToParts(date).filter((part) => part.type !== "literal").map((part) => [part.type, Number(part.value)]));
   return values as DateParts;
 }
 

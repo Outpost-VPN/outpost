@@ -4,7 +4,7 @@ import { connect as tlsConnect } from "node:tls";
 import { config } from "../config";
 import type { OutpostDatabase } from "../db/database";
 import type { JournalSeverity } from "../models";
-import { JournalService } from "./journal";
+import { JournalService } from "../journal/journal";
 import {ResourceService, diskUsage} from "./resources";
 
 const monitoredServices = serviceNames;
@@ -13,6 +13,7 @@ const setupMonitorKeys = [
   "service:hysteria-server", "service:xray", "service:vless-xhttp", "service:vless-grpc",
   "telemetry:hysteria", "telemetry:xray", "system:tls",
 ] as const;
+const serviceFailureDebounceMs = 15_000;
 
 export type MonitoringSnapshot = {
   services: Record<string, boolean>;
@@ -54,6 +55,7 @@ export class MonitoringService {
   private journal: JournalService;
   private setup: boolean;
   private collecting: Promise<void> | null = null;
+  private refreshing: Promise<void> | null = null;
   readonly resources = new ResourceService();
 
   constructor(
@@ -77,17 +79,22 @@ export class MonitoringService {
     const snapshot = await this.probe();
     if (!snapshot.metrics) await this.resources.sample();
     const metrics = snapshot.metrics ? null : this.resources.metrics();
-    const previous = this.db.setting<{ metrics?: { network?: NetworkMetric }; transports?: { xhttp: boolean; grpc: boolean } }>("monitor_snapshot", {});
+    const previous = this.db.setting<{ metrics?: { network?: NetworkMetric }; transports?: { xhttp?: boolean; grpc?: boolean } }>("monitor_snapshot", {});
     const overrides = config.demo ? this.db.setting<Record<string, boolean>>("demo_service_states", {}) : {};
     const services = { ...snapshot.services, ...overrides };
     const observedAt = reference.toISOString();
     const tls = snapshot.tlsDays === null ? null : tlsLevel(snapshot.tlsDays, this.setup);
     for (const service of this.expectedServices()) this.observeService(service, services[service] ?? false, observedAt);
+    let transports: { xhttp?: boolean; grpc?: boolean } | undefined = snapshot.transports ?? previous.transports;
     if (snapshot.transports && !this.setup) {
       const methods = this.db.methods.list();
+      const nextTransports: { xhttp?: boolean; grpc?: boolean } = {};
       for (const protocol of ["xhttp", "grpc"] as const) {
-        this.observeService(`vless-${protocol}`, !methods.some((method) => method.engine === "xray" && method.protocol === protocol && method.enabled) || snapshot.transports[protocol], observedAt);
+        const enabled = methods.some((method) => method.engine === "xray" && method.protocol === protocol && method.enabled);
+        this.observeService(`vless-${protocol}`, !enabled || snapshot.transports[protocol], observedAt);
+        if (enabled) nextTransports[protocol] = snapshot.transports[protocol];
       }
+      transports = nextTransports;
     }
     if (snapshot.diskPercent !== null) this.observeThreshold(
       "system:disk",
@@ -109,7 +116,7 @@ export class MonitoringService {
     const memoryUsed = snapshot.metrics?.memory.used ?? 0;
     this.db.setSetting("monitor_snapshot", {
       services: monitoredServices.map((name) => ({ name, status: this.db.engines.missingService(name) ? "not-installed" : services[name] ? "active" : "inactive" })),
-      transports: snapshot.transports ?? previous.transports,
+      transports,
       tls: {
         status: tls === null ? "unknown" : tls === "healthy" ? "valid" : tls,
         expiresAt: snapshot.tlsExpiresAt ?? (snapshot.tlsDays === null ? null : new Date(reference.getTime() + snapshot.tlsDays * 24 * 60 * 60 * 1000).toISOString()),
@@ -126,11 +133,18 @@ export class MonitoringService {
   }
 
   async refreshServices(reference = new Date()) {
+    if (this.refreshing) return this.refreshing;
+    this.refreshing = this.refreshServicesNow(reference).finally(() => { this.refreshing = null; });
+    return this.refreshing;
+  }
+
+  private async refreshServicesNow(reference: Date) {
     const probed = await this.serviceProbe();
+    if (this.collecting) await this.collecting.catch(() => {});
     const overrides = config.demo ? this.db.setting<Record<string, boolean>>("demo_service_states", {}) : {};
     const services = { ...probed, ...overrides };
     const observedAt = reference.toISOString();
-    for (const service of this.expectedServices()) this.observeService(service, services[service] ?? false, observedAt);
+    for (const service of this.expectedServices()) this.observeService(service, services[service] ?? false, observedAt, serviceFailureDebounceMs);
     const snapshot = this.db.setting<Record<string, unknown>>("monitor_snapshot", {});
     this.db.setSetting("monitor_snapshot", {
       ...snapshot,
@@ -139,7 +153,7 @@ export class MonitoringService {
     });
   }
 
-  private observeService(service: string, healthy: boolean, observedAt: string) {
+  private observeService(service: string, healthy: boolean, observedAt: string, debounceFailureMs = 0) {
     const key = `service:${service}`;
     const previous = this.state(key);
     if (healthy) {
@@ -155,6 +169,14 @@ export class MonitoringService {
       }
       this.save(key, "available", null, 0, observedAt, {});
       return;
+    }
+
+    if (debounceFailureMs > 0 && previous && previous.failures > 0) {
+      const prevMs = Date.parse(previous.observed_at);
+      const obsMs = Date.parse(observedAt);
+      if (Number.isFinite(prevMs) && Number.isFinite(obsMs) && obsMs >= prevMs && obsMs - prevMs < debounceFailureMs) {
+        return;
+      }
     }
 
     const failures = (previous?.failures ?? 0) + 1;
@@ -335,13 +357,17 @@ async function certificate() {
   return new Promise<{ days: number | null; expiresAt: string | null; error: string | null }>((resolve) => {
     try {
       let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const socket = tlsConnect(certificateTlsOptions(config.domain));
       const finish = (result: { days: number | null; expiresAt: string | null; error: string | null }) => {
         if (settled) return;
         settled = true;
+        if (timer) clearTimeout(timer);
         socket.destroy();
         resolve(result);
       };
+      timer = setTimeout(() => finish({ days: null, expiresAt: null, error: "HTTPS-проверка превысила время ожидания" }), 6_000);
+      timer.unref?.();
 
       socket.once("secureConnect", () => {
         const expiresAt = Date.parse(socket.getPeerCertificate().valid_to);
@@ -357,6 +383,7 @@ async function certificate() {
       });
       socket.once("timeout", () => finish({ days: null, expiresAt: null, error: "HTTPS-проверка превысила время ожидания" }));
       socket.once("error", (error: NodeJS.ErrnoException) => finish({ days: null, expiresAt: null, error: certificateError(error) }));
+      socket.once("close", () => finish({ days: null, expiresAt: null, error: "Не удалось проверить TLS-сертификат" }));
     } catch (error) {
       resolve({ days: null, expiresAt: null, error: certificateError(error as NodeJS.ErrnoException) });
     }

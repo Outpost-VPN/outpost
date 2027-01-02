@@ -1,3 +1,7 @@
+import { z } from "zod";
+
+export const avatarSchema = z.string().regex(/^avatar-(?:person|group|current|[1-9]|[1-9]\d|1\d\d|2[01]\d)$/);
+
 export type ApiOptions = {
   url: string;
   token?: string;

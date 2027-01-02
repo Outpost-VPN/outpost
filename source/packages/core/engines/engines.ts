@@ -6,9 +6,9 @@ import type { OutpostDatabase } from "../db/database";
 import { now } from "../db/database";
 import type { ConnectionCredential } from "../models";
 import { config } from "../config";
-import { callAgent } from "../maintenance/operations";
+import { callAgent } from "../agent-client";
 import { ServiceError } from "../errors";
-import { JournalService } from "../observability/journal";
+import { JournalService } from "../journal/journal";
 import {
   currentEnginePresetVersions,
   defaultEngineTemplates,
@@ -101,6 +101,10 @@ export class EngineConfigService {
     mkdirSync(runtimeDir, { recursive: true, mode: 0o750 });
     writeFileSync(source, preview.rendered, { mode: 0o640 });
     const target = join(config.configDir, "engines", engineFile(engine));
+    let previousFileContent: string | null = null;
+    if (!config.demo && existsSync(target)) {
+      try { previousFileContent = readFileSync(target, "utf8"); } catch {}
+    }
     let result: unknown;
     try {
       result = config.demo
@@ -121,20 +125,24 @@ export class EngineConfigService {
           VALUES (?, ?, ?, ?, ?, ?, 1, ?)
         `).run(id, engine, nextVersion, presetVersion, template, preview.hash, timestamp);
         return nextVersion;
-      })();
+      }).immediate();
     } catch (error) {
-      if (!config.demo && previousActive) {
-        const rollbackRendered = this.renderStored(engine, previousActive.template, credentials);
-        if (rollbackRendered) {
+      if (!config.demo) {
+        const rollbackRendered = (previousActive
+          ? this.renderStored(engine, previousActive.template, credentials)
+          : null) ?? previousFileContent;
+        if (rollbackRendered !== null) {
           const rollbackSource = join(runtimeDir, `rollback-${id}-${engineFile(engine)}`);
           try {
             writeFileSync(rollbackSource, rollbackRendered, { mode: 0o640 });
             await callAgent({ action: "config.apply", payload: { source: rollbackSource, target, engine, restart: restart && this.db.engines.has(engine) } });
-          } catch {
-            // Preserve the original DB failure.
+          } catch (rollbackError) {
+            console.error(`[ENGINE_CONFIG] Failed to roll back ${engine} config after DB error:`, rollbackError);
           } finally {
             try { rmSync(rollbackSource, { force: true }); } catch {}
           }
+        } else if (!previousActive) {
+          console.error(`[ENGINE_CONFIG] First apply for ${engine} wrote ${target} before DB failure; no previous revision exists to restore`);
         }
       }
       throw error;
@@ -203,7 +211,7 @@ export class EngineConfigService {
             "engine.config_applied",
             undefined,
             active.preset_version,
-            restart[engine] ?? !engines[engine].optional,
+            restart[engine] ?? true,
           );
           results[engine] = {
             status: "migrated",
@@ -222,6 +230,7 @@ export class EngineConfigService {
             template: defaultEngineTemplates[engine],
             fromVersion: 0,
             toVersion: currentVersion,
+            changed: true,
             conflicts: [],
             errors: [],
           };
@@ -236,6 +245,7 @@ export class EngineConfigService {
         };
         continue;
       }
+      const shouldRestart = (restart[engine] ?? true) && (!active || upgrade.changed || needsLegacyTlsPathMigration(engine));
       const applied = await this.apply(
         engine,
         upgrade.template,
@@ -244,7 +254,7 @@ export class EngineConfigService {
         "engine.config_applied",
         undefined,
         currentVersion,
-        restart[engine] ?? !engines[engine].optional,
+        shouldRestart,
       );
       results[engine] = {
         status: "applied",
@@ -323,7 +333,7 @@ function needsLegacyTlsPathMigration(engine: EngineId): boolean {
   const path = join(config.configDir, "engines", engineFile(engine));
   if (!existsSync(path)) return false;
   const content = readFileSync(path, "utf8");
-  return (content.includes("/etc/letsencrypt/live/") || content.includes("/etc/outpost-tls/")) && !content.includes("/run/credentials/");
+  return (content.includes("/etc/letsencrypt/live/") || content.includes("/etc/outpost-tls/") || content.includes("/etc/outpost/tls/")) && !content.includes("/run/credentials/");
 }
 
 function lineDiff(before: string | null, after: string) {

@@ -38,10 +38,19 @@ export const networkDefaults: NetworkSettings = {
   },
 };
 
+export function isValidTimeZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const settingsPatchSchema = z.object({
   interface: z.object({ compact: z.boolean().optional() }).strict().optional(),
   system: z.object({
-    timezone: z.string().min(1).max(100).optional(),
+    timezone: z.string().min(1).max(100).refine(isValidTimeZone, "Invalid IANA time zone").optional(),
     updateChannel: z.enum(["stable", "candidate"]).optional(),
   }).strict().optional(),
   network: networkSettingsSchema.omit({ mihomo: true }).partial().extend({

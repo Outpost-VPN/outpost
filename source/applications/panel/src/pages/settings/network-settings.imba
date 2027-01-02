@@ -19,6 +19,13 @@ tag outpost-network-settings
 	def mount
 		reset!
 
+	def rendered
+		return if busy or !draft or dirty?
+		const current = store.data.settings.network
+		if JSON.stringify(current) != JSON.stringify(baseline)
+			reset!
+			imba.commit!
+
 	def reset
 		baseline = window.structuredClone(store.data.settings.network)
 		draft = window.structuredClone(baseline)

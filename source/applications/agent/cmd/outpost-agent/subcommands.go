@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	"github.com/Outpost-VPN/outpost-vpn-server/agent/internal/hostops"
 )
@@ -63,6 +64,13 @@ func runSubcommand(ctx context.Context, args []string) (string, error) {
 				return "", errors.New("usage: outpost-agent export-backup <output> [--plain]")
 			}
 			return hostops.ExportBackupPlain(ctx, output)
+		}
+		if output == "" {
+			return "", errors.New("output path is required")
+		}
+		parentDir := filepath.Dir(filepath.Clean(output))
+		if parentDir != hostops.BackupsDir && parentDir != hostops.DataDir {
+			return "", errors.New("Output must be directly inside /var/lib/outpost/backups or /var/lib/outpost")
 		}
 		passphrase, err := hostops.ReadPassphrase("Enter backup passphrase: ", true)
 		if err != nil {

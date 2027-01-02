@@ -4,22 +4,41 @@
 import argparse
 import contextlib
 import datetime
+import ipaddress
 import json
+import os
 import select
+import shutil
 import socket
 import subprocess
 import threading
 import time
 from pathlib import Path
 
-from probe import SERVER_IP, SERVER_NAME, connect_bound, inspect_network
+from probe import SERVER_IP, SERVER_NAME, connect_bound, inspect_network, open_private
 
 
-ENDPOINTS = {
-    "primary": (SERVER_IP, SERVER_NAME),
-    "secondary": ("192.142.53.192", "outpost.leaderbo.com"),
-}
-OPENSSL = "/opt/homebrew/opt/openssl@3/bin/openssl"
+DEFAULT_SECONDARY_IP = "198.51.100.1"  # RFC 5737 TEST-NET-2 placeholder.
+DEFAULT_SECONDARY_NAME = "secondary.example"  # RFC 2606 placeholder.
+SECONDARY_IP = os.environ.get("OUTPOST_SECONDARY_IP") or DEFAULT_SECONDARY_IP
+SECONDARY_NAME = os.environ.get("OUTPOST_SECONDARY_HOST") or DEFAULT_SECONDARY_NAME
+
+
+def build_endpoints(primary_ip=SERVER_IP, primary_name=SERVER_NAME,
+                    secondary_ip=SECONDARY_IP, secondary_name=SECONDARY_NAME):
+    return {
+        "primary": (primary_ip, primary_name),
+        "secondary": (secondary_ip, secondary_name),
+    }
+
+
+def resolve_openssl():
+    """Locate openssl via OUTPOST_OPENSSL env var, PATH, or default command name."""
+    return os.environ.get("OUTPOST_OPENSSL") or shutil.which("openssl") or "openssl"
+
+
+ENDPOINTS = build_endpoints()
+OPENSSL = resolve_openssl()
 
 
 class BoundRelay:
@@ -115,11 +134,12 @@ def plain_probe(interface, address, name, port, protocol, timeout):
 
 
 def tls_probe(interface, address, name, version, sni, fragment, timeout, log_path, port=443,
-              connector=None):
+              connector=None, openssl=None):
     started = time.monotonic()
     timed_out = False
+    binary = openssl or OPENSSL
     with BoundRelay(interface, address, port, timeout, fragment, connector) as relay:
-        command = [OPENSSL, "s_client", "-connect", f"127.0.0.1:{relay.local_port}",
+        command = [binary, "s_client", "-connect", f"127.0.0.1:{relay.local_port}",
                    "-brief", "-ign_eof", "-verify_return_error", "-verify_hostname", name,
                    "-alpn", "http/1.1", "-" + version]
         command += ["-servername", sni] if sni else ["-noservername"]
@@ -132,10 +152,9 @@ def tls_probe(interface, address, name, version, sni, fragment, timeout, log_pat
             timed_out = True
             process.kill()
             stdout, stderr = process.communicate()
-    with log_path.open("x") as output:
-        log_path.chmod(0o600)
-        output.write(stderr.decode(errors="replace"))
     text = stderr.decode(errors="replace")
+    with open_private(log_path, "x") as output:
+        output.write(text)
     return {
         "exit": process.returncode, "timeout": timed_out,
         "tls_established": "Protocol version:" in text,
@@ -151,28 +170,44 @@ def tls_probe(interface, address, name, version, sni, fragment, timeout, log_pat
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--interface", default="en0")
+    parser.add_argument("--primary-ip", default=SERVER_IP,
+                        help="Primary server IPv4 (env: OUTPOST_PRIMARY_IP)")
+    parser.add_argument("--primary-host", default=SERVER_NAME,
+                        help="Primary server hostname (env: OUTPOST_PRIMARY_HOST)")
+    parser.add_argument("--secondary-ip", default=SECONDARY_IP,
+                        help="Secondary server IPv4 (env: OUTPOST_SECONDARY_IP)")
+    parser.add_argument("--secondary-host", default=SECONDARY_NAME,
+                        help="Secondary server hostname (env: OUTPOST_SECONDARY_HOST)")
+    parser.add_argument("--openssl", default=OPENSSL,
+                        help="Path to openssl binary (env: OUTPOST_OPENSSL)")
     parser.add_argument("--phase", choices=("baseline", "tls-variants"), required=True)
     parser.add_argument("--timeout", type=float, default=4)
     parser.add_argument("--output-dir", type=Path, required=True)
     arguments = parser.parse_args()
+    try:
+        primary_ip = str(ipaddress.IPv4Address(arguments.primary_ip))
+        secondary_ip = str(ipaddress.IPv4Address(arguments.secondary_ip))
+    except ValueError as error:
+        parser.error(f"Invalid server IP: {error}")
+    endpoints = build_endpoints(primary_ip, arguments.primary_host,
+                                secondary_ip, arguments.secondary_host)
     interface = socket.if_nametoindex(arguments.interface)
     arguments.output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     if arguments.phase == "baseline":
         cases = [(server, kind, None, None, 0)
                  for kind in ("http-80", "http-443", "ssh", "tls1_2", "tls1_3")
-                 for server in ENDPOINTS]
+                 for server in endpoints]
     else:
         cases = [
             ("primary", "tls1_3", "none", None, 0),
             ("secondary", "tls1_3", "none", None, 0),
-            ("primary", "tls1_3", "other", ENDPOINTS["secondary"][1], 0),
-            ("secondary", "tls1_3", "other", SERVER_NAME, 0),
+            ("primary", "tls1_3", "other", endpoints["secondary"][1], 0),
+            ("secondary", "tls1_3", "other", endpoints["primary"][1], 0),
             ("primary", "tls1_2", "none", None, 0),
-            ("primary", "tls1_3", "fragment-64", SERVER_NAME, 64),
+            ("primary", "tls1_3", "fragment-64", endpoints["primary"][1], 64),
         ]
     report = arguments.output_dir / (arguments.phase + ".jsonl")
-    with report.open("x") as output:
-        report.chmod(0o600)
+    with open_private(report, "x") as output:
 
         def record(data):
             entry = {"time": datetime.datetime.now(datetime.timezone.utc).isoformat(), **data}
@@ -183,12 +218,13 @@ def main():
 
         record({"kind": "network-before", "network": inspect_network(arguments.interface)})
         for server, kind, variant, sni, fragment in cases:
-            address, name = ENDPOINTS[server]
+            address, name = endpoints[server]
             case = f"{server}-{kind}-{variant or 'default'}"
             if kind.startswith("tls"):
                 result = tls_probe(interface, address, name, kind,
                                    name if variant is None else sni, fragment,
-                                   arguments.timeout, arguments.output_dir / (case + ".log"))
+                                   arguments.timeout, arguments.output_dir / (case + ".log"),
+                                   openssl=arguments.openssl)
             else:
                 port = 22 if kind == "ssh" else int(kind.split("-")[1])
                 result = plain_probe(interface, address, name, port, kind, arguments.timeout)

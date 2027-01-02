@@ -111,6 +111,42 @@ const xrayPresetV1 = JSON.stringify({
 }, null, 2);
 
 const xrayPresetV2 = JSON.stringify({
+  log: { loglevel: "warning" },
+  stats: "{{OUTPOST_STATS}}",
+  policy: {
+    levels: { "0": { statsUserUplink: true, statsUserDownlink: true } },
+    system: { statsInboundUplink: true, statsInboundDownlink: true },
+  },
+  api: "{{OUTPOST_API}}",
+  inbounds: [
+    {
+      tag: "vless-xhttp",
+      listen: "127.0.0.1",
+      port: 10000,
+      protocol: "vless",
+      settings: { clients: "{{OUTPOST_XHTTP_USERS}}", decryption: "none" },
+      streamSettings: { network: "xhttp", xhttpSettings: { path: "{{OUTPOST_XHTTP_PATH}}", mode: "auto" } },
+    },
+    {
+      tag: "vless-grpc",
+      listen: "127.0.0.1",
+      port: 10001,
+      protocol: "vless",
+      settings: { clients: "{{OUTPOST_GRPC_USERS}}", decryption: "none" },
+      streamSettings: { network: "grpc", grpcSettings: { serviceName: "{{OUTPOST_GRPC_SERVICE}}" } },
+    },
+  ],
+  outbounds: [
+    { protocol: "freedom", tag: "direct" },
+    { protocol: "blackhole", tag: "block" },
+  ],
+  routing: {
+    domainStrategy: "AsIs",
+    rules: [{ type: "field", network: "udp", port: 443, outboundTag: "block" }],
+  },
+}, null, 2);
+
+const xrayPresetV3 = JSON.stringify({
   log: { loglevel: "warning", access: "none" },
   stats: "{{OUTPOST_STATS}}",
   policy: {
@@ -192,7 +228,7 @@ export const defaultAmneziaTemplate = JSON.stringify({ server: "{{OUTPOST_AWG_SE
 
 const presets: Record<EngineName, ReadonlyMap<number, string>> = {
   hysteria: new Map([[1, hysteriaPresetV1], [2, hysteriaPresetV2], [3, hysteriaPresetV3], [4, hysteriaPresetV4]]),
-  xray: new Map([[1, xrayPresetV1], [2, xrayPresetV2]]),
+  xray: new Map([[1, xrayPresetV1], [2, xrayPresetV2], [3, xrayPresetV3]]),
   mihomo: new Map([[1, defaultMihomoTemplate]]),
   "sing-box": new Map([[1, singBoxPresetV1], [2, defaultSingBoxTemplate]]),
   amneziawg: new Map([[1, defaultAmneziaTemplate]]),
@@ -200,14 +236,14 @@ const presets: Record<EngineName, ReadonlyMap<number, string>> = {
 
 export const currentEnginePresetVersions: Record<EngineName, number> = {
   hysteria: 4,
-  xray: 2,
+  xray: 3,
   mihomo: 1,
   "sing-box": 2,
   amneziawg: 1,
 };
 
 export const defaultHysteriaTemplate = hysteriaPresetV4;
-export const defaultXrayTemplate = xrayPresetV2;
+export const defaultXrayTemplate = xrayPresetV3;
 export const defaultEngineTemplates: Record<EngineName, string> = {
   hysteria: defaultHysteriaTemplate, xray: defaultXrayTemplate,
   mihomo: defaultMihomoTemplate, "sing-box": defaultSingBoxTemplate, amneziawg: defaultAmneziaTemplate,
@@ -259,11 +295,12 @@ export function mergeEnginePreset(engine: EngineName, userTemplate: string, from
   }
   try {
     const conflicts: EnginePresetConflict[] = [];
-    const base = parseEngineTemplate(engine, baseTemplate);
-    const user = parseEngineTemplate(engine, userTemplate);
-    const preset = parseEngineTemplate(engine, nextTemplate);
+    const nonce = createYamlPlaceholderNonce();
+    const base = parseEngineTemplate(engine, baseTemplate, nonce);
+    const user = parseEngineTemplate(engine, userTemplate, nonce);
+    const preset = parseEngineTemplate(engine, nextTemplate, nonce);
     const merged = mergeValue(base, user, preset, "", conflicts);
-    const template = stringifyEngineTemplate(engine, merged, userTemplate, user);
+    const template = stringifyEngineTemplate(engine, merged, userTemplate, user, nonce);
     return {
       engine,
       fromVersion,
@@ -286,16 +323,17 @@ export function mergeEnginePreset(engine: EngineName, userTemplate: string, from
   }
 }
 
-export function parseEngineTemplate(engine: EngineName, template: string): unknown {
-  return engines[engine].format === "JSON" ? JSON.parse(template) : YAML.parse(encodeYamlPlaceholders(template));
+export function parseEngineTemplate(engine: EngineName, template: string, nonce?: string): unknown {
+  return engines[engine].format === "JSON" ? JSON.parse(template) : YAML.parse(encodeYamlPlaceholders(template, nonce));
 }
 
-function stringifyEngineTemplate(engine: EngineName, value: unknown, sourceTemplate: string, sourceValue: unknown) {
+function stringifyEngineTemplate(engine: EngineName, value: unknown, sourceTemplate: string, sourceValue: unknown, nonce?: string) {
   if (engines[engine].format === "JSON") return JSON.stringify(value, null, 2);
-  const document = YAML.parseDocument(encodeYamlPlaceholders(sourceTemplate));
+  const markerNonce = nonce ?? createYamlPlaceholderNonce();
+  const document = YAML.parseDocument(encodeYamlPlaceholders(sourceTemplate, markerNonce));
   if (document.errors.length) throw document.errors[0];
   syncYamlDocument(document, [], sourceValue, value);
-  return decodeYamlPlaceholders(String(document)).trim();
+  return decodeYamlPlaceholders(String(document), markerNonce).trim();
 }
 
 function syncYamlDocument(document: Document, path: Array<string | number>, before: unknown, after: unknown) {
@@ -359,6 +397,7 @@ function mergeValue(
     if (preset === missing) return clone(user);
     if (isObject(user) && isObject(preset)) return mergeObject({}, user, preset, path, conflicts);
     if (Array.isArray(user) && Array.isArray(preset)) return mergeArray([], user, preset, path, conflicts);
+    conflict(path, base, user, preset, "both_changed", conflicts);
     return clone(user);
   }
 
@@ -407,14 +446,44 @@ function mergeArray(base: unknown[], user: unknown[], preset: unknown[], path: s
     if (baseKeys.has(value) && !presetKeys.has(value)) result.splice(index, 1);
   }
   const resultKeys = new Set(result.map(stable));
+  const added: unknown[] = [];
   for (const value of preset) {
     const key = stable(value);
     if (!baseKeys.has(key) && !resultKeys.has(key)) {
-      result.push(clone(value));
+      added.push(clone(value));
       resultKeys.add(key);
     }
   }
+  if (!added.length) return result;
+  if (path === "/acl/inline" || path === "/rules" || path === "/routing/rules" || path === "/route/rules") {
+    const blocks = added.filter(isBlockRule);
+    const others = added.filter((item) => !isBlockRule(item));
+    if (blocks.length) {
+      const insertAt = result.findIndex((item) => !isBlockRule(item) && !isSystemPreRule(item));
+      if (insertAt >= 0) result.splice(insertAt, 0, ...blocks);
+      else result.push(...blocks);
+    }
+    if (others.length) result.push(...others);
+    return result;
+  }
+  result.push(...added);
   return result;
+}
+
+function isSystemPreRule(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  return value.action === "sniff" || value.action === "resolve";
+}
+
+function isBlockRule(value: unknown): boolean {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return /^reject\s*\(/i.test(trimmed) || /,REJECT(?:,|$)/i.test(trimmed);
+  }
+  if (isObject(value)) {
+    return value.outboundTag === "block" || value.action === "reject";
+  }
+  return false;
 }
 
 function mergeKeyedArray(
@@ -518,10 +587,23 @@ function escapePath(value: string) {
   return value.replaceAll("~", "~0").replaceAll("/", "~1");
 }
 
-function encodeYamlPlaceholders(template: string) {
-  return template.replace(/{{(OUTPOST_[A-Z0-9_]+)}}/g, "__$1__");
+export function createYamlPlaceholderNonce() {
+  return `OP${crypto.randomUUID().replaceAll("-", "").toUpperCase()}`;
 }
 
-function decodeYamlPlaceholders(template: string) {
-  return template.replace(/__(OUTPOST_[A-Z0-9_]+)__/g, "{{$1}}");
+export function placeholderMarker(placeholder: string, nonce?: string): string {
+  const match = /^\{\{(OUTPOST_[A-Z0-9_]+)\}\}$/.exec(placeholder);
+  const name = match ? match[1]! : placeholder;
+  return nonce ? `__${nonce}_${name}__` : `__${name}__`;
+}
+
+function encodeYamlPlaceholders(template: string, nonce?: string) {
+  return template.replace(/{{(OUTPOST_[A-Z0-9_]+)}}/g, (_, name: string) =>
+    nonce ? `__${nonce}_${name}__` : `__${name}__`,
+  );
+}
+
+function decodeYamlPlaceholders(template: string, nonce?: string) {
+  const prefix = nonce ? `__${nonce}_` : "__";
+  return template.replace(new RegExp(`${prefix}(OUTPOST_[A-Z0-9_]+)__`, "g"), "{{$1}}");
 }

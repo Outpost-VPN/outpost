@@ -47,16 +47,14 @@ class BoundDatagramRelay:
 
     def run(self):
         peer = None
+        consecutive_errors = 0
         while not self.stop.is_set():
             try:
                 ready, _, _ = select.select([self.local, self.remote], [], [], .1)
                 for source in ready:
                     data, sender = source.recvfrom(65535)
                     if source is self.local:
-                        if peer is None:
-                            peer = sender
-                        if sender != peer:
-                            continue
+                        peer = sender
                         self.stats["client_packets"] += 1
                         self.stats["client_bytes"] += len(data)
                         self.remote.send(data)
@@ -64,12 +62,15 @@ class BoundDatagramRelay:
                         self.stats["server_packets"] += 1
                         self.stats["server_bytes"] += len(data)
                         self.local.sendto(data, peer)
+                consecutive_errors = 0
             except OSError as error:
                 if self.stop.is_set():
                     break
                 self.stats["relay_error"] = str(error)
                 self.stats["relay_errors"] = self.stats.get("relay_errors", 0) + 1
-                self.stop.wait(0.05)
+                consecutive_errors += 1
+                if consecutive_errors >= 3:
+                    self.stop.wait(0.05)
 
     def __exit__(self, *unused):
         self.stop.set()

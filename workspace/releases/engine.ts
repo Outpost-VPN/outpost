@@ -12,7 +12,9 @@ const directory = resolve(monorepoRoot, ".cache/engine-release");
 const output = join(directory, "runtime");
 mkdirSync(directory, { recursive: true });
 async function github(repository: string, path: string) {
-  const response = await fetch(`https://api.github.com/repos/${repository}/${path}`, { headers: { accept: "application/vnd.github+json", "user-agent": "Outpost-runtime-builder" }, signal: AbortSignal.timeout(30_000) });
+  const headers: Record<string, string> = { accept: "application/vnd.github+json", "user-agent": "Outpost-runtime-builder" };
+  if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  const response = await fetch(`https://api.github.com/repos/${repository}/${path}`, { headers, signal: AbortSignal.timeout(30_000) });
   if (!response.ok) throw new Error(`Official source metadata: HTTP ${response.status}`);
   return response.json();
 }

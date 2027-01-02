@@ -103,16 +103,19 @@ tag outpost-engine-modal
 		return unless changed?
 		stamp++
 		busy = true
+		store.hold = true
 		checking = false
 		try
 			preview = await store.api('POST', '/api/v1/engines/configurations/preview', {engine: engine, template: template})
 			return if !preview.valid
 			await store.api('POST', '/api/v1/engines/configurations/apply', {engine: engine, template: template})
 			await store.load!
+			store.hold = false
 			store.close!
 		catch issue
 			preview = {valid: false, errors: [issue.message]}
 		finally
+			store.hold = false
 			busy = false
 			imba.commit!
 
@@ -123,7 +126,7 @@ tag outpost-engine-modal
 				<div>
 					<h2> t('Конфигурация {engine}', {engine: definitions[engine].name})
 					<p> t('Проверка шаблона выполняется во время ввода.')
-				<button.outpost-modal-close type="button" @click=store.close aria-label=t('action.close')><outpost-icon name="x">
+				<button.outpost-modal-close type="button" disabled=busy @click=store.close aria-label=t('action.close')><outpost-icon name="x">
 			<div.outpost-modal-body>
 				if preset and preset.status == 'conflict'
 					<div.outpost-error.editor-error aria-live="polite">
@@ -154,9 +157,10 @@ tag outpost-engine-modal
 			<footer.outpost-modal-footer>
 				<div.modal-actions.engine-actions>
 					<button.outpost-button.secondary.diff-button type="button" disabled=!changed? @click=diff> t('Показать diff')
-					<button.outpost-button.quiet type="button" @click=store.close> t('action.cancel')
+					<button.outpost-button.quiet type="button" disabled=busy @click=store.close> t('action.cancel')
 					<button.outpost-button type="button" disabled=blocked? @click=apply> t('Применить')
 		if show
+			<global @keydown.esc=(show = false)>
 			<div.diff-backdrop @click.self=(show = false)>
 				<div.outpost-modal.diff-modal role="dialog" aria-modal="true" aria-labelledby="engine-diff-title">
 					<header.outpost-modal-header>

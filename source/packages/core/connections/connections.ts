@@ -1,3 +1,4 @@
+import { avatarSchema } from "@outpost/shared/api";
 import { ServiceError } from "../errors";
 import { z } from "zod";
 import { config } from "../config";
@@ -12,18 +13,18 @@ import type {
   PresenceStatus,
 } from "../models";
 import { createToken, decryptSecret, deriveToken, encryptSecret, hashToken, tokensEqual, type SecretBox } from "../security";
-import { JournalService } from "../observability/journal";
+import { JournalService } from "../journal/journal";
 
 const createInput = z.object({
   name: z.string().trim().min(1).max(80),
   color: z.enum(["blue", "green", "peach", "violet", "slate"]).default("blue"),
-  avatar: z.string().regex(/^avatar-(?:person|group|current|\d{1,3})$/).default("avatar-person"),
+  avatar: avatarSchema.default("avatar-person"),
 }).strict();
 
 const updateInput = z.object({
   name: z.string().trim().min(1).max(80).optional(),
   color: z.enum(["blue", "green", "peach", "violet", "slate"]).optional(),
-  avatar: z.string().regex(/^avatar-(?:person|group|current|\d{1,3})$/).optional(),
+  avatar: avatarSchema.optional(),
 }).strict();
 
 type CredentialRow = SecretBox & { engine: EngineId };
@@ -72,42 +73,44 @@ export class ConnectionService {
   create(input: unknown, actor = "owner") {
     const data = createInput.parse(input);
     const timestamp = now();
-    const serial = (this.db.raw.query<{ serial: number }, []>(
-      "SELECT COALESCE(MAX(serial), 0) + 1 AS serial FROM connections",
-    ).get()?.serial ?? 1);
-    const connection: Connection = {
-      id: crypto.randomUUID(),
-      serial,
-      name: data.name,
-      color: data.color,
-      avatar: data.avatar,
-      status: "provisioning",
-      generation: 1,
-      created_at: timestamp,
-      updated_at: timestamp,
-      activated_at: null,
-      first_used_at: null,
-      last_fetched_at: null,
-      first_seen_at: null,
-      last_seen_at: null,
-      absence_notified_at: null,
-      suspended_at: null,
-      archived_at: null,
-    };
-    const token = this.token(connection.id, connection.generation);
-    this.db.raw.transaction(() => {
+    const id = crypto.randomUUID();
+    const token = this.token(id, 1);
+    const connection = this.db.raw.transaction(() => {
+      const serial = this.db.raw.query<{ serial: number }, []>(
+        "SELECT COALESCE(MAX(serial), 0) + 1 AS serial FROM connections",
+      ).get()?.serial ?? 1;
+      const created: Connection = {
+        id,
+        serial,
+        name: data.name,
+        color: data.color,
+        avatar: data.avatar,
+        status: "provisioning",
+        generation: 1,
+        created_at: timestamp,
+        updated_at: timestamp,
+        activated_at: null,
+        first_used_at: null,
+        last_fetched_at: null,
+        first_seen_at: null,
+        last_seen_at: null,
+        absence_notified_at: null,
+        suspended_at: null,
+        archived_at: null,
+      };
       this.db.raw.query(`
         INSERT INTO connections (
           id, serial, name, color, avatar, status, generation,
           subscription_token_hash, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, 'provisioning', ?, ?, ?, ?)
       `).run(
-        connection.id, connection.serial, connection.name, connection.color,
-        connection.avatar, connection.generation, hashToken(token), timestamp, timestamp,
+        created.id, created.serial, created.name, created.color,
+        created.avatar, created.generation, hashToken(token), timestamp, timestamp,
       );
-      this.issue(connection.id, connection.generation, "pending");
-      this.createJob(connection.id, connection.generation, null, "activate", actor);
-    })();
+      this.issue(created.id, created.generation, "pending");
+      this.createJob(created.id, created.generation, null, "activate", actor);
+      return created;
+    }).immediate();
     const auditId = this.db.audit({ actor, action: "connections.create", resource: "connection", resourceId: connection.id, after: connection });
     this.journal.record("connection.created", {
       actor,
@@ -140,19 +143,30 @@ export class ConnectionService {
         subjectId: id,
         data: { connectionName: next.name },
       });
-    })();
+    }).immediate();
     return this.get(id);
   }
 
   prepareRotation(id: string, actor = "owner") {
-    const connection = this.get(id);
-    if (connection.status !== "active" || connection.suspended_at) {
-      throw new ServiceError(409, "Подключение пока нельзя перевыпустить", undefined, "connection.cannot_rotate");
-    }
-    const generation = connection.generation + 1;
-    const timestamp = now();
-    const token = this.token(id, generation);
+    this.get(id);
     this.db.raw.transaction(() => {
+      const current = this.db.raw.query<{
+        status: string;
+        generation: number;
+        suspended_at: string | null;
+        archived_at: string | null;
+      }, string>(
+        "SELECT status, generation, suspended_at, archived_at FROM connections WHERE id = ?",
+      ).get(id);
+      if (!current || current.archived_at) {
+        throw new ServiceError(404, "Подключение не найдено", undefined, "connection.not_found");
+      }
+      if (current.status !== "active" || current.suspended_at) {
+        throw new ServiceError(409, "Подключение пока нельзя перевыпустить", undefined, "connection.cannot_rotate");
+      }
+      const generation = current.generation + 1;
+      const timestamp = now();
+      const token = this.token(id, generation);
       this.db.raw.query(`
         UPDATE connections SET
           status = 'rotating', generation = ?, subscription_token_hash = ?,
@@ -160,16 +174,28 @@ export class ConnectionService {
         WHERE id = ?
       `).run(generation, hashToken(token), timestamp, id);
       this.issue(id, generation, "pending");
-      this.createJob(id, generation, connection.generation, "rotate", actor);
-    })();
+      this.createJob(id, generation, current.generation, "rotate", actor);
+    }).immediate();
     return this.get(id);
   }
 
   prepareSuspend(id: string, actor = "owner") {
-    const connection = this.get(id);
-    if (connection.status !== "active") throw new ServiceError(409, "Подключение пока нельзя приостановить", undefined, "connection.cannot_suspend");
-    const timestamp = now();
+    this.get(id);
     this.db.raw.transaction(() => {
+      const current = this.db.raw.query<{
+        status: string;
+        generation: number;
+        archived_at: string | null;
+      }, string>(
+        "SELECT status, generation, archived_at FROM connections WHERE id = ?",
+      ).get(id);
+      if (!current || current.archived_at) {
+        throw new ServiceError(404, "Подключение не найдено", undefined, "connection.not_found");
+      }
+      if (current.status !== "active") {
+        throw new ServiceError(409, "Подключение пока нельзя приостановить", undefined, "connection.cannot_suspend");
+      }
+      const timestamp = now();
       this.db.raw.query(`
         UPDATE connection_sync_jobs SET status = 'cancelled', completed_at = ?, updated_at = ?
         WHERE connection_id = ? AND status IN ('pending', 'running', 'failed')
@@ -177,23 +203,36 @@ export class ConnectionService {
       this.db.raw.query("UPDATE connections SET suspended_at = COALESCE(suspended_at, ?), updated_at = ? WHERE id = ?")
         .run(timestamp, timestamp, id);
       this.db.raw.query("DELETE FROM connection_presence WHERE connection_id = ?").run(id);
-      this.createJob(id, connection.generation, null, "suspend", actor);
-    })();
+      this.createJob(id, current.generation, null, "suspend", actor);
+    }).immediate();
     return this.get(id);
   }
 
   prepareResume(id: string, actor = "owner") {
-    const connection = this.get(id);
-    if (connection.status !== "active") throw new ServiceError(409, "Подключение пока нельзя возобновить", undefined, "connection.cannot_resume");
-    if (!connection.suspended_at) return connection;
-    const timestamp = now();
+    this.get(id);
     this.db.raw.transaction(() => {
+      const current = this.db.raw.query<{
+        status: string;
+        generation: number;
+        suspended_at: string | null;
+        archived_at: string | null;
+      }, string>(
+        "SELECT status, generation, suspended_at, archived_at FROM connections WHERE id = ?",
+      ).get(id);
+      if (!current || current.archived_at) {
+        throw new ServiceError(404, "Подключение не найдено", undefined, "connection.not_found");
+      }
+      if (current.status !== "active") {
+        throw new ServiceError(409, "Подключение пока нельзя возобновить", undefined, "connection.cannot_resume");
+      }
+      if (!current.suspended_at) return;
+      const timestamp = now();
       this.db.raw.query(`
         UPDATE connection_sync_jobs SET status = 'cancelled', completed_at = ?, updated_at = ?
         WHERE connection_id = ? AND status IN ('pending', 'running', 'failed')
       `).run(timestamp, timestamp, id);
-      this.createJob(id, connection.generation, null, "resume", actor);
-    })();
+      this.createJob(id, current.generation, null, "resume", actor);
+    }).immediate();
     return this.get(id);
   }
 
@@ -229,6 +268,12 @@ export class ConnectionService {
     const connection = this.get(id);
     const timestamp = now();
     this.db.raw.transaction(() => {
+      const current = this.db.raw.query<{ generation: number; archived_at: string | null }, string>(
+        "SELECT generation, archived_at FROM connections WHERE id = ?",
+      ).get(id);
+      if (!current || current.archived_at) {
+        throw new ServiceError(404, "Подключение не найдено", undefined, "connection.not_found");
+      }
       this.db.raw.query(`
         UPDATE connection_sync_jobs SET status = 'cancelled', completed_at = ?, updated_at = ?
         WHERE connection_id = ? AND status IN ('pending', 'running', 'failed')
@@ -238,8 +283,8 @@ export class ConnectionService {
           archived_at = ?, updated_at = ? WHERE id = ?
       `).run(timestamp, timestamp, id);
       this.db.raw.query("DELETE FROM connection_presence WHERE connection_id = ?").run(id);
-      this.createJob(id, connection.generation, null, "revoke", actor);
-    })();
+      this.createJob(id, current.generation, null, "revoke", actor);
+    }).immediate();
     const auditId = this.db.audit({ actor, action: "connections.archive", resource: "connection", resourceId: id, before: connection });
     this.journal.record("connection.archived", {
       actor,
@@ -277,7 +322,7 @@ export class ConnectionService {
         UPDATE connections SET status = 'active', activated_at = ?, updated_at = ? WHERE id = ?
       `).run(timestamp, timestamp, id);
       updated = true;
-    })();
+    }).immediate();
     if (!updated) return;
     const type = connection.status === "rotating" ? "connection.rotated" : "connection.activated";
     const action = connection.status === "rotating" ? "connections.rotate" : "connections.activate";
@@ -300,7 +345,7 @@ export class ConnectionService {
         WHERE connection_id = ? AND state != 'revoked'
       `).run(timestamp, id);
       this.db.raw.query("UPDATE connections SET status = 'archived', updated_at = ? WHERE id = ?").run(timestamp, id);
-    })();
+    }).immediate();
     this.db.audit({ actor, action: "connections.revoke", resource: "connection", resourceId: id, before: connection });
   }
 
@@ -347,13 +392,21 @@ export class ConnectionService {
 
   activeCredentials(options: { include?: { id: string; generation: number }; exclude?: string } = {}): ConnectionCredential[] {
     const rows = this.db.raw.query<(CredentialRow & { connection_id: string; serial: number; generation: number }), []>(`
-      SELECT connections.id AS connection_id, connections.serial, connections.generation,
+      SELECT connections.id AS connection_id, connections.serial, credentials.generation,
         credentials.engine, credentials.ciphertext, credentials.iv, credentials.tag
       FROM connections
       JOIN credentials
         ON credentials.connection_id = connections.id
-        AND credentials.generation = connections.generation
-      WHERE connections.status = 'active'
+        AND credentials.generation = CASE
+          WHEN connections.status = 'rotating' THEN COALESCE(
+            (SELECT active_cred.generation FROM credentials AS active_cred
+             WHERE active_cred.connection_id = connections.id AND active_cred.state = 'active'
+             ORDER BY active_cred.generation DESC LIMIT 1),
+            connections.generation
+          )
+          ELSE connections.generation
+        END
+      WHERE connections.status IN ('active', 'rotating')
         AND connections.suspended_at IS NULL
         AND connections.archived_at IS NULL
         AND credentials.state != 'revoked'
@@ -399,7 +452,7 @@ export class ConnectionService {
       FROM credentials JOIN connections ON connections.id = credentials.connection_id
       WHERE credentials.engine = 'hysteria' AND credentials.state = 'active'
         AND credentials.secret_hash = ?
-        AND connections.status = 'active' AND connections.suspended_at IS NULL
+        AND connections.status IN ('active', 'rotating') AND connections.suspended_at IS NULL
         AND connections.archived_at IS NULL
       LIMIT 1
     `).get(hash);
@@ -412,7 +465,7 @@ export class ConnectionService {
       FROM credentials JOIN connections ON connections.id = credentials.connection_id
       WHERE credentials.engine = 'hysteria' AND credentials.state = 'active'
         AND credentials.secret_hash IS NULL
-        AND connections.status = 'active' AND connections.suspended_at IS NULL
+        AND connections.status IN ('active', 'rotating') AND connections.suspended_at IS NULL
         AND connections.archived_at IS NULL
     `).all();
     for (const row of legacyRows) {
@@ -426,8 +479,14 @@ export class ConnectionService {
     const connection = this.get(connectionId);
     if (connection.status !== "active" || connection.suspended_at || connection.archived_at) return null;
     const token = this.token(connection.id, connection.generation);
-    this.db.raw.query("UPDATE connections SET subscription_token_hash = ? WHERE id = ?")
-      .run(hashToken(token), connectionId);
+    const hash = hashToken(token);
+    const current = this.db.raw.query<{ subscription_token_hash: string | null }, string>(
+      "SELECT subscription_token_hash FROM connections WHERE id = ?",
+    ).get(connectionId);
+    if (current?.subscription_token_hash !== hash) {
+      this.db.raw.query("UPDATE connections SET subscription_token_hash = ? WHERE id = ?")
+        .run(hash, connectionId);
+    }
     return { url: `${config.origin}/s/${token}` };
   }
 

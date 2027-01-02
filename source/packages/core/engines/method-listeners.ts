@@ -1,6 +1,7 @@
 import type { ConnectionMethod } from "@outpost/shared/connection-methods";
 import type { ConnectionCredential, EngineId } from "../models";
-import { anytlsWrapperCredentials, hy2ObfsPassword, protocolCredential, sudokuKey, sudokuPathRoot } from "../connections/protocol-credentials";
+import { protocolCredential } from "../connections/protocol-credentials";
+import { anytlsWrapperCredentials, hy2ObfsPassword, sudokuKey, sudokuPathRoot } from "./engine-api";
 
 function tlsPaths(service: "outpost-mihomo.service" | "outpost-sing-box.service") {
   return {
@@ -33,15 +34,23 @@ export function mihomoListeners(methods: readonly ConnectionMethod[], credential
         if (wrapper && wrapper !== "none" && dest) {
           // Mihomo forbids root certificate/private-key when ShadowTLS, ResTLS or JLS is enabled.
           const { certificate: _cert, "private-key": _key, ...bare } = listener;
-          const auth = anytlsWrapperCredentials(id);
           const target = `${dest}:443`;
           if (wrapper === "shadowtls") {
-            return { ...bare, users, "shadow-tls": { enable: true, version: 3, users: [{ name: auth.username, password: auth.password }], handshake: { dest: target } } };
+            const shadowUsers = credentials.map((credential) => {
+              const auth = protocolCredential(credential, "shadowtls");
+              return { name: auth.username, password: auth.password };
+            });
+            return { ...bare, users, "shadow-tls": { enable: true, version: 3, users: shadowUsers, handshake: { dest: target } } };
           }
           if (wrapper === "restls") {
+            const auth = anytlsWrapperCredentials(id);
             return { ...bare, users, "res-tls": { enable: true, dest: target, password: auth.password } };
           }
-          return { ...bare, users, "jls-config": { enable: true, users: [{ username: auth.username, password: auth.password }], dest: target } };
+          const jlsUsers = credentials.map((credential) => {
+            const auth = protocolCredential(credential, "jls");
+            return { username: auth.username, password: auth.password };
+          });
+          return { ...bare, users, "jls-config": { enable: true, users: jlsUsers, dest: target } };
         }
         return { ...listener, users };
       }

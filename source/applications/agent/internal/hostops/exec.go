@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -75,18 +76,70 @@ func RunCmd(ctx context.Context, name string, args ...string) (string, error) {
 }
 
 func RunCmdEnv(ctx context.Context, extraEnv []string, stdin string, name string, args ...string) (string, error) {
+	return runCmdConfigured(ctx, -1, -1, extraEnv, stdin, "", name, args...)
+}
+
+func runCmdConfigured(ctx context.Context, uid, gid int, extraEnv []string, stdin, workDir, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	env := []string{DefaultPathEnv, "LANG=C.UTF-8", "LC_ALL=C"}
 	env = append(env, extraEnv...)
 	cmd.Env = env
+	if workDir != "" {
+		cmd.Dir = workDir
+	}
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
+	applyCommandCredential(cmd, uid, gid)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return string(out), fmt.Errorf("%s failed: %w", name, err)
 	}
 	return string(out), nil
+}
+
+func runCmdStdoutConfigured(ctx context.Context, uid, gid int, extraEnv []string, name string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	env := []string{DefaultPathEnv, "LANG=C.UTF-8", "LC_ALL=C"}
+	env = append(env, extraEnv...)
+	cmd.Env = env
+	applyCommandCredential(cmd, uid, gid)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return stdout.String(), fmt.Errorf("%s failed: %w: %s", name, err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.String(), nil
+}
+
+func outpostIdentity() (int, int, error) {
+	if os.Geteuid() != 0 {
+		return -1, -1, nil
+	}
+	uid, errU := LookupUserUID("outpost")
+	gid, errG := LookupGroupGID("outpost")
+	if errU != nil || errG != nil {
+		return -1, -1, fmt.Errorf("failed to resolve outpost user/group for privilege drop: uidErr=%v gidErr=%v", errU, errG)
+	}
+	return uid, gid, nil
+}
+
+func unprivilegedValidationIdentity() (int, int, error) {
+	if os.Geteuid() != 0 {
+		return -1, -1, nil
+	}
+	uid, errU := LookupUserUID("nobody")
+	if errU != nil {
+		return -1, -1, fmt.Errorf("failed to resolve nobody user for unprivileged validation: %w", errU)
+	}
+	if gid, err := LookupGroupGID("nogroup"); err == nil {
+		return uid, gid, nil
+	}
+	if gid, err := LookupGroupGID("nobody"); err == nil {
+		return uid, gid, nil
+	}
+	return -1, -1, errors.New("failed to resolve nogroup/nobody group for unprivileged validation")
 }
 
 func RunCmdStdout(ctx context.Context, name string, args ...string) (string, error) {
@@ -119,17 +172,18 @@ func Outpostctl(ctx context.Context, binary string, extraEnv []string, args ...s
 	if binary == "" {
 		binary = OutpostctlBin
 	}
-	cmd := exec.CommandContext(ctx, binary, args...)
-	env := []string{DefaultPathEnv, "LANG=C.UTF-8", "LC_ALL=C"}
-	env = append(env, extraEnv...)
-	cmd.Env = env
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return stdout.String(), fmt.Errorf("outpostctl %s failed: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	return runCmdStdoutConfigured(ctx, -1, -1, extraEnv, binary, args...)
+}
+
+func OutpostctlAsOutpost(ctx context.Context, binary string, extraEnv []string, args ...string) (string, error) {
+	if binary == "" {
+		binary = OutpostctlBin
 	}
-	return stdout.String(), nil
+	uid, gid, err := outpostIdentity()
+	if err != nil {
+		return "", err
+	}
+	return runCmdStdoutConfigured(ctx, uid, gid, extraEnv, binary, args...)
 }
 
 type EngineInfo struct {
@@ -212,11 +266,27 @@ func SQLiteExec(ctx context.Context, dbPath, query string) (string, error) {
 	return RunCmdStdout(ctx, "sqlite3", "-cmd", ".timeout 5000", dbPath, query)
 }
 
+func SQLiteExecAsOutpost(ctx context.Context, dbPath, query string) (string, error) {
+	uid, gid, err := outpostIdentity()
+	if err != nil {
+		return "", err
+	}
+	return runCmdStdoutConfigured(ctx, uid, gid, nil, "sqlite3", "-cmd", ".timeout 5000", dbPath, query)
+}
+
 func SQLiteBackup(ctx context.Context, dbPath, dest string) error {
 	if strings.ContainsRune(dest, '\'') {
 		return errors.New("invalid backup destination path")
 	}
 	_, err := SQLiteExec(ctx, dbPath, fmt.Sprintf(".backup '%s'", dest))
+	return err
+}
+
+func SQLiteBackupAsOutpost(ctx context.Context, dbPath, dest string) error {
+	if strings.ContainsRune(dest, '\'') {
+		return errors.New("invalid backup destination path")
+	}
+	_, err := SQLiteExecAsOutpost(ctx, dbPath, fmt.Sprintf(".backup '%s'", dest))
 	return err
 }
 
@@ -697,6 +767,70 @@ func probeReadyz(ctx context.Context) error {
 	return nil
 }
 
+func WaitAgentSocket(ctx context.Context, socketPath string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		conn, err := net.DialTimeout("unix", socketPath, 250*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("agent socket did not become ready in time: %s", socketPath)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+var (
+	ErrLockHeld                = errors.New("lock is already held")
+	allowedExtraOutpostEnvKeys = map[string]bool{
+		"OUTPOST_RULESET_INDEX":      true,
+		"OUTPOST_RULESET_PUBLIC_KEY": true,
+		"OUTPOST_RULESET_DIR":        true,
+		"OUTPOST_AGENT_SOCKET":       true,
+	}
+)
+
+func MergeOutpostEnv(existing []byte, rendered string) string {
+	managed := make(map[string]bool)
+	var out []string
+	for _, line := range strings.Split(strings.ReplaceAll(rendered, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSuffix(line, "\r")
+		if trimmed == "" {
+			continue
+		}
+		if key, _, ok := strings.Cut(trimmed, "="); ok && key != "" && !strings.HasPrefix(key, "#") {
+			managed[key] = true
+		}
+		out = append(out, trimmed)
+	}
+	seenExtra := make(map[string]bool)
+	for _, line := range strings.Split(strings.ReplaceAll(string(existing), "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSuffix(line, "\r")
+		if trimmed == "" || strings.HasPrefix(strings.TrimSpace(trimmed), "#") {
+			continue
+		}
+		key, _, ok := strings.Cut(trimmed, "=")
+		if !ok || key == "" || !allowedExtraOutpostEnvKeys[key] || managed[key] || seenExtra[key] {
+			continue
+		}
+		seenExtra[key] = true
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return strings.Join(out, "\n") + "\n"
+}
+
 func AcquireFlock(lockPath string) (func(), error) {
 	dir := filepath.Dir(lockPath)
 	if !DirExists(dir) {
@@ -710,7 +844,7 @@ func AcquireFlock(lockPath string) (func(), error) {
 	}
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = file.Close()
-		return nil, errors.New("Another restore is already running")
+		return nil, ErrLockHeld
 	}
 	return func() {
 		_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)

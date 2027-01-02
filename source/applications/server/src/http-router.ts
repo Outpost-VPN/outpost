@@ -10,7 +10,7 @@ export type RequestContext = {
   params: Record<string, string>;
   owner: Owner | null;
   language: Locale;
-  json<T = unknown>(): Promise<T>;
+  json<T = unknown>(options?: { allowEmpty?: boolean }): Promise<T>;
 };
 
 export type RouteHandler = (context: RequestContext) => Response | Promise<Response>;
@@ -66,12 +66,29 @@ export class HttpRouter {
     this.register("DELETE", path, access, handler);
   }
 
+  allowedMethods(url: URL): string[] {
+    const methods = new Set<string>();
+    for (const candidate of this.routes) {
+      if (candidate.pattern.test(url)) methods.add(candidate.method);
+    }
+    return [...methods];
+  }
+
   match(method: string, url: URL): { route: RegisteredRoute; params: Record<string, string> } | null {
     const route = this.routes.find((candidate) => candidate.method === method && candidate.pattern.test(url));
     if (!route) return null;
     const matched = route.pattern.exec(url);
     const params = Object.fromEntries(
-      Object.entries(matched?.pathname.groups ?? {}).map(([key, value]) => [key, value ?? ""]),
+      Object.entries(matched?.pathname.groups ?? {}).map(([key, value]) => {
+        try {
+          return [key, value === undefined ? "" : decodeURIComponent(value)];
+        } catch (error) {
+          if (error instanceof URIError) {
+            throw new ServiceError(400, "Некорректный путь", undefined, "request.invalid_path");
+          }
+          throw error;
+        }
+      }),
     );
     return { route, params };
   }
@@ -113,7 +130,9 @@ export function actor(ctx: RequestContext) {
 }
 
 export function json(value: unknown, status = 200, headers?: HeadersInit) {
-  return Response.json(value, { status, headers });
+  const merged = new Headers(headers);
+  if (!merged.has("cache-control")) merged.set("cache-control", "no-store");
+  return Response.json(value, { status, headers: merged });
 }
 
 export function empty() {
@@ -162,13 +181,28 @@ export async function contentResponse(
   const tag = `"${Buffer.from(digest).toString("base64url")}"`;
   const headers = new Headers(extra);
   headers.set("content-type", contentType);
-  headers.set("cache-control", "private, no-store");
+  headers.set("cache-control", "private, no-cache");
   headers.set("etag", tag);
-  if ((request.headers.get("if-none-match") ?? "").split(",").map((item) => item.trim()).includes(tag)) {
+  if (matchesIfNoneMatch(request.headers.get("if-none-match"), tag)) {
     return new Response(null, { status: 304, headers });
   }
   headers.set("content-length", String(Buffer.byteLength(body)));
   return new Response(head ? null : body, { headers });
+}
+
+function matchesIfNoneMatch(header: string | null, tag: string) {
+  if (!header) return false;
+  return header.split(",").some((raw) => {
+    const candidate = raw.trim();
+    return candidate === "*" || candidate.replace(/^W\//, "") === tag;
+  });
+}
+
+export function requireObjectBody<T extends Record<string, unknown> = Record<string, unknown>>(value: unknown): T {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new ServiceError(400, "Ожидался корректный JSON", undefined, "request.invalid_json");
+  }
+  return value as T;
 }
 
 export function createRequestContext(
@@ -184,6 +218,6 @@ export function createRequestContext(
     params,
     owner,
     language,
-    json: <T>() => readJsonBody<T>(request),
+    json: <T>(options?: { allowEmpty?: boolean }) => readJsonBody<T>(request, options),
   };
 }

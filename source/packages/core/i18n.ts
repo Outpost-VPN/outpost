@@ -1,4 +1,5 @@
 import { accept, locale, resolve, type Locale } from "@outpost/shared/i18n";
+import { config } from "./config";
 
 export type TranslationParams = Record<string, string | number>;
 export type LocalizedDescriptor = { key: string; params?: TranslationParams };
@@ -36,6 +37,18 @@ const catalog: Record<string, Entry> = {
     en: "Invalid request path.",
     "zh-CN": "请求路径无效。",
     fa: "مسیر درخواست نامعتبر است.",
+  },
+  "request.unsupported_media_type": {
+    ru: "Ожидался Content-Type: application/json",
+    en: "Expected Content-Type: application/json.",
+    "zh-CN": "需要 Content-Type: application/json。",
+    fa: "Content-Type: application/json مورد انتظار بود.",
+  },
+  "request.cross_origin": {
+    ru: "Запрос с другого источника отклонён",
+    en: "Cross-origin request rejected.",
+    "zh-CN": "跨源请求已被拒绝。",
+    fa: "درخواست مبدأ متفاوت رد شد.",
   },
 
   // Auth, WebAuthn, sessions, invitations, API tokens
@@ -153,6 +166,18 @@ const catalog: Record<string, Entry> = {
     "zh-CN": "未找到通行密钥。",
     fa: "کلید عبور پیدا نشد.",
   },
+  "auth.passkey_exists": {
+    ru: "Этот passkey уже зарегистрирован",
+    en: "This passkey is already registered.",
+    "zh-CN": "此通行密钥已注册。",
+    fa: "این کلید عبور از قبل ثبت شده است.",
+  },
+  "auth.timezone_invalid": {
+    ru: "Укажите корректный часовой пояс",
+    en: "Specify a valid time zone.",
+    "zh-CN": "请指定有效的时区。",
+    fa: "یک منطقهٔ زمانی معتبر وارد کنید.",
+  },
   "auth.last_passkey": {
     ru: "Нельзя удалить единственный passkey владельца",
     en: "Cannot remove the owner's only passkey.",
@@ -165,11 +190,11 @@ const catalog: Record<string, Entry> = {
     "zh-CN": "WebAuthn 质询无效或已过期。",
     fa: "چالش WebAuthn نامعتبر یا منقضی شده است.",
   },
-  "auth.challenge_rate_limited": {
-    ru: "Слишком много незавершённых WebAuthn-запросов — попробуйте позже",
-    en: "Too many pending WebAuthn requests. Try again shortly.",
-    "zh-CN": "未完成的 WebAuthn 请求过多，请稍后再试。",
-    fa: "تعداد درخواست‌های ناتمام WebAuthn بیش از حد است؛ کمی بعد تلاش کنید.",
+  "auth.too_many_challenges": {
+    ru: "Слишком много незавершённых запросов входа, попробуйте позже",
+    en: "Too many pending sign-in requests. Try again later.",
+    "zh-CN": "未完成的登录请求过多，请稍后再试。",
+    fa: "تعداد درخواست‌های ناتمام ورود بیش از حد است؛ کمی بعد تلاش کنید.",
   },
   "auth.token_name_invalid": {
     ru: "Укажите имя токена до 80 символов",
@@ -519,6 +544,12 @@ const catalog: Record<string, Entry> = {
     "zh-CN": "客户端配置与订阅格式不匹配",
     fa: "پروفایل کلاینت با قالب اشتراک مطابقت ندارد",
   },
+  "method.rollback_failed": {
+    ru: "Не удалось откатить конфигурацию после ошибки",
+    en: "Failed to roll back the configuration after an error.",
+    "zh-CN": "发生错误后无法回滚配置。",
+    fa: "بازگردانی پیکربندی پس از خطا ممکن نشد.",
+  },
   "engine.not_found": {
     ru: "Движок не найден",
     en: "Engine not found.",
@@ -604,6 +635,12 @@ const catalog: Record<string, Entry> = {
     en: "A rule with this condition already exists.",
     "zh-CN": "具有此条件的规则已存在。",
     fa: "قانونی با این شرط از قبل وجود دارد.",
+  },
+  "route.limit_exceeded": {
+    ru: "Достигнут лимит количества локальных правил маршрутизации",
+    en: "The maximum number of local route rules has been reached.",
+    "zh-CN": "已达到本地路由规则数量上限。",
+    fa: "حداکثر تعداد قوانین محلی مسیریابی پر شده است.",
   },
   "route.system_update_forbidden": {
     ru: "Защищённое системное правило нельзя менять",
@@ -725,6 +762,12 @@ const catalog: Record<string, Entry> = {
     "zh-CN": "服务器上的 GeoSite 数据库缺失或已损坏。",
     fa: "پایگاه دادهٔ GeoSite روی سرور وجود ندارد یا آسیب دیده است.",
   },
+  "ruleset.geosite_empty": {
+    ru: "GeoSite-категория {code} не содержит правил",
+    en: "GeoSite category {code} contains no rules.",
+    "zh-CN": "GeoSite 分类 {code} 不包含任何规则。",
+    fa: "دسته‌بندی GeoSite با کد {code} هیچ قانونی ندارد.",
+  },
   "ruleset.code_invalid": {
     ru: "Некорректный GeoIP/Geosite-код",
     en: "Invalid GeoIP/GeoSite code.",
@@ -799,6 +842,12 @@ const catalog: Record<string, Entry> = {
     "zh-CN": "无法准备更新：{reason}",
     fa: "آماده‌سازی به‌روزرسانی ممکن نشد: {reason}",
   },
+  "update.check_failed": {
+    ru: "Не удалось проверить обновления",
+    en: "Could not check for updates.",
+    "zh-CN": "无法检查更新。",
+    fa: "بررسی به‌روزرسانی‌ها ممکن نشد.",
+  },
   "update.version_invalid": {
     ru: "Некорректная версия Outpost",
     en: "Invalid Outpost version.",
@@ -822,6 +871,24 @@ const catalog: Record<string, Entry> = {
     en: "The signature path must match the release archive.",
     "zh-CN": "签名文件必须与发布归档对应。",
     fa: "امضا باید با آرشیو انتشار مطابقت داشته باشد.",
+  },
+  "update.not_ready": {
+    ru: "Обновление ещё не подготовлено — сначала загрузите и проверьте релиз",
+    en: "The update is not prepared yet. Download and verify the release first.",
+    "zh-CN": "更新尚未准备就绪，请先下载并验证发布包。",
+    fa: "به‌روزرسانی هنوز آماده نشده است؛ ابتدا نسخه را دریافت و بررسی کنید.",
+  },
+  "update.applying": {
+    ru: "Обновление Outpost уже устанавливается",
+    en: "An Outpost update is already being installed.",
+    "zh-CN": "Outpost 更新正在安装中。",
+    fa: "به‌روزرسانی Outpost هم‌اکنون در حال نصب است.",
+  },
+  "update.failed": {
+    ru: "Не удалось установить обновление",
+    en: "Could not install the update.",
+    "zh-CN": "无法安装更新。",
+    fa: "نصب به‌روزرسانی انجام نشد.",
   },
 
   // Traffic & network diagnostics
@@ -1321,7 +1388,8 @@ function isPreviewWithDescriptors(
 }
 
 export function languageCookie(language: Locale) {
-  return `outpost_language=${encodeURIComponent(language)}; Path=/; SameSite=Lax; Max-Age=31536000`;
+  const secure = config.origin.startsWith("https://") ? "; Secure" : "";
+  return `outpost_language=${encodeURIComponent(language)}; Path=/; SameSite=Lax; Max-Age=31536000${secure}`;
 }
 
 function requestCookie(request: Request, name: string) {

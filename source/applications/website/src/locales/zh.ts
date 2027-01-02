@@ -16,7 +16,7 @@ const copy: Copy = {
     secondary: "了解工作方式",
     note: "免费开源。您只需支付 VPS 和可选域名的费用。",
   },
-  proof: ["一条命令完成安装", "多种独立传输方式", "不记录浏览历史", "签名发布版本"],
+  proof: ["一条命令完成安装", "五个代理引擎", "不记录浏览历史", "签名发布版本"],
   benefits: {
     eyebrow: "为什么选择 Outpost",
     title: "拥有自己的基础设施，不必承受复杂配置",
@@ -88,7 +88,7 @@ const copy: Copy = {
       { title: "使用 AI 管理整台服务器", text: ["同一面板还管理签名发布版本、独立引擎安装与升级、加密备份、恢复、域名和安全事件。位于 /api/v1/mcp 的原生 MCP 让 AI 助手可以检查状态、运行诊断并管理连接、方式和路由，而敏感操作仍受令牌权限限制并需要明确确认。"] },
     ] },
     install: { eyebrow: "文档", title: "安装 Outpost", description: "创建 VPS 时自动安装，或连接到已经运行的全新服务器并执行一条命令。", sections: [
-      { title: "服务器要求", text: ["使用带公网 IPv4 的全新 Ubuntu 24.04 amd64 VPS。"], bullets: ["建议至少 1 GB 内存与 10 GB 可用磁盘", "TCP 22、80、443 可访问", "UDP 443 可访问", "TCP 与 UDP 的 80/443 端口没有其他 Web 服务或 VPN", "如安装可选引擎，按需开放对应端口（例如 AnyTLS 1443/TCP、TrustTunnel 2443/TCP、Naive 3443/TCP、AmneziaWG 3.1 51820/UDP）"] },
+      { title: "服务器要求", text: ["使用带公网 IPv4 的全新 Ubuntu 24.04 amd64 VPS。"], bullets: ["建议至少 1 GB 内存与 10 GB 可用磁盘", "TCP 22、80、443 可访问", "UDP 443 可访问", "TCP 与 UDP 的 80/443 端口没有其他 Web 服务或 VPN", "如安装可选引擎，按需开放对应端口（例如 TCP 1443、2443、3443、4443，TCP/UDP 5443，或 UDP 51820）"] },
       { title: "方式一：创建 VPS 时安装", text: ["如果服务商支持 Post-install 脚本 URL，请在创建或重装 VPS 时粘贴下方链接。服务器首次启动后，Outpost 会自动安装。"], commands: ["postinstall"], note: "不同服务商使用的字段名称不同，请选择接受启动脚本 URL 的字段。" },
       { title: "方式二：安装到已运行的 VPS", text: ["打开终端，通过 SSH 以 root 身份连接服务器，或使用服务商的网页控制台。将 SERVER_IP 替换为公网 IPv4 地址，然后执行安装命令。"], commands: ["ssh", "install"], note: "安装命令先将脚本保存到文件，由引导脚本验证发布包的 Minisign 签名与校验和后再以 root 身份执行安装。" },
       { title: "在浏览器中继续", text: ["安装结束后，在浏览器中打开 https://SERVER_IP/。选择免费主机名或自己的域名，等待 DNS 与最终证书完成，然后在永久域名上创建所有者通行密钥（passkey）。"], note: "IP 地址是固定的初始设置入口，并非一次性安装链接。" },
@@ -104,7 +104,7 @@ const copy: Copy = {
       { title: "共享路由订阅", text: ["如果您管理多台服务器，可以订阅带版本号的 HTTPS 路由源（例如 Outpost Rules Server），支持可选的 Bearer 令牌与轮询间隔。拉取的规则经校验后与本地规则合并，且本地规则始终优先。"] },
     ] },
     operations: { eyebrow: "文档", title: "运维与恢复", description: "了解健康状态、控制更新，并保留可迁移的备份。", sections: [
-      { title: "健康状态与诊断", text: ["“首页”、“协议”与“引擎”页面显示服务器资源、TLS、GeoIP/GeoSite 规则集、Outpost 与 Nginx 服务及所有已安装引擎（Hysteria 2、Xray、Mihomo、sing-box、AmneziaWG 3.1）的运行状态，并可通过面板或 outpostctl diagnose 运行内置网络诊断。"] },
+      { title: "健康状态与诊断", text: ["“首页”、“协议”与“引擎”页面显示服务器资源、TLS、GeoIP/GeoSite 规则集、Outpost 与 Nginx 服务及所有已安装引擎（Hysteria 2、Xray、Mihomo、sing-box、AmneziaWG 3.1）的运行状态。受限的网络诊断通过 HTTP API 或 MCP（diagnostic_run）启动；客户端侧执行则使用 outpostctl diagnose --operation <UUID> --interface <if>。"] },
       { title: "更新", text: ["Outpost 下载经 Minisign 验证的不可变发布版本，并保留上一版本在更新失败时自动回滚。各个代理引擎也可以通过 SHA-256 校验独立检查、安装和升级。"] },
       { title: "备份", text: ["首次设置和重要变更后创建使用 age 加密的备份，并把文件保存在 VPS 之外。备份有意不包含代理引擎二进制文件。"], bullets: ["SQLite 数据库、主密钥与可变设置", "环境配置、Nginx 配置和所有已安装引擎的私有配置", "所有者访问与已发布路由"] },
     ] },
@@ -116,7 +116,7 @@ const copy: Copy = {
     troubleshooting: { eyebrow: "文档", title: "故障排除", description: "按有效顺序检查常见安装与连接问题。", sections: [
       { title: "安装程序未显示设置链接", text: ["确认系统为 Ubuntu 24.04 amd64，TCP 与 UDP 的 80/443 端口未被占用，DNS 正常，并可访问外部 HTTPS。"] },
       { title: "域名配置无法完成", text: ["确认 A 记录直接指向服务器 IPv4，等待 DNS 传播，并在设置期间关闭隐藏源站的代理或 CDN。"] },
-      { title: "设备无法连接", text: ["刷新订阅，确认客户端支持已启用的协议（部分传输方式需要 Mihomo/sing-box 的 modern 配置或独立的 NaiveProxy/AmneziaWG 导出），分别测试 Wi-Fi 和移动网络，运行内置网络诊断，再查看“引擎”、“协议”和“日志”中的具体错误。"], note: "某些网络会封锁整个托管 IP 段，仅在同一 IP 上更换协议可能无效。" },
+      { title: "设备无法连接", text: ["刷新订阅，确认客户端支持已启用的协议（部分传输方式需要 Mihomo/sing-box 的 modern 配置或独立的 NaiveProxy/AmneziaWG 导出），分别测试 Wi-Fi 和移动网络，再查看“引擎”、“协议”和“日志”中的具体错误；也可通过 HTTP API 或 MCP（diagnostic_run）启动受限的网络诊断，并在客户端使用 outpostctl diagnose --operation <UUID> --interface <if> 执行检测。"], note: "某些网络会封锁整个托管 IP 段，仅在同一 IP 上更换协议可能无效。" },
     ] },
     privacy: { eyebrow: "法律信息", title: "隐私与限制", description: "本网站和 Outpost 收集什么，以及自托管无法承诺什么。", sections: [
       { title: "本网站", text: ["outpostvpn.xyz 不提供账户、表单、分析、广告、第三方字体或追踪脚本。Cloudflare 为提供静态文件会处理必要的网络请求。"] },

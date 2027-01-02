@@ -1,9 +1,9 @@
 import {intl, t} from '../../locales/i18n.imba'
-import {webauthn} from '../../context.imba'
-import '../settings/mcp.imba'
+import {currentTimezone, dateFormat, dayKey, previousDayKey, webauthn} from '../../context.imba'
+import './mcp.imba'
 
-const calendar = do(value)
-	new Intl.DateTimeFormat(intl!, {day: 'numeric', month: 'long', year: 'numeric'}).format(value)
+const calendar = do(value, zone = currentTimezone!)
+	dateFormat({day: 'numeric', month: 'long', year: 'numeric'}, zone).format(value)
 
 tag outpost-access
 	store = null
@@ -40,26 +40,57 @@ tag outpost-access
 
 	get invitations do raw.invitations or []
 
+	get ownerTimezone
+		(store and store.data and store.data.auth and store.data.auth.owner and store.data.auth.owner.timezone) or currentTimezone!
+
 	def stamp value
 		return t('никогда') unless value
+		const zone = ownerTimezone
 		const date = new Date(value)
 		const today = new Date
-		const time = new Intl.DateTimeFormat(intl!, {hour: '2-digit', minute: '2-digit'}).format(date)
-		return t('сегодня, {time}', {time: time}) if date.toDateString! == today.toDateString!
-		const yesterday = new Date(today.getTime! - 86400000)
-		return t('вчера, {time}', {time: time}) if date.toDateString! == yesterday.toDateString!
-		new Intl.DateTimeFormat(intl!, {day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit'}).format(date)
+		const key = dayKey(date, zone)
+		const time = dateFormat({hour: '2-digit', minute: '2-digit'}, zone).format(date)
+		return t('сегодня, {time}', {time: time}) if key == dayKey(today, zone)
+		return t('вчера, {time}', {time: time}) if key == previousDayKey(today, zone)
+		dateFormat({day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit'}, zone).format(date)
 
 	def credential item
 		const name = item.label or (item.backedUp ? t('Связка ключей') : 'Passkey')
 		const platform = item.browser or (item.deviceType == 'multiDevice' ? t('Синхронизирован') : t('Это устройство'))
-		{name: name, detail: t('{platform} · добавлен {date}', {platform: platform, date: calendar(new Date(item.createdAt))})}
+		{name: name, detail: t('{platform} · добавлен {date}', {platform: platform, date: calendar(new Date(item.createdAt), ownerTimezone)})}
 
 	def client item
 		const source = item.userAgent or ''
-		const name = source.includes('iPad') ? 'iPad' : source.includes('iPhone') ? 'iPhone' : source.includes('Android') ? 'Android' : source.includes('Windows') ? 'Windows' : t('Этот Mac')
-		const browser = source.includes('Firefox') ? 'Firefox' : source.includes('Chrome') ? 'Chrome' : 'Safari'
-		{name: name, detail: "{browser} · {stamp(item.lastSeenAt)}"}
+		const name = if source.includes('iPad')
+			'iPad'
+		elif source.includes('iPhone')
+			'iPhone'
+		elif source.includes('Android')
+			'Android'
+		elif source.includes('Windows')
+			'Windows'
+		elif source.includes('CrOS')
+			'ChromeOS'
+		elif source.includes('Linux')
+			'Linux'
+		elif source.includes('Mac')
+			item.current ? t('Этот Mac') : 'Mac'
+		else
+			item.current ? t('Это устройство') : t('Другой')
+		const browser = if source.includes('Edg/') or source.includes('Edge')
+			'Edge'
+		elif source.includes('OPR/') or source.includes('Opera')
+			'Opera'
+		elif source.includes('Firefox')
+			'Firefox'
+		elif source.includes('Chrome') or source.includes('CriOS')
+			'Chrome'
+		elif source.includes('Safari')
+			'Safari'
+		else
+			''
+		const detail = browser ? "{browser} · {stamp(item.lastSeenAt)}" : stamp(item.lastSeenAt)
+		{name: name, detail: detail}
 
 	def device item
 		const source = "{item.label or ''} {item.browser or ''} {item.userAgent or ''}".toLowerCase!
@@ -118,6 +149,7 @@ tag outpost-access
 
 	def finish
 		return if busy or sessions.length < 2
+		return unless window.confirm(t('security.sessions.end_others_confirm'))
 		busy = 'sessions'
 		error = null
 		try
@@ -135,6 +167,13 @@ tag outpost-access
 
 	def revoke kind, item
 		return if busy or item.current or (kind == 'passkeys' and passkeys.length < 2)
+		const message = if kind == 'passkeys'
+			t('security.passkey_revoke_confirm', {name: credential(item).name})
+		elif kind == 'sessions'
+			t('security.session_revoke_confirm', {name: client(item).name})
+		else
+			t('security.token_revoke_confirm', {name: item.name})
+		return unless window.confirm(message)
 		busy = item.id
 		error = null
 		try
@@ -321,6 +360,7 @@ tag outpost-passkey-modal
 	def add
 		return if busy
 		busy = true
+		store.hold = true
 		message = null
 		try
 			const owner = store.data.auth.owner
@@ -332,10 +372,12 @@ tag outpost-passkey-modal
 			throw new Error(t('Создание passkey отменено')) unless credential
 			await store.api('POST', '/api/v1/auth/register/verify', {challengeId: start.challengeId, response: webauthn.json(credential)})
 			await store.secure!
+			store.hold = false
 			store.close!
 		catch issue
 			message = issue.message
 		finally
+			store.hold = false
 			busy = false
 			imba.commit!
 

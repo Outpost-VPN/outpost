@@ -32,8 +32,11 @@ try {
     }
     copyFileSync(join(extracted, source.name === "amneziawg-go" ? "LICENSE" : "COPYING"), join(output, `${source.name}.LICENSE`));
   }
+  const primary = sources.find((source) => source.name === "amneziawg-go") ?? sources[0]!;
+  // Keep a single hash in SOURCE_SHA256 because engine_update.go compares it
+  // strictly against engines.json's amneziawg-go checksum; sources.json records all sources.
   writeFileSync(join(output, "sources.json"), JSON.stringify(sources, null, 2) + "\n");
-  writeFileSync(join(output, "SOURCE_SHA256"), sources[0]!.sha256 + "\n");
+  writeFileSync(join(output, "SOURCE_SHA256"), primary.sha256 + "\n");
   const checksums = [];
   for (const name of ["amneziawg-go", "awg"]) {
     chmodSync(join(output, name), 0o755);
@@ -41,7 +44,7 @@ try {
     checksums.push(`${hash}  ${name}`);
   }
   writeFileSync(join(output, "SHA256SUMS"), checksums.join("\n") + "\n");
-  console.log(`AmneziaWG 3.1 runtime built for linux/${process.arch}`);
+  console.log(`AmneziaWG ${primary.tag.replace(/^v/, "")} runtime built for linux/${process.arch}`);
 } finally { rmSync(directory, { recursive: true, force: true }); }
 
 async function command(argv: string[], cwd?: string) {

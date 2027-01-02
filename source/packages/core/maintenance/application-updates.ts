@@ -1,5 +1,6 @@
 import { chmodSync, lstatSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
+import { isIP } from "node:net";
 import { join } from "node:path";
 import type { OutpostDatabase } from "../db/database";
 import { now } from "../db/database";
@@ -59,9 +60,17 @@ const releasesUrl = `https://api.github.com/repos/${repository}/releases?per_pag
 const downloadRoot = `https://github.com/${repository}/releases/download`;
 const archiveLimit = 256 * 1024 * 1024;
 const signatureLimit = 16 * 1024;
+const allowedUpdateHosts = new Set([
+  "github.com",
+  "api.github.com",
+  "codeload.github.com",
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+]);
 
 export class ApplicationUpdateService {
   private fetcher: typeof globalThis.fetch;
+  private hasCustomFetch: boolean;
   private verify: (archive: string, signature: string) => Promise<void>;
   private current: string;
   private dataDir: string;
@@ -71,6 +80,7 @@ export class ApplicationUpdateService {
 
   constructor(private db: OutpostDatabase, dependencies: UpdateDependencies = {}) {
     this.fetcher = dependencies.fetch ?? globalThis.fetch;
+    this.hasCustomFetch = Boolean(dependencies.fetch);
     this.current = dependencies.current ?? config.version;
     this.dataDir = dependencies.dataDir ?? config.dataDir;
     this.demo = dependencies.demo ?? config.demo;
@@ -96,6 +106,7 @@ export class ApplicationUpdateService {
 
   async check(actor = "owner") {
     if (this.demo) return demoState(this.current, this.channel());
+    this.assertNotApplying();
     if (this.checking) return this.checking;
     // A concurrent check must not replace the release being verified.
     if (this.preparing) return this.state();
@@ -105,16 +116,31 @@ export class ApplicationUpdateService {
 
   async refresh(actor = "update-checker") {
     const current = this.state();
-    if (this.demo || this.preparing || current.ready) return current;
-    if (current.status !== "preparing" && current.checkedAt && Date.now() - Date.parse(current.checkedAt) < config.updateCheckHours * 60 * 60 * 1_000) return current;
+    if (this.demo || this.preparing || current.ready || this.isApplying()) return current;
+    if (current.status !== "preparing" && current.status !== "failed" && !current.error && current.checkedAt && Date.now() - Date.parse(current.checkedAt) < config.updateCheckHours * 60 * 60 * 1_000) return current;
     return this.check(actor);
   }
 
   async prepare(actor = "owner") {
     if (this.demo) return demoPrepared(this.current, this.channel());
+    this.assertNotApplying();
     if (this.preparing) return this.preparing;
     this.preparing = this.download(actor).finally(() => { this.preparing = null; });
     return this.preparing;
+  }
+
+  private isApplying() {
+    return Boolean(
+      this.db.raw.query<{ id: string }, []>(
+        "SELECT id FROM operations WHERE kind = 'update.apply' AND status IN ('queued', 'running') LIMIT 1",
+      ).get(),
+    );
+  }
+
+  private assertNotApplying() {
+    if (this.isApplying()) {
+      throw new ServiceError(409, "Обновление Outpost уже устанавливается", undefined, "update.applying");
+    }
   }
 
   private async discover(actor: string) {
@@ -164,17 +190,37 @@ export class ApplicationUpdateService {
     if (this.checking) await this.checking;
     let stored = this.stored();
     if (stored.current !== this.current || stored.channel !== this.channel() || !stored.release) {
-      await this.check(actor);
+      if (!this.checking) {
+        this.checking = this.discover(actor).finally(() => { this.checking = null; });
+      }
+      await this.checking;
       stored = this.stored();
     }
     if (!stored.release || !stored.available || compareVersions(stored.release.version, this.current) <= 0) {
       throw new ServiceError(409, "Новая версия Outpost не найдена", undefined, "update.not_found");
+    }
+    const channel = this.channel();
+    if (stored.current !== this.current || stored.channel !== channel) {
+      throw new ServiceError(409, "Данные обновления устарели — проверьте версии заново", undefined, "update.stale_metadata");
     }
     const release = validateStoredRelease(stored.release);
     const incoming = join(this.dataDir, "incoming");
     secureDirectory(incoming);
     const bundle = join(incoming, release.archive.name);
     const signature = join(incoming, release.signature.name);
+    const isStale = () => {
+      const latestStored = this.stored();
+      return this.channel() !== channel
+        || latestStored.status !== "preparing"
+        || latestStored.channel !== channel
+        || latestStored.current !== this.current
+        || latestStored.latest !== release.version
+        || latestStored.release?.version !== release.version;
+    };
+    const discardFiles = () => {
+      rmSync(bundle, { force: true });
+      rmSync(signature, { force: true });
+    };
     this.save({ ...stored, status: "preparing", ready: false, error: null });
     try {
       if (!await this.cached(bundle, signature, release)) {
@@ -184,6 +230,10 @@ export class ApplicationUpdateService {
           await this.fetchAsset(release.archive, temporaryBundle, archiveLimit, 180_000);
           await this.fetchAsset(release.signature, temporarySignature, signatureLimit, 30_000);
           await this.verify(temporaryBundle, temporarySignature);
+          if (isStale()) {
+            discardFiles();
+            throw new ServiceError(409, "Данные обновления устарели — проверьте версии заново", undefined, "update.stale_metadata");
+          }
           renameSync(temporarySignature, signature);
           renameSync(temporaryBundle, bundle);
         } finally {
@@ -191,11 +241,20 @@ export class ApplicationUpdateService {
           rmSync(temporarySignature, { force: true });
         }
       }
+      if (isStale()) {
+        discardFiles();
+        throw new ServiceError(409, "Данные обновления устарели — проверьте версии заново", undefined, "update.stale_metadata");
+      }
       const next: StoredUpdate = { ...stored, status: "ready", ready: true, error: null };
       this.save(next);
       this.db.audit({ actor, action: "updates.prepare", resource: "application_update", resourceId: release.version, after: publicState(next) });
       return { ...publicState(next), payload: { version: release.version, bundle, signature } };
     } catch (error) {
+      if (isStale()) {
+        discardFiles();
+        if (error instanceof ServiceError) throw error;
+        throw new ServiceError(409, "Данные обновления устарели — проверьте версии заново", undefined, "update.stale_metadata");
+      }
       const next: StoredUpdate = { ...stored, status: "failed", ready: false, error: safeError(error) };
       this.save(next);
       this.db.audit({ actor, action: "updates.prepare_failed", resource: "application_update", resourceId: release.version, after: publicState(next) });
@@ -250,7 +309,7 @@ export class ApplicationUpdateService {
     let url = initialUrl;
     for (let hop = 0; hop < 5; hop++) {
       const parsed = new URL(url);
-      if (parsed.protocol !== "https:") throw new Error("Загрузка обновлений разрешена только по HTTPS");
+      assertAllowedUpdateUrl(parsed, this.hasCustomFetch);
       const response = await this.fetcher(url, {
         headers: { accept: "application/octet-stream", "user-agent": `Outpost/${this.current}` },
         redirect: "manual",
@@ -288,6 +347,27 @@ export class ApplicationUpdateService {
     }
     this.db.setSetting("update_channel_v2", true);
   }
+}
+
+function assertAllowedUpdateUrl(parsed: URL, hasCustomFetch: boolean) {
+  if (parsed.protocol !== "https:") throw new Error("Загрузка обновлений разрешена только по HTTPS");
+  if (parsed.username || parsed.password) throw new Error("Запрещённый адрес загрузки обновления");
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (
+    !hostname ||
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname.endsWith(".local") ||
+    hostname.endsWith(".internal") ||
+    isIP(hostname) !== 0
+  ) {
+    throw new Error("Запрещённый адрес загрузки обновления");
+  }
+  if (hasCustomFetch) return;
+  if (parsed.port && parsed.port !== "443") throw new Error("Запрещённый порт загрузки обновления");
+  const allowed = allowedUpdateHosts.has(hostname)
+    || (hostname.endsWith(".githubusercontent.com") && hostname.length > ".githubusercontent.com".length);
+  if (!allowed) throw new Error("Загрузка обновлений разрешена только с узлов GitHub");
 }
 
 function parseRelease(value: unknown, channel: UpdateChannel): PreparedRelease | null {

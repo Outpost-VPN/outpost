@@ -51,7 +51,9 @@ export function registerMaintenanceRoutes(
   router.get("/api/v1/status", { scope: "status:read" }, () => json(system.status()));
   router.get("/api/v1/system", { scope: "system:read" }, async (ctx) => {
     await monitoring.refreshServices();
-    return json(localizePresentation(await system.state(ctx.language, { includeTransportSecrets: !ctx.owner?.scopes }), ctx.language));
+    const state = await system.state(ctx.language, { includeTransportSecrets: !ctx.owner?.scopes });
+    const safeState = ctx.owner?.scopes ? { ...state, updates: updateResponse(state.updates) } : state;
+    return json(localizePresentation(safeState, ctx.language));
   });
 
   router.get("/api/v1/settings", { scope: "settings:read" }, () => json(system.settings()));
@@ -78,25 +80,35 @@ export function registerMaintenanceRoutes(
       return json({ ...updateResponse(prepared), payload: prepared.payload });
     } catch (error) {
       if (error instanceof ServiceError && error.status === 409) throw error;
-      throw new ServiceError(502, "Не удалось подготовить обновление", undefined, "update.prepare_failed", { reason: "update.failed" });
+      throw new ServiceError(502, "Не удалось подготовить обновление", undefined, "update.failed");
     }
   });
 
   router.get("/api/v1/operations", { scope: "operations:read" }, (ctx) =>
-    json({ operations: localizePresentation(operations.list(), ctx.language) }),
+    json({ operations: localizePresentation(operations.list({ includeDiagnostics: canReadDiagnostics(ctx) }), ctx.language) }),
   );
-  router.get("/api/v1/operations/events", { scope: "operations:read" }, (ctx) => operationEvents(operations, ctx.language));
-  router.get("/api/v1/operations/:id", { scope: "operations:read" }, (ctx) =>
-    json(localizePresentation(operations.get(ctx.params.id!, ctx.url.searchParams.get("includeSamples") === "true"), ctx.language)),
+  router.get("/api/v1/operations/events", { scope: "operations:read" }, (ctx) =>
+    operationEvents(operations, ctx.language, canReadDiagnostics(ctx), ctx.request.signal),
   );
-  router.post("/api/v1/operations/preview", { scope: "operations:write" }, async (ctx) => {
+  router.get("/api/v1/operations/:id", { scope: "operations:read" }, (ctx) => {
+    const includeSamples = ctx.url.searchParams.get("includeSamples") === "true";
+    const record = operations.get(ctx.params.id!, false);
+    if (record.kind === "diagnostic" || includeSamples) {
+      requireApiScope(ctx, "diagnostics:read");
+    }
+    const full = includeSamples && record.kind === "diagnostic" ? operations.get(ctx.params.id!, true) : record;
+    return json(localizePresentation(full, ctx.language));
+  });
+  router.post("/api/v1/operations/preview", { scope: "operations:write", strict: true }, async (ctx) => {
     const body = previewBodySchema.parse(await ctx.json());
     if (body.action === "connection.rotate") requireApiScope(ctx, "connections:rotate");
+    if (body.action === "engine.update") requireApiScope(ctx, "engines:write");
     return json(localizePresentation(operations.preview(body.action, body.payload, actor(ctx)), ctx.language), 201);
   });
-  router.post("/api/v1/operations/confirm", { scope: "operations:write" }, async (ctx) => {
+  router.post("/api/v1/operations/confirm", { scope: "operations:write", strict: true }, async (ctx) => {
     const body = confirmBodySchema.parse(await ctx.json());
     if (body.action === "connection.rotate") requireApiScope(ctx, "connections:rotate");
+    if (body.action === "engine.update") requireApiScope(ctx, "engines:write");
     return json(
       localizePresentation(operations.confirm(body.confirmationId, body.action, body.payload, actor(ctx)), ctx.language),
       202,
@@ -107,7 +119,7 @@ export function registerMaintenanceRoutes(
 }
 
 async function validateUpdateRequest(ctx: RequestContext) {
-  const body = ctx.request.body ? await ctx.json() : {};
+  const body = await ctx.json({ allowEmpty: true });
   if ([...ctx.url.searchParams.keys()].some((key) => key !== "lang") || !z.object({}).strict().safeParse(body).success) {
     throw new ServiceError(400, "Проверка и подготовка обновления не принимают параметры", undefined, "validation.invalid");
   }
@@ -120,11 +132,25 @@ function updateResponse(state: ApplicationUpdateState) {
     error: status === "failed" ? "update.failed" : null };
 }
 
-function operationEvents(operations: OperationService, language: Locale) {
+function canReadDiagnostics(ctx: RequestContext) {
+  const scopes = ctx.owner?.scopes;
+  return !scopes || scopes.includes("*") || scopes.includes("diagnostics:read") || scopes.includes("read");
+}
+
+function operationEvents(
+  operations: OperationService,
+  language: Locale,
+  includeDiagnostics: boolean,
+  signal: AbortSignal,
+) {
+  let closed = false;
   let unsubscribe = () => {};
   let timer: ReturnType<typeof setInterval> | undefined;
   const encoder = new TextEncoder();
   const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    signal.removeEventListener("abort", onAbort);
     unsubscribe();
     unsubscribe = () => {};
     if (timer) {
@@ -132,9 +158,22 @@ function operationEvents(operations: OperationService, language: Locale) {
       timer = undefined;
     }
   };
+  const onAbort = () => cleanup();
   const stream = new ReadableStream({
     start: (controller) => {
+      if (signal.aborted) {
+        cleanup();
+        try {
+          controller.close();
+        } catch {}
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
       const push = (event: unknown) => {
+        if (closed) return;
+        if (!includeDiagnostics && event && typeof event === "object" && (event as { kind?: unknown }).kind === "diagnostic") {
+          return;
+        }
         try {
           controller.enqueue(encoder.encode(`event: operation\ndata: ${JSON.stringify(localizePresentation(event, language))}\n\n`));
         } catch {
@@ -142,8 +181,14 @@ function operationEvents(operations: OperationService, language: Locale) {
         }
       };
       unsubscribe = operations.subscribe(push);
-      controller.enqueue(encoder.encode(`event: ready\ndata: {}\n\n`));
+      try {
+        controller.enqueue(encoder.encode(`event: ready\ndata: {}\n\n`));
+      } catch {
+        cleanup();
+        return;
+      }
       timer = setInterval(() => {
+        if (closed) return;
         try {
           controller.enqueue(encoder.encode(": keepalive\n\n"));
         } catch {

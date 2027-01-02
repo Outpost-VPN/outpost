@@ -78,7 +78,7 @@ tag outpost-method-list
 									<span> t('methods.experimental_badge')
 						<p> "{protocols[method.protocol].name} · {engines[method.engine].name}"
 					<div.endpoint>
-						<strong> "{methodNetworks(method).join('/').toUpperCase!} {method.settings.port}"
+						<strong.technical> "{methodNetworks(method).join('/').toUpperCase!} {method.settings.port}"
 						if method.settings.hopPorts
 							<code> "hop {method.settings.hopPorts}"
 						if method.settings.path
@@ -175,9 +175,13 @@ tag outpost-method-editor
 			draft = window.structuredClone(method)
 			normalize!
 		else
-			const available = installed.find do(engine)
-				!singletonEngine(engine.id) and (engine.id != 'xray' or store.data.methods.items.filter(do(method) method.engine == engine.id).length < 2)
-			const engine = available..id or installed[0]..id or 'hysteria'
+			const items = store.data.methods.items
+			const hasFree = do(id)
+				(store.data.methods.capabilities[id] or []).some do(protocol)
+					!items.some do(method) method.engine == id and (singletonEngine(id) or (id == 'xray' and method.protocol == protocol))
+			const available = installed.find do(engine) !singletonEngine(engine.id) and hasFree(engine.id)
+			const emptyAmnezia = installed.find do(engine) engine.id == 'amneziawg' and !items.some(do(method) method.engine == 'amneziawg')
+			const engine = available..id or emptyAmnezia..id or installed[0]..id or 'hysteria'
 			draft = {engine: engine, protocol: '', name: '', enabled: true, settings: {port: 1443}}
 			choose!
 
@@ -238,6 +242,7 @@ tag outpost-method-editor
 	def save
 		return if busy or !draft.protocol
 		busy = true
+		store.hold = true
 		error = null
 		try
 			const settings = {...draft.settings, port: Number(draft.settings.port)}
@@ -245,7 +250,9 @@ tag outpost-method-editor
 				delete settings.obfs unless obfs?
 			if settings.masqueradeUrl == '' or !fields.masquerade or (settings.obfs and settings.obfs != 'none')
 				delete settings.masqueradeUrl
-			if settings.hopPorts == '' or !hop?
+			if typeof settings.hopPorts == 'string'
+				settings.hopPorts = settings.hopPorts.trim!
+			if !settings.hopPorts or !hop?
 				delete settings.hopPorts
 				delete settings.minHopInterval
 				delete settings.maxHopInterval
@@ -280,24 +287,30 @@ tag outpost-method-editor
 			const path = editing? ? "/api/v1/methods/{draft.id}" : '/api/v1/methods'
 			await store.api(editing? ? 'PATCH' : 'POST', path, payload)
 			await store.load!
+			store.hold = false
 			store.close!
 		catch issue
 			error = issue.message
 		finally
+			store.hold = false
 			busy = false
 			imba.commit!
 
 	def remove
 		return if busy or !editing?
+		return unless window.confirm(t('methods.delete_confirm', {name: draft.name}))
 		busy = true
+		store.hold = true
 		error = null
 		try
 			await store.api('DELETE', "/api/v1/methods/{draft.id}")
 			await store.load!
+			store.hold = false
 			store.close!
 		catch issue
 			error = issue.message
 		finally
+			store.hold = false
 			busy = false
 			imba.commit!
 
@@ -308,7 +321,7 @@ tag outpost-method-editor
 				<div>
 					<h2> editing? ? t('methods.edit') : t('methods.add')
 					<p> (editing? and draft and draft.protocol) ? "{protocols[draft.protocol].name} · {engines[draft.engine].name}" : t('methods.page_hint')
-				<button.outpost-modal-close type="button" @click=store.close aria-label=t('action.close')><outpost-icon name="x">
+				<button.outpost-modal-close type="button" disabled=busy @click=store.close aria-label=t('action.close')><outpost-icon name="x">
 			if draft
 				<div.outpost-modal-body>
 					if error
@@ -366,7 +379,7 @@ tag outpost-method-editor
 											<label.field>
 												<span.field-label> t('methods.hop_ports')
 												<input dir="ltr" bind=draft.settings.hopPorts placeholder="20000-29999">
-											if draft.settings.hopPorts
+											if draft.settings.hopPorts and String(draft.settings.hopPorts).trim!
 												<div.pair>
 													<label.field>
 														<span.field-label> t('methods.hop_interval_min')
@@ -504,7 +517,7 @@ tag outpost-method-usage
 
 	<self>
 		<outpost-icon name="devices">
-		<span> usage.clients.join(' · ')
+		<span.technical> usage.clients.join(' · ')
 		<span.hint tabindex="0" title=details aria-label=details><outpost-icon name="info">
 
 	css self

@@ -16,7 +16,12 @@ const redact = text => text
   .replace(/\/s\/[^\s/?"']+/g, '/s/<redacted>')
   .replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, '<uuid>');
 
-const socket = new WebSocket('ws://127.0.0.1:9090/logs?level=warning');
+const controller = (process.env.OUTPOST_CONTROLLER || 'http://127.0.0.1:9090').replace(/\/+$/, '');
+const controllerUrl = new URL(controller);
+const wsProtocol = controllerUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+const BUILTIN_PROXIES = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE']);
+
+const socket = new WebSocket(`${wsProtocol}//${controllerUrl.host}${controllerUrl.pathname.replace(/\/+$/, '')}/logs?level=warning`);
 socket.addEventListener('open', () => record('log-stream', 'connected'));
 socket.addEventListener('error', () => record('log-stream', 'error'));
 socket.addEventListener('message', event => {
@@ -28,18 +33,23 @@ try {
   while (Date.now() < deadline) {
     for (const path of ['/proxies', '/connections']) {
       try {
-        const response = await fetch('http://127.0.0.1:9090' + path, {
+        const response = await fetch(controller + path, {
           signal: AbortSignal.timeout(2000),
         });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const value = await response.json();
         if (path === '/proxies') {
-          const names = ['PROXY', 'Hysteria 2', 'VLESS XHTTP', 'VLESS gRPC'];
-          record('proxies', Object.fromEntries(names.map(name => {
-            const proxy = value.proxies[name] ?? {};
-            return [name, { type: proxy.type, now: proxy.now, alive: proxy.alive,
-              history: proxy.history?.slice(-2) }];
-          })));
+          const proxies = value.proxies ?? {};
+          const entries = Object.entries(proxies)
+            .filter(([name, proxy]) => !BUILTIN_PROXIES.has(name) && proxy && typeof proxy === 'object')
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([name, proxy]) => [name, {
+              type: proxy.type,
+              now: proxy.now,
+              alive: proxy.alive,
+              history: proxy.history?.slice(-2),
+            }]);
+          record('proxies', Object.fromEntries(entries));
         } else {
           const groups = {};
           for (const connection of value.connections ?? []) {

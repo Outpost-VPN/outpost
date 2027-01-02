@@ -1,4 +1,5 @@
 import {intl, t} from '../../locales/i18n.imba'
+import {avatarUrl} from '../../context.imba'
 
 const avatarCatalog = [
 	{id: 'avatar-current', sex: 'male', age: 'young', glasses: true, facial: 'none', hair: 'hair'}
@@ -223,7 +224,6 @@ const avatarCatalog = [
 	{id: 'avatar-219', sex: 'male', age: 'senior', glasses: true, facial: 'full', hair: 'hair'}
 ]
 
-const avatarIds = new Set([...avatarCatalog.map(do(item) item.id), 'avatar-person', 'avatar-group'])
 const filters = {
 	sex: [{id: 'all', label: 'Все'}, {id: 'male', label: 'Мужчины'}, {id: 'female', label: 'Женщины'}]
 	age: [{id: 'all', label: 'Любой'}, {id: 'young', label: 'Молодые'}, {id: 'adult', label: 'Взрослые'}, {id: 'mature', label: 'Зрелые'}, {id: 'senior', label: 'Старшие'}]
@@ -243,21 +243,6 @@ const labels = {
 	mature: 'Зрелый возраст'
 	senior: 'Старший возраст'
 }
-
-export def avatarUrl value
-	const id = avatarIds.has(value) ? value : 'avatar-current'
-	"/assets/avatars/{id}.avif"
-
-tag outpost-avatar
-	value = 'avatar-person'
-	size = '48'
-
-	<self style="--avatar-size:{size}px" aria-hidden="true">
-		<img src=avatarUrl(value) alt="">
-
-	css self
-		s:var(--avatar-size) d:grid jai:center fl:0 0 var(--avatar-size) of:hidden rd:full bgc:var(--outpost-brand-soft)
-		img s:100% d:block object-fit:cover
 
 tag outpost-avatar-picker
 	value = 'avatar-person'

@@ -1,25 +1,14 @@
 import {Resolver} from "node:dns/promises";
 import {networkInterfaces} from "node:os";
-import {BlockList, connect, isIP} from "node:net";
+import {connect, isIP} from "node:net";
 import {checkServerIdentity, connect as tlsConnect} from "node:tls";
-import type {DiagnosticRequest, DiagnosticStage} from "@outpost/shared/diagnostics";
-import addressPolicy from "../../applications/agent/internal/policy/public-addresses.json";
+import {publicAddress, type DiagnosticRequest, type DiagnosticStage} from "@outpost/shared/diagnostics";
 
-const blocked = new BlockList(), globalV6 = new BlockList();
+export {publicAddress};
 export class DiagnosticFailure extends Error {constructor(readonly code: string) {super(code);}}
 export function failureCode(error: unknown) {
   const code = error instanceof DiagnosticFailure ? error.code : (error as NodeJS.ErrnoException | null)?.code;
   return typeof code === "string" && /^[A-Z_a-z0-9]{1,80}$/.test(code) ? code : "probe_unavailable";
-}
-for (const prefix of addressPolicy.blocked) {
-  const [address, bits] = prefix.split("/");
-  blocked.addSubnet(address!, Number(bits), isIP(address!) === 6 ? "ipv6" : "ipv4");
-}
-const [globalAddress, globalBits] = addressPolicy.ipv6Global.split("/");
-globalV6.addSubnet(globalAddress!, Number(globalBits), "ipv6");
-export function publicAddress(address: string) {
-  const family = isIP(address);
-  return family === 4 ? !blocked.check(address,"ipv4") : family === 6 && globalV6.check(address,"ipv6") && !blocked.check(address,"ipv6");
 }
 
 export async function resolveTarget(value: string, family: DiagnosticRequest["family"], options: {dnsServer?: string; interface?: string; signal?: AbortSignal} = {}) {
@@ -111,7 +100,8 @@ export async function transfer(target: ProbeTarget, request: DiagnosticRequest, 
   let stats: Record<string, number>;
   try {stats = JSON.parse(response.output);} catch {return {ok: false, code: "curl_no_result", metrics: {exitCode: response.code}};}
   const successfulHttp = stats.http_code! >= 200 && stats.http_code! < 300;
-  const bytes = direction === "upload" ? stats.size_upload ?? 0 : stats.size_download ?? 0;
+  const rawBytes = direction === "upload" ? stats.size_upload ?? 0 : stats.size_download ?? 0;
+  const bytes = response.code === 63 ? Math.min(rawBytes, request.byteLimit) : rawBytes;
   const bounded = successfulHttp && bytes > 0 && [0, 28, 63].includes(response.code);
   return {ok: direction === "http" ? response.code === 0 && successfulHttp : bounded,
     code: response.code === 0 ? "completed" : response.code === 28 ? "time_limit" : response.code === 63 ? "byte_limit" : `curl_${response.code}`,
@@ -127,7 +117,9 @@ export async function latency(target: ProbeTarget, count: number, signal: AbortS
     ...(networkInterface ? [mac ? ipv6 ? "-B" : "-b" : "-I", networkInterface] : []), "-n", "-c", String(count), "-i", "0.2",
     // macOS ping6 uses -W for a different ICMP query, without a timeout argument.
     ...(!mac || !ipv6 ? ["-W", mac ? "1000" : "1"] : []), target.address];
-  const {code, output} = await command(argv, signal, count * 1200 + 2000);
+  // macOS ping6 waits ~10s after the final probe when packets are lost; give it time to emit the summary.
+  const timeoutMs = mac && ipv6 ? Math.max(count * 1200 + 2000, count * 200 + 12_000) : count * 1200 + 2000;
+  const {code, output} = await command(argv, signal, timeoutMs);
   return icmpMeasurement({code, output});
 }
 
@@ -149,10 +141,10 @@ export async function runProbes(request: DiagnosticRequest, signal: AbortSignal,
     measurementPath: request.vantage === "server" ? "server-to-origin" : options.socksPort ? "client-via-vpn-to-origin" : "client-to-origin"}});
   const stage = async (type: DiagnosticStage["type"], run: () => Promise<Pick<DiagnosticStage, "ok" | "code" | "metrics">>, attempt?: number) => {
     signal.throwIfAborted();
-    const sampledAt = Date.now();
+    const sampledAt = Date.now(), started = performance.now();
     let result: Pick<DiagnosticStage, "ok" | "code" | "metrics">;
     try {result = await run();} catch (error) {signal.throwIfAborted(); result = {ok: false, code: failureCode(error), metrics: type === "icmp" ? {icmpLossPercent: null, sent: null, received: null} : {}};}
-    await publish({type, sampledAt, elapsedMs: Date.now() - sampledAt, ...result, ...(attempt ? {attempt} : {})});
+    await publish({type, sampledAt, elapsedMs: Math.max(0, Math.round(performance.now() - started)), ...result, ...(attempt ? {attempt} : {})});
     return result.ok;
   };
   let target: ProbeTarget | undefined;
@@ -164,7 +156,7 @@ export async function runProbes(request: DiagnosticRequest, signal: AbortSignal,
   }
   if (request.kind === "reachability") {
     if (options.interface) {
-      const sampledAt = Date.now();
+      const sampledAt = Date.now(), started = performance.now();
       let result: Pick<DiagnosticStage, "ok" | "code" | "metrics">;
       try {
         result = await transfer(target, request, "http", signal, options);
@@ -179,7 +171,7 @@ export async function runProbes(request: DiagnosticRequest, signal: AbortSignal,
         await publish({type: "tls", sampledAt, elapsedMs: Number(result.metrics.tlsMs ?? 0), ok: tls, code: tls ? "connected" : result.code, metrics: {}});
         if (!tls) return;
       }
-      await publish({type: "http", sampledAt, elapsedMs: Date.now() - sampledAt, ...result});
+      await publish({type: "http", sampledAt, elapsedMs: Math.max(0, Math.round(performance.now() - started)), ...result});
       return;
     }
     if (!await stage("tcp", () => socketProbe(target!, false, signal).then(v => ({...v, metrics: {}})))) return;

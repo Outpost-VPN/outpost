@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -254,6 +255,7 @@ func TestUpdateFailureBoundary(t *testing.T) {
 		{errors.New("Release 2.0.0 is already installed"), updateInstalled},
 		{errors.New("cannot replace active or invalid release: " + secret), updateCurrent},
 		{errors.New("outpostctl engine-list --optional failed: exit status 1: " + secret), updateEngines},
+		{fmt.Errorf("outpostctl engine-list --optional failed: %w", errors.New("/opt/outpost/.staging/update.1/extracted/outpost-2.3.0/bin/outpost failed: exit status 1: "+secret)), updateEngines},
 		{&os.PathError{Op: "open", Path: secret, Err: os.ErrPermission}, updatePermission},
 		{errors.New("Update failed and was rolled back to " + secret), updateRollback},
 		{errors.New(secret), updateUnknown},
@@ -283,5 +285,116 @@ func TestUpdateFailureBoundary(t *testing.T) {
 	}
 	if out, err := updateResult("ok", nil); out != "ok" || err != nil {
 		t.Fatal("success changed")
+	}
+}
+
+func TestXrayVlessInboundTags(t *testing.T) {
+	dir := t.TempDir()
+	tests := []struct {
+		name    string
+		content string
+		want    []string
+		wantErr bool
+	}{
+		{
+			name:    "single vless inbound",
+			content: `{"inbounds":[{"tag":"vless-xhttp","protocol":"vless"}]}`,
+			want:    []string{"vless-xhttp"},
+		},
+		{
+			name:    "two vless inbounds",
+			content: `{"inbounds":[{"tag":"vless-xhttp","protocol":"vless"},{"tag":"vless-grpc","protocol":"vless"}]}`,
+			want:    []string{"vless-xhttp", "vless-grpc"},
+		},
+		{
+			name: "filters non-vless and empty tags",
+			content: `{"inbounds":[
+				{"tag":"api","protocol":"dokodemo-door"},
+				{"tag":"","protocol":"vless"},
+				{"tag":"   ","protocol":"vless"},
+				{"tag":"trojan-in","protocol":"trojan"},
+				{"tag":"vless-ws","protocol":"vless"}
+			]}`,
+			want: []string{"vless-ws"},
+		},
+		{
+			name:    "only non-vless inbounds",
+			content: `{"inbounds":[{"tag":"api","protocol":"dokodemo-door"},{"tag":"direct","protocol":"freedom"}]}`,
+			want:    nil,
+		},
+		{
+			name:    "invalid json",
+			content: `{invalid`,
+			wantErr: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(dir, strings.ReplaceAll(test.name, " ", "_")+".json")
+			if err := os.WriteFile(path, []byte(test.content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := xrayVlessInboundTags(path)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("xrayVlessInboundTags() error = %v, wantErr %v", err, test.wantErr)
+			}
+			if !test.wantErr && !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("xrayVlessInboundTags() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestNotifySystemdReady(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "oa-notify-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socketPath := filepath.Join(dir, "notify.sock")
+
+	pc, err := net.ListenPacket("unixgram", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+
+	t.Setenv("NOTIFY_SOCKET", socketPath)
+	notifySystemdReady()
+
+	if err := pc.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 64)
+	n, _, err := pc.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("ReadFrom() error = %v", err)
+	}
+	if got := string(buf[:n]); got != "READY=1" {
+		t.Fatalf("notify payload = %q, want READY=1", got)
+	}
+
+	t.Setenv("NOTIFY_SOCKET", "")
+	notifySystemdReady()
+
+	t.Setenv("NOTIFY_SOCKET", filepath.Join(dir, "missing.sock"))
+	notifySystemdReady()
+}
+
+func TestExportBackupValidatesOutputDirBeforePassphrase(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		output string
+		want   string
+	}{
+		{"", "output path is required"},
+		{"/tmp/backup.age", "Output must be directly inside /var/lib/outpost/backups or /var/lib/outpost"},
+		{"/var/lib/outpost/backups/nested/backup.age", "Output must be directly inside /var/lib/outpost/backups or /var/lib/outpost"},
+	} {
+		_, err := runSubcommand(ctx, []string{"export-backup", tc.output})
+		if err == nil || err.Error() != tc.want {
+			t.Fatalf("export-backup %q error = %v, want %q", tc.output, err, tc.want)
+		}
 	}
 }

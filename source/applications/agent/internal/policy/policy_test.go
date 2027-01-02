@@ -92,6 +92,13 @@ func TestBackupPassphraseAndPath(t *testing.T) {
 	if err := Validate(plain); err != nil {
 		t.Fatalf("unencrypted backup rejected: %v", err)
 	}
+	nested := Request{Action: "backup.export", Payload: map[string]any{
+		"output":     "/var/lib/outpost/backups/sub/operation.age",
+		"passphrase": "correct horse battery staple",
+	}}
+	if err := Validate(nested); err == nil {
+		t.Fatal("nested backup output path accepted")
+	}
 }
 
 func TestBackupRestoreBindsArchiveToClaimedOperation(t *testing.T) {

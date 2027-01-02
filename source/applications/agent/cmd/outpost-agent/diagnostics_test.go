@@ -124,6 +124,13 @@ func TestConnectionEventsExposeOnlyNormalizedReasons(t *testing.T) {
 		{`INFO client connected {"id":"` + id + `","addr":"secret-address"}`, "connected", "connected", "info", true},
 		{`INFO client disconnected {"id":"` + id + `","error":"timeout: no recent network activity","reqAddr":"private-destination"}`, "disconnected", "idle_timeout", "info", true},
 		{`WARN TCP error {"user":"` + id + `.2@outpost.local","error":"connection reset by peer"}`, "error", "connection_reset", "warn", true},
+		{`INFO client connected {"user":"` + id + `.2"}`, "connected", "connected", "info", true},
+		{`INFO client connected {"user":"` + id + `.12"}`, "connected", "connected", "info", true},
+		{`INFO client connected {"user":"` + id + `.2abc"}`, "", "", "", false},
+		{`INFO client connected {"user":"` + id + `."}`, "", "", "", false},
+		{`INFO client connected {"user":"` + id + `.2@evil.example"}`, "", "", "", false},
+		{`INFO client connected {"user":"` + id + `.٢"}`, "", "", "", false},
+		{`INFO client connected {"user":"` + id + `x.2"}`, "", "", "", false},
 		{`INFO client connected {"id":"other-client","addr":"` + id + `"}`, "", "", "", false},
 		{`INFO client connected {"id":"other-client","reqAddr":"` + id + `"}`, "", "", "", false},
 	}

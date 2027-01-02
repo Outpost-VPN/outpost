@@ -26,8 +26,8 @@ async function port() {
 }
 
 async function wait(port: number, child: Bun.Subprocess, signal: AbortSignal) {
-  const until = Date.now() + 10_000;
-  while (Date.now() < until) {
+  const until = performance.now() + 10_000;
+  while (performance.now() < until) {
     signal.throwIfAborted();
     if (child.exitCode !== null) throw new Error("Diagnostic client exited");
     const connected = await new Promise<boolean>(resolve => {
@@ -48,7 +48,9 @@ async function bindProfile(profile: DiagnosticProfile, request: DiagnosticReques
     const target = await resolveTarget(`https://${String(value.config.server)}`, request.family, {...options, signal});
     value.config.server = `${target.address.includes(":") ? `[${target.address}]` : target.address}:${target.port}`;
   } else {
-    const target = await resolveTarget(`https://${String(value.config.server).includes(":") ? `[${value.config.server}]` : value.config.server}:${value.config.port ?? value.config.server_port}`, request.family, {...options, signal});
+    const server = String(value.config.server);
+    const host = server.includes(":") && !server.startsWith("[") ? `[${server}]` : server;
+    const target = await resolveTarget(`https://${host}:${value.config.port ?? value.config.server_port}`, request.family, {...options, signal});
     value.config.server = target.address;
   }
   return value;
@@ -129,18 +131,19 @@ export function hysteriaMeasurements(output: string) {
 }
 
 export async function runClient(request: DiagnosticRequest, profiles: DiagnosticProfile[], options: RunnerOptions, signal: AbortSignal): Promise<DiagnosticReport> {
-  if (!options.interface || !networkInterfaces()[options.interface]) throw new Error("Select an existing physical network interface");
+  const interfaces = networkInterfaces();
+  if (!options.interface || !Object.hasOwn(interfaces, options.interface)) throw new Error("Select an existing physical network interface");
   const stages: DiagnosticStage[] = [], startedAt = Date.now();
-  const result = (): DiagnosticReport => ({stages: [...stages], runner: {platform: process.platform, interface: options.interface, startedAt, finishedAt: Date.now()}});
+  const result = (): DiagnosticReport => ({stages: [...stages], runner: {platform: process.platform, interface: options.interface, startedAt, finishedAt: Math.max(startedAt, Date.now())}});
   const record = async (stage: DiagnosticStage) => {stages.push(stage); await options.onProgress?.(result());};
   if (!profiles.length || request.kind === "compare") await runProbes({...request, kind: request.kind === "compare" ? "speed" : request.kind}, signal, record, {...options, methodId: "direct"});
   for (const profile of profiles) {
     signal.throwIfAborted();
-    const at = Date.now();
+    const at = Date.now(), atMono = performance.now();
     if (request.kind === "transport-speed") {
       for (let attempt = 1; attempt <= request.repeat; attempt++) {
         signal.throwIfAborted();
-        const sampledAt = Date.now();
+        const sampledAt = Date.now(), sampledMono = performance.now();
         let stageResult: Pick<DiagnosticStage, "ok" | "code" | "metrics">;
         try {
           stageResult = await hysteriaSpeed(profile, request, options, signal);
@@ -148,7 +151,7 @@ export async function runClient(request: DiagnosticRequest, profiles: Diagnostic
           signal.throwIfAborted();
           stageResult = {ok: false, code: error instanceof DiagnosticFailure ? error.code : "native_client_unavailable", metrics: {}};
         }
-        await record({type: "transport-speed", methodId: profile.methodId, attempt, sampledAt, elapsedMs: Date.now() - sampledAt, ...stageResult, metrics: {...stageResult.metrics, measurementPath: "client-to-vpn-server"}});
+        await record({type: "transport-speed", methodId: profile.methodId, attempt, sampledAt, elapsedMs: Math.max(0, Math.round(performance.now() - sampledMono)), ...stageResult, metrics: {...stageResult.metrics, measurementPath: "client-to-vpn-server"}});
       }
       continue;
     }
@@ -162,7 +165,7 @@ export async function runClient(request: DiagnosticRequest, profiles: Diagnostic
       if (progressError) throw progressError;
       signal.throwIfAborted();
       const code = error instanceof DiagnosticFailure ? error.code : "native_client_unavailable";
-      await record({type: "client", methodId: profile.methodId, sampledAt: at, elapsedMs: Date.now() - at, ok: false, code, metrics: {}});
+      await record({type: "client", methodId: profile.methodId, sampledAt: at, elapsedMs: Math.max(0, Math.round(performance.now() - atMono)), ok: false, code, metrics: {}});
     }
   }
   return diagnosticReportSchema.parse(result());
@@ -172,10 +175,18 @@ export async function remoteDiagnostic(api: OutpostApi, id: string, options: Run
   const claim = await api.post<{request: DiagnosticRequest; profiles: DiagnosticProfile[]; reportToken: string}>(`/api/v1/diagnostics/${id}/claim`);
   const cancel = new AbortController(), signal = AbortSignal.any([external, cancel.signal, AbortSignal.timeout(300_000)]);
   let checking = false;
+  let pollFailures = 0;
   const timer = setInterval(async () => {
     if (checking) return;
     checking = true;
-    try {const operation = await api.get<{status: string}>(`/api/v1/diagnostics/${id}`); if (operation.status !== "running") cancel.abort();} catch {cancel.abort();} finally {checking = false;}
+    try {
+      const operation = await api.get<{status: string}>(`/api/v1/diagnostics/${id}`);
+      pollFailures = 0;
+      if (operation.status !== "running") cancel.abort();
+    } catch {
+      pollFailures += 1;
+      if (pollFailures > 3) cancel.abort();
+    } finally {checking = false;}
   }, 1000);
   try {
     const report = await runClient(claim.request, claim.profiles, {...options, onProgress: async report => {

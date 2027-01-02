@@ -8,7 +8,8 @@ import type { OutpostDatabase } from "../db/database";
 import { now } from "../db/database";
 import { config } from "../config";
 import { engineMetadata } from "@outpost/shared/engines";
-import { JournalService, type JournalQuery } from "../observability/journal";
+import type { ConnectionMethod } from "@outpost/shared/connection-methods";
+import { JournalService, type JournalQuery } from "../journal/journal";
 import { ApplicationUpdateService } from "./application-updates";
 import type {ResourceService} from "../observability/resources";
 
@@ -40,6 +41,7 @@ export class SystemService {
       checkedAt?: string;
     }>("monitor_snapshot", {});
     const services = this.db.engines.services(monitored.services);
+    const methods = this.db.methods.list();
     const versions = this.db.engines.versions();
     const database = safeSize(config.databasePath);
     const backups = listBackups();
@@ -53,8 +55,8 @@ export class SystemService {
       origin: config.origin,
       services,
       transports: [
-        { name: "VLESS XHTTP", status: transportStatus(monitored.transports?.xhttp), listen: "127.0.0.1:10000", ...(options.includeTransportSecrets ? { secret: config.xhttpPath } : {}) },
-        { name: "VLESS gRPC", status: transportStatus(monitored.transports?.grpc), listen: "127.0.0.1:10001", ...(options.includeTransportSecrets ? { secret: config.grpcService } : {}) },
+        { name: "VLESS XHTTP", status: xrayTransportStatus("xhttp", methods, monitored.transports?.xhttp), listen: "127.0.0.1:10000", ...(options.includeTransportSecrets ? { secret: config.xhttpPath } : {}) },
+        { name: "VLESS gRPC", status: xrayTransportStatus("grpc", methods, monitored.transports?.grpc), listen: "127.0.0.1:10001", ...(options.includeTransportSecrets ? { secret: config.grpcService } : {}) },
       ],
       versions,
       engineReleases: this.db.engines.releaseChecks(),
@@ -98,14 +100,15 @@ export class SystemService {
       "rulesets",
       { status: "idle", activeVersion: null, checkedAt: null, lastError: null },
     );
+    const methods = this.db.methods.list();
     const transports = [
-      { name: "VLESS XHTTP", status: transportStatus(monitored.transports?.xhttp) },
-      { name: "VLESS gRPC", status: transportStatus(monitored.transports?.grpc) },
+      { name: "VLESS XHTTP", status: xrayTransportStatus("xhttp", methods, monitored.transports?.xhttp) },
+      { name: "VLESS gRPC", status: xrayTransportStatus("grpc", methods, monitored.transports?.grpc) },
     ];
     return {
       version: config.version,
       healthy: services.every((service) => ["active", "not-installed"].includes(service.status))
-        && transports.every((transport) => transport.status !== "inactive")
+        && transports.filter((transport) => transport.status !== "disabled").every((transport) => transport.status !== "inactive")
         && monitored.tls?.status === "valid",
       services,
       transports,
@@ -168,13 +171,45 @@ function transportStatus(value?: boolean) {
   return value === true ? "active" : value === false ? "inactive" : "unknown";
 }
 
+function xrayTransportStatus(protocol: "xhttp" | "grpc", methods: ConnectionMethod[], observed?: boolean) {
+  if (!methods.some((method) => method.engine === "xray" && method.protocol === protocol && method.enabled)) {
+    return "disabled";
+  }
+  return transportStatus(observed);
+}
+
+const dnsCacheTtlMs = 30_000;
+const dnsTimeoutMs = 2_000;
+let dnsCache: { domain: string; address: string | null; expiresAt: number } | null = null;
+let dnsInFlight: { domain: string; promise: Promise<string | null> } | null = null;
+
 async function resolve() {
   if (config.demo) return "203.0.113.42";
-  try {
-    return (await lookup(config.domain, { family: 4 })).address;
-  } catch {
-    return null;
+  const domain = config.domain;
+  const nowMs = Date.now();
+  if (dnsCache && dnsCache.domain === domain && dnsCache.expiresAt > nowMs) {
+    return dnsCache.address;
   }
+  if (dnsInFlight && dnsInFlight.domain === domain) {
+    return dnsInFlight.promise;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const promise = Promise.race([
+    lookup(domain, { family: 4 }).then((result) => result.address),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("DNS lookup timeout")), dnsTimeoutMs);
+      timer.unref?.();
+    }),
+  ])
+    .catch(() => null)
+    .then((address) => {
+      if (timer) clearTimeout(timer);
+      dnsCache = { domain, address, expiresAt: Date.now() + dnsCacheTtlMs };
+      if (dnsInFlight?.promise === promise) dnsInFlight = null;
+      return address;
+    });
+  dnsInFlight = { domain, promise };
+  return promise;
 }
 
 function listBackups() {

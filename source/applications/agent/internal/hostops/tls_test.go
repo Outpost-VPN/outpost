@@ -286,21 +286,24 @@ func TestRewriteTLSCredentialPathsAndValidationCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rewrittenPath, cleanup, err := writeValidationConfigCopy(mihomoSrc, "outpost-mihomo.service")
+	valDir, rewrittenPath, _, _, err := prepareValidationDir("mihomo", mihomoSrc)
 	if err != nil {
-		t.Fatalf("writeValidationConfigCopy mihomo failed: %v", err)
+		t.Fatalf("prepareValidationDir mihomo failed: %v", err)
 	}
-	defer cleanup()
-	if rewrittenPath == mihomoSrc {
-		t.Fatalf("expected temporary copy for mihomo credential paths")
-	}
+	defer os.RemoveAll(valDir)
 	rewrittenBytes, err := os.ReadFile(rewrittenPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantMihomo := "certificate: /etc/outpost/tls/fullchain.pem\nprivate-key: /etc/outpost/tls/privkey.pem\n"
+	wantMihomo := "certificate: " + valDir + "/fullchain.pem\nprivate-key: " + valDir + "/privkey.pem\n"
 	if string(rewrittenBytes) != wantMihomo {
 		t.Fatalf("unexpected rewritten mihomo config:\ngot:  %q\nwant: %q", string(rewrittenBytes), wantMihomo)
+	}
+	if _, err := os.Stat(filepath.Join(valDir, "fullchain.pem")); err != nil {
+		t.Fatalf("missing ephemeral fullchain.pem: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(valDir, "privkey.pem")); err != nil {
+		t.Fatalf("missing ephemeral privkey.pem: %v", err)
 	}
 	origAfter, err := os.ReadFile(mihomoSrc)
 	if err != nil {
@@ -309,38 +312,24 @@ func TestRewriteTLSCredentialPathsAndValidationCopy(t *testing.T) {
 	if string(origAfter) != mihomoOrig {
 		t.Fatalf("source file must not be modified")
 	}
-	cleanup()
-	if _, err := os.Stat(rewrittenPath); !os.IsNotExist(err) {
-		t.Fatalf("expected temp validation copy to be removed on cleanup")
-	}
 
 	singboxSrc := filepath.Join(dir, "sing-box.json")
-	singboxOrig := `{"tls":{"certificate_path":"/run/credentials/outpost-sing-box.service/tls-fullchain.pem","key_path":"/run/credentials/outpost-sing-box.service/tls-privkey.pem"}}`
+	singboxOrig := `{"tls":{"certificate_path":"/run/credentials/outpost-sing-box.service/tls-fullchain.pem","key_path":"/etc/outpost/tls/privkey.pem"}}`
 	if err := os.WriteFile(singboxSrc, []byte(singboxOrig), 0600); err != nil {
 		t.Fatal(err)
 	}
-	sbPath, sbCleanup, err := writeValidationConfigCopy(singboxSrc, "outpost-sing-box.service")
+	sbDir, sbPath, _, _, err := prepareValidationDir("sing-box", singboxSrc)
 	if err != nil {
-		t.Fatalf("writeValidationConfigCopy sing-box failed: %v", err)
+		t.Fatalf("prepareValidationDir sing-box failed: %v", err)
 	}
-	defer sbCleanup()
+	defer os.RemoveAll(sbDir)
 	sbGot, err := os.ReadFile(sbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSB := `{"tls":{"certificate_path":"/etc/outpost/tls/fullchain.pem","key_path":"/etc/outpost/tls/privkey.pem"}}`
+	wantSB := `{"tls":{"certificate_path":"` + sbDir + `/fullchain.pem","key_path":"` + sbDir + `/privkey.pem"}}`
 	if string(sbGot) != wantSB {
 		t.Fatalf("unexpected rewritten sing-box config:\ngot:  %q\nwant: %q", string(sbGot), wantSB)
-	}
-
-	// Unrelated service unit prefix is not rewritten and returns sourcePath directly.
-	plainPath, plainCleanup, err := writeValidationConfigCopy(singboxSrc, "outpost-mihomo.service")
-	if err != nil {
-		t.Fatalf("writeValidationConfigCopy non-matching failed: %v", err)
-	}
-	defer plainCleanup()
-	if plainPath != singboxSrc {
-		t.Fatalf("expected original path when credential prefix is absent, got %q", plainPath)
 	}
 }
 

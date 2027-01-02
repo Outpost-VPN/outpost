@@ -56,10 +56,11 @@ async function profileFingerprint(profile: Profile, normalizeLegacy = false) {
   const decoded = Buffer.from(body, "base64").toString("utf8");
   if (decoded.startsWith("vless://")) body = decoded;
   body = body.replaceAll(config.publicIp, "SERVER_IP");
-  // Happ's documented routing command may precede the same existing URI list.
+  const stripHappLegacyHysteria = normalizeLegacy && /happ/i.test(profile.agent);
+  // Happ's documented routing command (and Hysteria2 link on universal URL) may precede the same existing URI list.
   const value = contentType === "text/yaml" ? YAML.parse(body)
     : contentType === "application/json" ? JSON.parse(body)
-    : body.split("\n").filter((line) => !line.startsWith("happ://routing/")).join("\n");
+    : body.split("\n").filter((line) => !line.startsWith("happ://routing/") && !(stripHappLegacyHysteria && line.startsWith("hysteria2://"))).join("\n");
   if (normalizeLegacy) {
     if (contentType === "application/json" && value && typeof value === "object") {
       if (value.dns && typeof value.dns === "object" && !Array.isArray(value.dns)) {
@@ -79,12 +80,21 @@ async function profileFingerprint(profile: Profile, normalizeLegacy = false) {
         }
         if (start > 0) value.route.rules = value.route.rules.slice(start);
       }
-    } else if (contentType === "text/yaml" && value && typeof value === "object" && Array.isArray(value.rules)) {
-      value.rules = value.rules.map((rule: unknown) =>
-        typeof rule === "string" && (rule.startsWith("IP-CIDR,") || rule.startsWith("IP-CIDR6,")) && rule.endsWith(",no-resolve")
-          ? rule.slice(0, -",no-resolve".length)
-          : rule,
-      );
+    } else if (contentType === "text/yaml" && value && typeof value === "object") {
+      if (Array.isArray(value.rules)) {
+        value.rules = value.rules.map((rule: unknown) =>
+          typeof rule === "string" && (rule.startsWith("IP-CIDR,") || rule.startsWith("IP-CIDR6,")) && rule.endsWith(",no-resolve")
+            ? rule.slice(0, -",no-resolve".length)
+            : rule,
+        );
+      }
+      if (Array.isArray(value["proxy-groups"])) {
+        value["proxy-groups"] = value["proxy-groups"].map((group: any) =>
+          group && typeof group === "object" && group.name === "PROXY" && group.type === "fallback" && group.url === "http://1.1.1.1"
+            ? { ...group, url: "https://www.gstatic.com/generate_204" }
+            : group,
+        );
+      }
     }
   }
   function canonical(item: any): any {
@@ -288,6 +298,13 @@ try {
   } else {
     const saved = JSON.parse(readFileSync(record, "utf8"));
     if (mode === "verify" && YAML.parse(readFileSync("/etc/outpost/engines/hysteria.yaml", "utf8")).speedTest !== true) throw new Error("Hysteria speedtest preset was not applied");
+    if (mode === "verify") {
+      const xrayCfg = JSON.parse(readFileSync("/etc/outpost/engines/xray.json", "utf8"));
+      if (xrayCfg?.routing?.domainStrategy !== "IPIfNonMatch") throw new Error("Xray v3 preset domainStrategy was not applied");
+      const hasPrivateBlock = Array.isArray(xrayCfg?.routing?.rules) && xrayCfg.routing.rules.some((rule: any) =>
+        rule?.outboundTag === "block" && Array.isArray(rule?.ip) && rule.ip.includes("127.0.0.0/8"));
+      if (!hasPrivateBlock) throw new Error("Xray v3 preset private-IP block rule was not applied");
+    }
     if (hash(identity()) !== saved.identity) throw new Error("Owner, passkey, credentials or master key changed");
     if (mode === "restored" && restoreIdentity() !== saved.restoreIdentity) throw new Error("Restored credentials, methods or routes changed");
     if (!saved.profiles?.length) throw new Error("Missing baseline subscription responses");
@@ -324,6 +341,19 @@ try {
     });
     const body = await profile.text();
     if (!profile.ok || !body.includes("proxies:")) throw new Error(`Legacy subscription failed: HTTP ${profile.status}`);
+    if (mode === "verify") {
+      const clash = YAML.parse(body) as any;
+      if (clash?.["proxy-groups"]?.[0]?.url !== "https://www.gstatic.com/generate_204") {
+        throw new Error("Upgraded Mihomo subscription did not switch fallback probe URL to https://www.gstatic.com/generate_204");
+      }
+      const happ = await fetch(`http://127.0.0.1:8181${saved.path}`, {
+        headers: { host: config.domain, "user-agent": "Happ/1.0" },
+      });
+      const happBody = await happ.text();
+      if (!happ.ok || !happBody.includes("happ://routing/onadd/") || !happBody.includes("hysteria2://") || !happBody.includes("vless://")) {
+        throw new Error("Upgraded universal Happ subscription did not deliver Happ routing + Hysteria2 + VLESS links");
+      }
+    }
     const settings = await fetch("http://127.0.0.1:8181/api/v1/system", {
       headers: { host: config.domain, authorization: `Bearer ${saved.apiToken}` },
     });

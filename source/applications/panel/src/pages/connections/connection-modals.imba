@@ -1,4 +1,5 @@
 import {t, language} from '../../locales/i18n.imba'
+import {fmt} from '../../context.imba'
 import {renderCompatibility} from '@outpost/shared/client-compatibility'
 
 const connectionPlatforms = [
@@ -50,7 +51,7 @@ tag outpost-connection-modal
 			imba.commit!
 
 	def close
-		return if closing
+		return if closing or saving
 		closing = true
 		visible = false
 		imba.commit!
@@ -62,7 +63,7 @@ tag outpost-connection-modal
 			imba.commit!
 
 	def archive
-		return if closing
+		return if closing or saving
 		closing = true
 		visible = false
 		imba.commit!
@@ -78,6 +79,7 @@ tag outpost-connection-modal
 	def save
 		return unless valid?
 		saving = true
+		store.hold = true
 		try
 			const method = editing? ? 'PATCH' : 'POST'
 			const url = editing? ? "/api/v1/connections/{store.selected.id}" : '/api/v1/connections'
@@ -85,7 +87,9 @@ tag outpost-connection-modal
 			payload.name = name.trim!
 			const result = await store.api(method, url, payload)
 			await store.load!
+			store.hold = false
 			if editing?
+				saving = false
 				await close!
 			else
 				closing = true
@@ -102,6 +106,7 @@ tag outpost-connection-modal
 		catch issue
 			store.error = issue.message
 		finally
+			store.hold = false
 			saving = false
 			imba.commit!
 
@@ -114,7 +119,7 @@ tag outpost-connection-modal
 						<div>
 							<h2> editing? ? t('Редактировать подключение') : t('action.addConnection')
 							<p> hint
-						<button.outpost-modal-close type="button" @click=close aria-label=t('action.close')><outpost-icon name="x">
+						<button.outpost-modal-close type="button" disabled=saving @click=close aria-label=t('action.close')><outpost-icon name="x">
 					<div.outpost-modal-body>
 						<div.connection-form>
 							<div.connection-summary>
@@ -135,10 +140,10 @@ tag outpost-connection-modal
 					<footer.outpost-modal-footer>
 						<div.modal-actions>
 							if editing?
-								<button.outpost-button.quiet.archive-action type="button" @click=archive>
+								<button.outpost-button.quiet.archive-action type="button" disabled=saving @click=archive>
 									<outpost-icon name="trash">
 									<span> t('connection.delete')
-							<button.outpost-button.quiet type="button" @click=close> t('action.cancel')
+							<button.outpost-button.quiet type="button" disabled=saving @click=close> t('action.cancel')
 							<button.outpost-button type="button" disabled=(saving or !valid?) @click=save>
 								<outpost-icon name=(saving ? 'spinner-gap' : 'check')>
 								<span> saving ? t('Сохраняем…') : (editing? ? t('Сохранить') : t('Создать подключение'))
@@ -221,7 +226,8 @@ tag outpost-connect-modal
 	def mount
 		active = true
 		const agent = window.navigator.userAgent.toLowerCase!
-		platform = 'ios' if /iphone|ipad|ipod/.test(agent)
+		const ipad = window.navigator.platform == 'MacIntel' and window.navigator.maxTouchPoints > 1
+		platform = 'ios' if ipad or /iphone|ipad|ipod/.test(agent)
 		platform = 'android' if /android/.test(agent)
 		platform = 'windows' if /windows/.test(agent)
 		platform = 'linux' if /linux|x11/.test(agent) and platform == 'macos'
@@ -362,7 +368,19 @@ tag outpost-connect-modal
 	def advanced item
 		await copy(item.profileUrl, "advanced-{item.id}")
 
+	def escape
+		if platformOpen or moreOpen
+			platformOpen = false
+			moreOpen = false
+			imba.commit!
+			return
+		close!
+
+	get inactive?
+		!!(connection and ['suspended', 'archived'].includes(connection.state))
+
 	get subtitle
+		return t('connect.inactive_hint') if inactive?
 		return t('Outpost выпускает credentials подключения.') unless connection and connection.state == 'ready'
 		t('connect.method')
 
@@ -376,13 +394,13 @@ tag outpost-connect-modal
 		imba.commit!
 
 	<self>
-		<global @keydown.esc=close>
+		<global @keydown.esc=escape>
 			<div.outpost-modal-backdrop.animated .visible=visible @click.self=close>
 				<div.outpost-modal.connect-modal role="dialog" aria-modal="true" aria-label=t('Подключение') @click.stop>
 					<header.outpost-modal-header>
-						<span.outpost-modal-mark .success=(connection and connection.state == 'ready')><outpost-icon name=(connection and connection.state == 'ready' ? 'check' : 'spinner-gap')>
+						<span.outpost-modal-mark .success=(connection and connection.state == 'ready') .danger=((!connection and !!message) or inactive?)><outpost-icon name=(connection and connection.state == 'ready' ? 'check' : (inactive? ? 'pause-circle' : (!connection and message ? 'warning-circle' : 'spinner-gap')))>
 						<div>
-							<h2> connection and connection.state == 'ready' ? t('Подключение готово') : t('Готовим подключение')
+							<h2> connection and connection.state == 'ready' ? t('Подключение готово') : (inactive? ? t('connect.inactive_title') : (!connection and message ? t('Не удалось завершить операцию') : t('Готовим подключение')))
 							<p> subtitle
 						<button.outpost-modal-close type="button" @click=close aria-label=t('action.close')><outpost-icon name="x">
 					<div.outpost-modal-body>
@@ -399,6 +417,8 @@ tag outpost-connect-modal
 										<outpost-icon name="code">
 										<span> t('connect.advanced')
 							<div.connect-stage>
+								if message
+									<div.outpost-error.connect-error role="alert"> message
 								if mode == 'universal'
 									<div.universal-screen>
 										<div.universal-qr>
@@ -426,7 +446,7 @@ tag outpost-connect-modal
 											<div.detection-note>
 												<outpost-icon name="info">
 												<p> t('connect.unknown_client')
-								elif mode == 'app' and current
+								elif mode == 'app'
 									<div.app-screen>
 										<div.app-toolbar>
 											<div.platform-select>
@@ -445,7 +465,7 @@ tag outpost-connect-modal
 																	<outpost-icon.check name="check">
 											<div.app-strip role="tablist" aria-label=t('connect.apps')>
 												for item in primary
-													<button.app-choice type="button" role="tab" aria-label=item.name title=item.name aria-selected=(current.id == item.id) .active=(current.id == item.id) @click=(do select(item))>
+													<button.app-choice type="button" role="tab" aria-label=item.name title=item.name aria-selected=(current and current.id == item.id) .active=(current and current.id == item.id) @click=(do select(item))>
 														<img src=item.icon alt="">
 														<span>
 															<strong.technical> item.name
@@ -460,45 +480,50 @@ tag outpost-connect-modal
 														<global @click.capture.outside=(moreOpen = false)>
 														<div.picker-popover>
 															for item in secondary
-																<button type="button" .active=(current.id == item.id) @click=(do select(item))>
+																<button type="button" .active=(current and current.id == item.id) @click=(do select(item))>
 																	<img src=item.icon alt="">
 																	<span>
 																		<strong.technical> item.name
 																		<small> cost(item)
-										<div.app-profile>
-											<div.app-visual>
-												<div.qr-frame.app-qr-frame><img.profile-qr src=current.qrUrl alt="QR · {current.name}">
-												<button.profile-copy-link type="button" @click=(do copy(current.profileUrl, current.id))>
-													<outpost-icon name=(copied == current.id ? 'check' : 'copy')>
-													<span> copied == current.id ? t('Скопировано') : t('action.copy')
-											<div.profile-copy>
-												<div.profile-heading>
-													<img.app-icon src=current.icon alt="">
-													<h3.technical> current.name
-													<span.price .paid=(current.pricing.model == 'paid')> price
-													if install
-														<a.app-source-link href=install target="_blank" rel="noreferrer">
-															<span> t('connect.install')
-															<outpost-icon name="arrow-square-out">
-												<p> current.description
-												<div.profile-facts innerHTML=renderCompatibility(current, language())>
-												<details.device-actions>
-													<summary>
-														<span> t('connect.this_device')
-														<outpost-icon name="caret-down">
-													<div.device-content>
-														if current.openUrl
-															<a.device-link href=current.openUrl>
+										if current
+											<div.app-profile>
+												<div.app-visual>
+													<div.qr-frame.app-qr-frame><img.profile-qr src=current.qrUrl alt="QR · {current.name}">
+													<button.profile-copy-link type="button" @click=(do copy(current.profileUrl, current.id))>
+														<outpost-icon name=(copied == current.id ? 'check' : 'copy')>
+														<span> copied == current.id ? t('Скопировано') : t('action.copy')
+												<div.profile-copy>
+													<div.profile-heading>
+														<img.app-icon src=current.icon alt="">
+														<h3.technical> current.name
+														<span.price .paid=(current.pricing.model == 'paid')> price
+														if install
+															<a.app-source-link href=install target="_blank" rel="noreferrer">
+																<span> t('connect.install')
 																<outpost-icon name="arrow-square-out">
-																<span>
-																	<strong> t('connect.open_connect')
-																	<small> t('connect.open_hint')
-														else
-															<div.device-unavailable>
-																<outpost-icon name="info">
-																<span>
-																	<strong> t('connect.open_unavailable')
-																	<small> t('connect.open_unavailable_hint')
+													<p> current.description
+													<div.profile-facts innerHTML=renderCompatibility(current, language())>
+													<details.device-actions>
+														<summary>
+															<span> t('connect.this_device')
+															<outpost-icon name="caret-down">
+														<div.device-content>
+															if current.openUrl
+																<a.device-link href=current.openUrl>
+																	<outpost-icon name="arrow-square-out">
+																	<span>
+																		<strong> t('connect.open_connect')
+																		<small> t('connect.open_hint')
+															else
+																<div.device-unavailable>
+																	<outpost-icon name="info">
+																	<span>
+																		<strong> t('connect.open_unavailable')
+																		<small> t('connect.open_unavailable_hint')
+										else
+											<div.app-empty>
+												<outpost-icon name="squares-four">
+												<p> t('Ничего не найдено')
 								elif mode == 'advanced'
 									<div.expert-screen>
 										<div.expert-list>
@@ -512,13 +537,22 @@ tag outpost-connect-modal
 													<button.expert-copy type="button" @click=(do advanced(item))>
 														<outpost-icon name=(copied == "advanced-{item.id}" ? 'check' : 'copy')>
 														<em> copied == "advanced-{item.id}" ? t('Скопировано') : t('connect.copy')
-						else
+						elif inactive?
 							<div.activation-state>
-								<outpost-icon name="spinner-gap">
-								<strong> connection and ['retrying','rotation_retry','archive_retry'].includes(connection.state) ? t('Не удалось завершить операцию') : connection and connection.state == 'rotating' ? t('connect.resetting') : t('Настраиваем Hysteria и Xray')
+								<outpost-icon name="pause-circle">
+								<strong> t('connect.inactive_title')
+								<p> t('connect.inactive_hint')
+						else
+							<div.activation-state .failed=(!connection and !!message)>
+								<outpost-icon name=((!connection and message) ? 'warning-circle' : 'spinner-gap')>
+								<strong> ((!connection and message) or (connection and ['retrying','rotation_retry','archive_retry'].includes(connection.state))) ? t('Не удалось завершить операцию') : connection and connection.state == 'rotating' ? t('connect.resetting') : t('connect.configuring')
 								<p> (connection and connection.error) or message or t('Обычно это занимает несколько секунд. Можно закрыть окно — сервер продолжит работу.')
-								<p.retry-time> t('Следующая автоматическая попытка: {time}', {time: connection.nextAttemptAt}) if connection and connection.nextAttemptAt
-								if connection and ['retrying','rotation_retry','archive_retry'].includes(connection.state)
+								<p.retry-time> t('Следующая автоматическая попытка: {time}', {time: fmt.stamp(connection.nextAttemptAt)}) if connection and connection.nextAttemptAt
+								if !connection and message
+									<button.outpost-button.small type="button" disabled=saving @click=connect>
+										<outpost-icon name=(saving ? 'spinner-gap' : 'arrow-clockwise')>
+										<span> saving ? t('Повторяем…') : t('Повторить сейчас')
+								elif connection and ['retrying','rotation_retry','archive_retry'].includes(connection.state)
 									<button.outpost-button.small type="button" disabled=saving @click=retry>
 										<outpost-icon name=(saving ? 'spinner-gap' : 'arrow-clockwise')>
 										<span> saving ? t('Повторяем…') : t('Повторить сейчас')
@@ -547,6 +581,9 @@ tag outpost-connect-modal
 		.connect-tab.active:after pos:absolute content:'' h:3px l:0 r:0 b:-1px rd:3px 3px 0 0 bgc:var(--outpost-brand)
 		.connect-tab.expert margin-inline-start:auto
 		.connect-stage fl:1 1 auto miw:0 mih:0 ofy:auto bgc:var(--outpost-white)
+		.connect-error m:16px 22px 0
+		.app-empty d:grid justify-items:center g:10px p:36px 24px ta:center c:var(--outpost-muted) fs:13px
+		.app-empty outpost-icon fs:28px o:.7
 		.universal-screen d:grid gtc:190px minmax(0,1fr) ai:center g:30px p:32px
 		.universal-qr w:190px d:grid justify-items:center g:9px
 		.universal-qr > strong justify-self:center c:var(--outpost-muted) fs:10px fw:650
@@ -649,7 +686,9 @@ tag outpost-connect-modal
 		.expert-copy em font-style:normal
 		.expert-copy@focus-visible ol:2px solid var(--outpost-brand) olo:4px rd:4px
 		.activation-state d:grid justify-items:center p:28px 12px ta:center
-		.activation-state > outpost-icon c:var(--outpost-brand) fs:44px animation:spin 1s linear infinite
+		.activation-state > outpost-icon c:var(--outpost-brand) fs:44px
+		.activation-state > outpost-icon.ph-spinner-gap animation:spin 1s linear infinite
+		.activation-state.failed > outpost-icon c:var(--outpost-danger)
 		.activation-state strong mt:18px c:var(--outpost-text) fs:18px
 		.activation-state p maw:440px mt:10px c:var(--outpost-muted) fs:14px lh:1.55
 		.activation-state .retry-time c:var(--outpost-muted) fs:12px
@@ -668,6 +707,7 @@ tag outpost-connect-modal
 		.profile-heading@!760 jc:center
 		.device-actions@!760 maw:390px mx:auto ta:start
 		.expert-screen@!760 p:28px 22px 32px
+		.connect-error@!760 m:14px 16px 0
 		.connect-modal .outpost-modal-body@!760 p:0
 		.connect-tabs@!500 px:8px
 		.connect-tab@!500 g:6px px:8px fs:10px
@@ -698,14 +738,17 @@ tag outpost-archive-modal
 	saving = false
 
 	def archive
-		return unless store.selected
+		return if saving or !store.selected
 		saving = true
+		store.hold = true
 		try
 			await store.mutate('DELETE', "/api/v1/connections/{store.selected.id}")
+			store.hold = false
 			store.close!
 		catch issue
 			store.error = issue.message
 		finally
+			store.hold = false
 			saving = false
 			imba.commit!
 
@@ -716,14 +759,14 @@ tag outpost-archive-modal
 				<div>
 					<h2> t('connection.delete_title')
 					<p> t('connection.delete_hint')
-				<button.outpost-modal-close type="button" @click=store.close aria-label=t('action.close')><outpost-icon name="x">
+				<button.outpost-modal-close type="button" disabled=saving @click=store.close aria-label=t('action.close')><outpost-icon name="x">
 			<div.outpost-modal-body>
 				<p> t('connection.delete_description', {name: store.selected and store.selected.name})
 				if store.error
 					<div.outpost-error> store.error
 			<footer.outpost-modal-footer>
 				<div.modal-actions>
-					<button.outpost-button.quiet type="button" @click=store.close> t('action.cancel')
+					<button.outpost-button.quiet type="button" disabled=saving @click=store.close> t('action.cancel')
 					<button.outpost-button.danger type="button" disabled=saving @click=archive> saving ? t('connection.deleting') : t('connection.delete')
 
 	css

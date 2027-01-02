@@ -2,16 +2,30 @@ import { enginePorts } from "@outpost/shared/protocols";
 import { engines, engineServices, isEngine, serviceNames, serviceName } from "@outpost/shared/engines";
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
-import { createConnection } from "node:net";
+import { z } from "zod";
 import type { OutpostDatabase } from "../db/database";
 import { addHours, now } from "../db/database";
 import { config } from "../config";
+import { callAgent } from "../agent-client";
 import { compareVersions, parseVersion } from "../releases";
 import { ServiceError } from "../errors";
 import { formatServerCode, type LocalizedDescriptor } from "../i18n";
-import { JournalService } from "../observability/journal";
+import { JournalService } from "../journal/journal";
+
+export { callAgent } from "../agent-client";
 
 export type OperationAction = "service.restart" | "service.start" | "service.stop" | "engine.update" | "nginx.reload" | "update.apply" | "backup.export" | "connection.rotate";
+
+const payloadSchemas: Record<OperationAction, z.ZodTypeAny> = {
+  "service.restart": z.object({ service: z.string() }).strict(),
+  "service.start": z.object({ service: z.string() }).strict(),
+  "service.stop": z.object({ service: z.string() }).strict(),
+  "engine.update": z.object({ engine: z.string(), version: z.string(), checksum: z.string() }).strict(),
+  "nginx.reload": z.object({}).strict(),
+  "update.apply": z.object({ version: z.string(), bundle: z.string(), signature: z.string() }).strict(),
+  "backup.export": z.object({ output: z.string(), passphrase: z.string().optional() }).strict(),
+  "connection.rotate": z.object({ connectionId: z.string() }).strict(),
+};
 
 type PreviewContext = { connectionName?: string; engineInstalled?: boolean };
 type ConnectionRotator = (connectionId: string, actor: string) => Promise<Record<string, unknown>>;
@@ -79,9 +93,14 @@ const previews: Record<OperationAction, (payload: Record<string, unknown>, conte
   }),
 };
 
+const hostSerializedActions: ReadonlySet<OperationAction> = new Set([
+  "update.apply", "service.restart", "service.start", "service.stop", "engine.update", "backup.export",
+]);
+
 export class OperationService {
   private listeners = new Set<(event: unknown) => void>();
   private tasks = new Map<string, AbortController>();
+  private hostQueue: Promise<unknown> = Promise.resolve();
   private journal: JournalService;
 
   constructor(
@@ -94,6 +113,7 @@ export class OperationService {
   ) {
     this.journal = journal ?? new JournalService(db);
     this.reconcileUpdates();
+    this.reconcileRestarts();
     this.db.raw.query("UPDATE operations SET status = 'failed', error = 'Diagnostic interrupted by application restart', updated_at = ? WHERE kind = 'diagnostic' AND status IN ('queued', 'running')").run(now());
   }
 
@@ -103,13 +123,18 @@ export class OperationService {
     return operation;
   }
 
-  private rows(id?: string, includeSamples = false) {
+  private rows(id?: string, includeSamples = false, includeDiagnostics = true) {
     const result = includeSamples ? "result_json" : "CASE WHEN kind='diagnostic' THEN json_remove(result_json,'$.resources') ELSE result_json END AS result_json";
+    const clause = id
+      ? "WHERE id = ?"
+      : includeDiagnostics
+        ? "ORDER BY created_at DESC LIMIT 50"
+        : "WHERE kind != 'diagnostic' ORDER BY created_at DESC LIMIT 50";
     return this.db.raw.query<{
       id: string; kind: string; status: string; progress: number; message: string; result_json: string | null;
       error: string | null; created_at: string; updated_at: string;
     }, string[]>(`SELECT id,kind,status,progress,message,error,created_at,updated_at,${result} FROM operations
-      ${id ? "WHERE id = ?" : "ORDER BY created_at DESC LIMIT 50"}`).all(...(id ? [id] : [])).map(row => {
+      ${clause}`).all(...(id ? [id] : [])).map(row => {
       const {result_json, ...operation} = row;
       return {...operation, result: result_json ? JSON.parse(result_json) : null};
     });
@@ -120,21 +145,24 @@ export class OperationService {
       const operation = this.enqueue("diagnostic", {request: input});
       this.db.audit({actor, action: "diagnostic.run", resource: "operation", resourceId: operation.id, after: input});
       return operation;
-    })();
+    }).immediate();
     const controller = new AbortController();
     this.tasks.set(operation.id, controller);
     void Promise.resolve().then(async () => {
       if (controller.signal.aborted) {this.tasks.delete(operation.id); return;}
-      this.update(operation.id, "running", 0, "Diagnostic running", {request: input});
+      let finished = false;
+      this.update(operation.id, "diagnostic", "running", 0, "Diagnostic running", {request: input});
       try {
         const result = await run(controller.signal, (result, progress = 0) => {
-          if (!controller.signal.aborted) this.update(operation.id, "running", progress, "Diagnostic running", result);
+          if (!controller.signal.aborted && !finished) this.update(operation.id, "diagnostic", "running", progress, "Diagnostic running", result);
         });
-        if (!controller.signal.aborted) this.update(operation.id, "completed", 100, "Diagnostic completed", result);
+        finished = true;
+        if (!controller.signal.aborted) this.update(operation.id, "diagnostic", "completed", 100, "Diagnostic completed", result);
       } catch {
+        finished = true;
         if (!controller.signal.aborted) {
-          this.db.raw.query("UPDATE operations SET status = 'failed', error = 'Diagnostic failed; inspect recorded stages', updated_at = ? WHERE id = ?").run(now(), operation.id);
-          this.emit(this.get(operation.id));
+          const updated = this.db.raw.query("UPDATE operations SET status = 'failed', error = 'Diagnostic failed; inspect recorded stages', updated_at = ? WHERE id = ? AND status IN ('queued', 'running')").run(now(), operation.id);
+          if (updated.changes > 0) this.emit(this.get(operation.id));
         }
       } finally {this.tasks.delete(operation.id);}
     });
@@ -148,7 +176,7 @@ export class OperationService {
     this.db.raw.transaction(() => {
       this.db.raw.query("UPDATE operations SET status = 'cancelled', message = 'Diagnostic cancelled', updated_at = ? WHERE id = ?").run(now(), id);
       this.db.audit({actor, action: "diagnostic.cancel", resource: "operation", resourceId: id});
-    })();
+    }).immediate();
     this.tasks.get(id)?.abort();
     this.emit(this.get(id));
     return this.get(id);
@@ -161,9 +189,8 @@ export class OperationService {
     return operation;
   }
 
-  list() {
-    this.reconcileUpdates();
-    return this.rows();
+  list(options: { includeDiagnostics?: boolean } = {}) {
+    return this.rows(undefined, false, options.includeDiagnostics !== false);
   }
 
   preview(action: OperationAction, payload: Record<string, unknown>, actor = "owner") {
@@ -183,11 +210,13 @@ export class OperationService {
     };
     const id = crypto.randomUUID();
     const hash = confirmationHash(action, payload, actor);
+    const createdAt = now();
     const expiresAt = addHours(0.17);
+    this.pruneConfirmations(createdAt);
     this.db.raw.query(`
       INSERT INTO confirmations (id, action, payload_hash, preview_json, expires_at, created_at)
       VALUES (?, ?, ?, ?, ?, ?)
-    `).run(id, action, hash, JSON.stringify(storedPreview), expiresAt, now());
+    `).run(id, action, hash, JSON.stringify(storedPreview), expiresAt, createdAt);
     this.db.audit({ actor, action: `${action}.preview`, resource: "confirmation", resourceId: id, after: storedPreview });
     return { confirmationId: id, action, preview, expiresAt };
   }
@@ -200,7 +229,7 @@ export class OperationService {
     if (!row || row.used_at || row.expires_at <= now() || row.action !== action || row.payload_hash !== hash) {
       throw new ServiceError(409, "Подтверждение недействительно, истекло или не соответствует операции", undefined, "operation.confirmation_invalid");
     }
-    this.validate(action, payload);
+    const context = this.validate(action, payload);
     const operation = this.db.raw.transaction(() => {
       const timestamp = now();
       const consumed = this.db.raw.query(`
@@ -220,12 +249,12 @@ export class OperationService {
           operationId: operation.id,
           subjectType: operationSubject(action),
           subjectId: operationSubjectId(action, payload),
-          data: operationData(action, payload),
+          data: operationData(action, payload, context),
         });
       }
       return operation;
-    })();
-    void this.execute(operation.id, action, payload, actor);
+    }).immediate();
+    void this.execute(operation.id, action, payload, actor, context);
     return operation;
   }
 
@@ -234,28 +263,40 @@ export class OperationService {
     return () => this.listeners.delete(listener);
   }
 
-  private async execute(id: string, action: OperationAction, payload: Record<string, unknown>, actor: string) {
+  private enqueueHost<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.hostQueue.then(task, task);
+    this.hostQueue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  private async execute(id: string, action: OperationAction, payload: Record<string, unknown>, actor: string, context: PreviewContext = {}) {
     try {
-      const message = action === "connection.rotate" ? "operation.credentials_rotating"
-        : action === "update.apply" ? "operation.update_verifying"
-          : "operation.delegating";
-      this.update(id, "running", 15, message);
-      const run = async () => {
-        if (action === "engine.update" && this.prepareEngine) await this.prepareEngine(String(payload.engine));
-        const delegated = action === "update.apply" ? { ...payload, operationId: id } : payload;
-        const result = action === "connection.rotate"
-          ? await this.rotate(payload, actor)
-          : config.demo
-            ? await new Promise<Record<string, unknown>>((resolve) => setTimeout(() => resolve({ ok: true, demo: true }), 350))
-            : await this.runner({ action, payload: delegated });
-        if (action === "engine.update" && isEngine(payload.engine)) this.db.engines.recordInstallation(payload.engine, String(payload.version));
+      const executeTask = async () => {
+        const message = action === "connection.rotate" ? "operation.credentials_rotating"
+          : action === "update.apply" ? "operation.update_verifying"
+            : "operation.delegating";
+        this.update(id, action, "running", 15, message);
+        const run = async () => {
+          if (action === "engine.update" && this.prepareEngine) await this.prepareEngine(String(payload.engine));
+          const delegated = action === "update.apply" ? { ...payload, operationId: id } : payload;
+          const result = action === "connection.rotate"
+            ? await this.rotate(payload, actor)
+            : config.demo
+              ? await new Promise<Record<string, unknown>>((resolve) => setTimeout(() => resolve({ ok: true, demo: true }), 350))
+              : await this.runner({ action, payload: delegated });
+          if (action === "engine.update" && isEngine(payload.engine)) this.db.engines.recordInstallation(payload.engine, String(payload.version));
+          return result;
+        };
+        const result = action === "engine.update" && this.serializeEngine ? await this.serializeEngine(run) : await run();
+        if (config.demo && (action === "service.start" || action === "service.stop")) {
+          this.demoService(String(payload.service), action === "service.start");
+        }
         return result;
       };
-      const result = action === "engine.update" && this.serializeEngine ? await this.serializeEngine(run) : await run();
-      if (config.demo && (action === "service.start" || action === "service.stop")) {
-        this.demoService(String(payload.service), action === "service.start");
-      }
-      this.update(id, "completed", 100, "operation.completed", result);
+      const result = hostSerializedActions.has(action)
+        ? await this.enqueueHost(executeTask)
+        : await executeTask();
+      this.update(id, action, "completed", 100, "operation.completed", result);
       const completedType = operationEvent(action, "completed");
       if (completedType) {
         this.journal.record(completedType, {
@@ -263,14 +304,14 @@ export class OperationService {
           operationId: id,
           subjectType: operationSubject(action),
           subjectId: operationSubjectId(action, payload),
-          data: { ...operationData(action, payload), ...operationResultData(action, result, payload) },
+          data: { ...operationData(action, payload, context), ...operationResultData(action, result, payload) },
         });
       }
     } catch (error) {
       const reason = action === "update.apply" ? safeError(error) : String(error);
       this.db.raw.query("UPDATE operations SET status = 'failed', error = ?, updated_at = ? WHERE id = ?")
         .run(reason, now(), id);
-      this.emit({ id, status: "failed", error: reason });
+      this.emit({ id, kind: action, status: "failed", error: reason });
       const failedType = operationEvent(action, "failed");
       if (failedType) {
         this.journal.record(failedType, {
@@ -278,17 +319,17 @@ export class OperationService {
           operationId: id,
           subjectType: operationSubject(action),
           subjectId: operationSubjectId(action, payload),
-          data: { ...operationData(action, payload), error: safeError(error) },
+          data: { ...operationData(action, payload, context), error: safeError(error) },
         });
       }
     }
   }
 
-  private update(id: string, status: string, progress: number, message: string, result?: unknown) {
-    this.db.raw.query(`
-      UPDATE operations SET status = ?, progress = ?, message = ?, result_json = ?, updated_at = ? WHERE id = ?
+  private update(id: string, kind: string, status: string, progress: number, message: string, result?: unknown) {
+    const updated = this.db.raw.query(`
+      UPDATE operations SET status = ?, progress = ?, message = ?, result_json = ?, updated_at = ? WHERE id = ? AND status IN ('queued', 'running')
     `).run(status, progress, message, result === undefined ? null : JSON.stringify(result), now(), id);
-    this.emit({ id, status, progress, message, result });
+    if (updated.changes > 0) this.emit({ id, kind, status, progress, message, result });
   }
 
   private emit(event: unknown) {
@@ -302,6 +343,7 @@ export class OperationService {
   }
 
   private validate(action: OperationAction, payload: Record<string, unknown>): PreviewContext {
+    payloadSchemas[action].parse(payload);
     const context: PreviewContext = {};
     if (action === "connection.rotate") {
       const connectionId = String(payload.connectionId ?? "");
@@ -350,6 +392,26 @@ export class OperationService {
         throw new ServiceError(400, "Некорректный путь release archive", undefined, "update.archive_path_invalid");
       }
       if (signature !== `${bundle}.minisig`) throw new ServiceError(400, "Подпись должна соответствовать release archive", undefined, "update.signature_mismatch");
+      if (!config.demo) {
+        const system = this.db.setting<{ updateChannel?: unknown }>("system", {});
+        const currentChannel = system.updateChannel === "candidate" ? "candidate" : "stable";
+        const update = this.db.setting<{
+          status?: unknown;
+          ready?: unknown;
+          latest?: unknown;
+          channel?: unknown;
+          current?: unknown;
+        }>("application_update", {});
+        if (
+          update.status !== "ready"
+          || update.ready !== true
+          || update.latest !== version
+          || update.channel !== currentChannel
+          || update.current !== config.version
+        ) {
+          throw new ServiceError(409, "Сначала подготовьте и проверьте обновление Outpost", undefined, "update.not_ready");
+        }
+      }
     }
     if (action === "backup.export") {
       const passphrase = payload.passphrase;
@@ -368,7 +430,54 @@ export class OperationService {
     return context;
   }
 
-  private reconcileUpdates() {
+  private reconcileRestarts() {
+    const rows = this.db.raw.query<{
+      id: string;
+      status: string;
+      actor: string | null;
+      after_json: string | null;
+    }, []>(`
+      SELECT operations.id, operations.status, audit_log.actor, audit_log.after_json
+      FROM operations
+      LEFT JOIN audit_log ON audit_log.id = (
+        SELECT id FROM audit_log
+        WHERE resource_id = operations.id AND action = 'service.restart.confirm'
+        ORDER BY id DESC LIMIT 1
+      )
+      WHERE operations.kind = 'service.restart' AND operations.status IN ('queued', 'running')
+    `).all();
+    const timestamp = now();
+    for (const row of rows) {
+      const payload = safeJson(row.after_json);
+      if (payload.service !== "outpost") continue;
+      this.db.raw.query(
+        "UPDATE operations SET status = 'completed', progress = 100, message = 'operation.completed', result_json = ?, updated_at = ? WHERE id = ? AND status IN ('queued', 'running')",
+      ).run(JSON.stringify({ ok: true, reconciled: true }), timestamp, row.id);
+      const exists = this.db.raw.query<{ id: number }, [string, string]>(
+        "SELECT id FROM events WHERE operation_id = ? AND type = ? LIMIT 1",
+      ).get(row.id, "service.restarted");
+      if (!exists) {
+        this.journal.record("service.restarted", {
+          actor: row.actor ?? "system",
+          operationId: row.id,
+          subjectType: "service",
+          subjectId: "outpost",
+          data: { service: "outpost" },
+        });
+      }
+    }
+    this.db.raw.query(`
+      UPDATE operations
+      SET status = 'failed', error = 'Operation interrupted by application restart', updated_at = ?
+      WHERE kind NOT IN ('update.apply', 'diagnostic') AND status IN ('queued', 'running')
+    `).run(timestamp);
+  }
+
+  private pruneConfirmations(timestamp = now()) {
+    this.db.raw.query("DELETE FROM confirmations WHERE expires_at <= ? OR used_at IS NOT NULL").run(timestamp);
+  }
+
+  reconcileUpdates() {
     const cutoff = new Date(Date.now() - 30 * 60 * 1000).toISOString();
     this.db.raw.query(`
       UPDATE operations
@@ -446,9 +555,14 @@ function operationEvent(action: OperationAction, phase: "started" | "completed" 
   return types[action][phase] ?? null;
 }
 
-function operationData(action: OperationAction, payload: Record<string, unknown>) {
+function operationData(action: OperationAction, payload: Record<string, unknown>, context: PreviewContext = {}) {
   if (action.startsWith("service.")) return { service: String(payload.service ?? "") };
-  if (action === "connection.rotate") return { connectionId: String(payload.connectionId ?? "") };
+  if (action === "connection.rotate") {
+    return {
+      connectionId: String(payload.connectionId ?? ""),
+      ...(context.connectionName ? { connectionName: context.connectionName } : {}),
+    };
+  }
   if (action === "engine.update") return { engine: String(payload.engine ?? ""), version: String(payload.version ?? "") };
   if (action === "update.apply") return { version: String(payload.version ?? "") || undefined };
   return {};
@@ -497,42 +611,6 @@ function stableJson(value: unknown): string {
     return `{${Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([key, entry]) => `${JSON.stringify(key)}:${stableJson(entry)}`).join(",")}}`;
   }
   return JSON.stringify(value);
-}
-
-export async function callAgent(request: { action: string; payload: Record<string, unknown> }, socketPath = config.agentSocket, signal?: AbortSignal) {
-  signal?.throwIfAborted();
-  return new Promise<Record<string, unknown>>((resolve, reject) => {
-    const socket = createConnection(socketPath);
-    const chunks: Buffer[] = [];
-    const timeout = request.action === "network.ping" ? 40_000 : request.action === "telemetry.read" ? 4_000 : request.action === "backup.export" ? 120_000 : request.action === "setup.finalize" || request.action === "update.apply" || request.action === "backup.restore"
-      ? 180_000
-      : request.action === "engine.update" ? 240_000 : 30_000;
-    socket.setTimeout(timeout);
-    const abort = () => socket.destroy(new Error("root-agent request cancelled"));
-    signal?.addEventListener("abort", abort, {once: true});
-    socket.once("close", () => signal?.removeEventListener("abort", abort));
-    if (signal?.aborted) abort();
-    // Bun closes the readable side after net.Socket.end(), so a delayed agent
-    // reply is lost. The newline terminates the request without half-closing it.
-    socket.on("connect", () => socket.write(`${JSON.stringify(request)}\n`));
-    socket.on("data", (chunk) => { chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)); });
-    socket.on("end", () => {
-      const response = Buffer.concat(chunks).toString("utf8");
-      if (!response.trim()) {
-        reject(new Error("root-agent закрыл соединение без ответа"));
-        return;
-      }
-      try {
-        const parsed = JSON.parse(response) as { ok: boolean; error?: string } & Record<string, unknown>;
-        if (!parsed.ok) reject(new Error(parsed.error ?? "root-agent отклонил операцию"));
-        else resolve(parsed);
-      } catch {
-        reject(new Error("root-agent вернул некорректный ответ"));
-      }
-    });
-    socket.on("timeout", () => socket.destroy(new Error(`root-agent не ответил за ${timeout / 1000} секунд`)));
-    socket.on("error", reject);
-  });
 }
 
 function safeJson(value: string | null): Record<string, unknown> {

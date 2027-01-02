@@ -18,50 +18,65 @@ export class OutpostDatabase {
   constructor(path = config.databasePath) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.raw = new Database(path, { create: true, strict: true });
-    this.raw.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
-    this.migrate();
-    this.engines = new EngineInventory(this);
-    this.methods = new ConnectionMethodStore(this);
-    this.seed();
-    this.backfillCredentialHashes();
-  }
-
-  migrate() {
-    this.raw.exec(`
-      CREATE TABLE IF NOT EXISTS schema_migrations (
-        version INTEGER PRIMARY KEY,
-        name TEXT NOT NULL,
-        applied_at TEXT NOT NULL
-      );
-    `);
-    const applied = new Set(
-      this.raw.query<{ version: number }, []>("SELECT version FROM schema_migrations").all().map((row) => row.version),
-    );
-    for (const migration of migrations) {
-      if (applied.has(migration.version)) continue;
-      this.raw.transaction(() => {
-        this.raw.exec(migration.sql);
-        this.raw.query("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)")
-          .run(migration.version, migration.name, now());
-      })();
+    try {
+      this.raw.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+      this.migrate();
+      this.engines = new EngineInventory(this);
+      this.methods = new ConnectionMethodStore(this);
+      this.seed();
+      this.backfillCredentialHashes();
+    } catch (error) {
+      this.raw.close();
+      throw error;
     }
   }
 
+  migrate() {
+    this.raw.transaction(() => {
+      this.raw.exec(`
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+      const applied = new Set(
+        this.raw.query<{ version: number }, []>("SELECT version FROM schema_migrations").all().map((row) => row.version),
+      );
+      let maxApplied = 0;
+      for (const version of applied) {
+        if (version > maxApplied) maxApplied = version;
+      }
+      let maxKnown = 0;
+      for (const migration of migrations) {
+        if (migration.version > maxKnown) maxKnown = migration.version;
+      }
+      if (maxApplied > maxKnown) {
+        throw new Error(`Схема базы данных (версия ${maxApplied}) новее поддерживаемой (${maxKnown}); обновите Outpost`);
+      }
+      for (const migration of migrations) {
+        if (applied.has(migration.version)) continue;
+        this.raw.exec(migration.sql);
+        this.raw.query("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)")
+          .run(migration.version, migration.name, now());
+      }
+    }).immediate();
+  }
+
   seed() {
-    const count = this.raw.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM route_drafts").get()?.count ?? 0;
-    if (count === 0) {
+    this.raw.transaction(() => {
+      const count = this.raw.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM route_drafts").get()?.count ?? 0;
+      if (count !== 0) return;
       const insert = this.raw.query(`
         INSERT INTO route_drafts
           (id, position, action, matcher, value, source, locked, enabled, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
       `);
-      this.raw.transaction(() => {
-        defaultRoutes.forEach((rule, position) => {
-          const timestamp = now();
-          insert.run(crypto.randomUUID(), position, rule.action, rule.matcher, rule.value, rule.source, rule.locked ? 1 : 0, timestamp, timestamp);
-        });
-      })();
-    }
+      defaultRoutes.forEach((rule, position) => {
+        const timestamp = now();
+        insert.run(crypto.randomUUID(), position, rule.action, rule.matcher, rule.value, rule.source, rule.locked ? 1 : 0, timestamp, timestamp);
+      });
+    }).immediate();
     this.setDefault("active_route_version", 0);
     this.publishInitialRoutes();
     this.setDefault("interface", { compact: false });
@@ -85,46 +100,46 @@ export class OutpostDatabase {
           // Leave unreadable rows untouched until explicit credential rotation.
         }
       }
-    })();
+    }).immediate();
   }
 
   private publishInitialRoutes() {
-    const active = this.setting<number>("active_route_version", 0);
-    const revisions = this.raw.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM route_revisions").get()?.count ?? 0;
-    if (active !== 0 || revisions !== 0) return;
-
-    const rules = this.raw.query<{
-      id: string;
-      position: number;
-      action: string;
-      matcher: string;
-      value: string;
-      source: string;
-      locked: number;
-      enabled: number;
-      created_at: string;
-      updated_at: string;
-    }, []>("SELECT * FROM route_drafts ORDER BY position").all();
-    const defaults = rules.length === defaultRoutes.length && rules.every((rule, position) => {
-      const expected = defaultRoutes[position];
-      return expected
-        && rule.action === expected.action
-        && rule.matcher === expected.matcher
-        && rule.value === expected.value
-        && rule.source === expected.source
-        && Boolean(rule.locked) === expected.locked
-        && Boolean(rule.enabled);
-    });
-    if (!defaults) return;
-
-    const timestamp = now();
     this.raw.transaction(() => {
+      const active = this.setting<number>("active_route_version", 0);
+      const revisions = this.raw.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM route_revisions").get()?.count ?? 0;
+      if (active !== 0 || revisions !== 0) return;
+
+      const rules = this.raw.query<{
+        id: string;
+        position: number;
+        action: string;
+        matcher: string;
+        value: string;
+        source: string;
+        locked: number;
+        enabled: number;
+        created_at: string;
+        updated_at: string;
+      }, []>("SELECT * FROM route_drafts ORDER BY position").all();
+      const defaults = rules.length === defaultRoutes.length && rules.every((rule, position) => {
+        const expected = defaultRoutes[position];
+        return expected
+          && rule.action === expected.action
+          && rule.matcher === expected.matcher
+          && rule.value === expected.value
+          && rule.source === expected.source
+          && Boolean(rule.locked) === expected.locked
+          && Boolean(rule.enabled);
+      });
+      if (!defaults) return;
+
+      const timestamp = now();
       this.raw.query(`
         INSERT INTO route_revisions (id, version, rules_json, note, created_at, actor)
         VALUES (?, 1, ?, ?, ?, 'system')
       `).run(crypto.randomUUID(), JSON.stringify(rules), "Базовые правила", timestamp);
       this.setSetting("active_route_version", 1);
-    })();
+    }).immediate();
   }
 
   setting<T>(key: string, fallback: T): T {

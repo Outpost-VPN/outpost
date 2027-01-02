@@ -35,15 +35,35 @@ jobs:
         run: |
           version="${RELEASE_TAG#v}"
           test "$RELEASE_TAG" = "v$version"
-          test "$version" = "$(bun -e 'console.log(require("./source/applications/server/package.json").version)')"
+          for pkg in \
+            package.json \
+            source/applications/server/package.json \
+            source/applications/rules-server/package.json \
+            source/applications/panel/package.json \
+            source/applications/website/package.json \
+            source/packages/core/package.json \
+            source/packages/shared/package.json \
+            source/packages/diagnostics/package.json; do
+            actual="$(bun -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).version ?? "")' "$pkg")"
+            if [ "$actual" != "$version" ]; then
+              echo "Version mismatch in $pkg: expected $version, got $actual" >&2
+              exit 1
+            fi
+          done
+          manifest_version="$(bun -e 'console.log(JSON.parse(require("node:fs").readFileSync(".manifest/project.json", "utf8")).version?.value ?? "")')"
+          if [ "$manifest_version" != "$version" ]; then
+            echo "Version mismatch in .manifest/project.json: expected $version, got $manifest_version" >&2
+            exit 1
+          fi
           git fetch origin main --no-tags --depth=1
           test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
           bun install --frozen-lockfile
       - name: Test applications, packages and agent
         run: |
           bunx tsc --noEmit
+          bun test workspace/actions/verification/regression.test.ts
           (cd source/applications/panel && bun run build)
-          (cd source/applications/agent && go test ./...)
+          (cd source/applications/agent && go vet ./... && go test -race ./...)
       - name: Build release archive
         run: |
           version="${RELEASE_TAG#v}"
