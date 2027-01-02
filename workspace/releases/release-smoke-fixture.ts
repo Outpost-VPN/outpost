@@ -79,12 +79,21 @@ async function profileFingerprint(profile: Profile, normalizeLegacy = false) {
         }
         if (start > 0) value.route.rules = value.route.rules.slice(start);
       }
-    } else if (contentType === "text/yaml" && value && typeof value === "object" && Array.isArray(value.rules)) {
-      value.rules = value.rules.map((rule: unknown) =>
-        typeof rule === "string" && (rule.startsWith("IP-CIDR,") || rule.startsWith("IP-CIDR6,")) && rule.endsWith(",no-resolve")
-          ? rule.slice(0, -",no-resolve".length)
-          : rule,
-      );
+    } else if (contentType === "text/yaml" && value && typeof value === "object") {
+      if (Array.isArray(value.rules)) {
+        value.rules = value.rules.map((rule: unknown) =>
+          typeof rule === "string" && (rule.startsWith("IP-CIDR,") || rule.startsWith("IP-CIDR6,")) && rule.endsWith(",no-resolve")
+            ? rule.slice(0, -",no-resolve".length)
+            : rule,
+        );
+      }
+      if (Array.isArray(value["proxy-groups"])) {
+        value["proxy-groups"] = value["proxy-groups"].map((group: any) =>
+          group && typeof group === "object" && group.name === "PROXY" && group.type === "fallback" && group.url === "http://1.1.1.1"
+            ? { ...group, url: "https://www.gstatic.com/generate_204" }
+            : group,
+        );
+      }
     }
   }
   function canonical(item: any): any {
@@ -324,6 +333,12 @@ try {
     });
     const body = await profile.text();
     if (!profile.ok || !body.includes("proxies:")) throw new Error(`Legacy subscription failed: HTTP ${profile.status}`);
+    if (mode === "verify") {
+      const clash = YAML.parse(body) as any;
+      if (clash?.["proxy-groups"]?.[0]?.url !== "https://www.gstatic.com/generate_204") {
+        throw new Error("Upgraded Mihomo subscription did not switch fallback probe URL to https://www.gstatic.com/generate_204");
+      }
+    }
     const settings = await fetch("http://127.0.0.1:8181/api/v1/system", {
       headers: { host: config.domain, authorization: `Bearer ${saved.apiToken}` },
     });
