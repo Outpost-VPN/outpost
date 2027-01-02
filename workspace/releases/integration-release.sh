@@ -87,9 +87,19 @@ for _ in {1..10}; do
   if ! pgrep -x nginx >/dev/null 2>&1; then break; fi
   sleep 0.5
 done
+bind_smoke_nginx_loopback() {
+  local target=$1
+  if ss -H -ltn '( sport = :443 )' | grep -q '127\.0\.0\.2:443'; then
+    sed -i 's/listen 443 /listen 127.0.0.1:443 /g' "$target"
+  fi
+  if ss -H -ltn '( sport = :80 )' | grep -q '127\.0\.0\.2:80'; then
+    sed -i 's/listen 80\([ ;]\)/listen 127.0.0.1:80\1/g' "$target"
+  fi
+}
 sed -e 's|__DOMAIN__|release-smoke.example|g' -e 's|__PUBLIC_IP__|203.0.113.42|g' \
   -e 's|__XHTTP_PATH__|/release-smoke-xhttp|g' -e 's|__GRPC_SERVICE__|release-smoke-grpc|g' \
   /opt/outpost/current/infra/nginx/outpost.conf.template >/etc/nginx/sites-available/outpost
+bind_smoke_nginx_loopback /etc/nginx/sites-available/outpost
 rm -f /etc/nginx/sites-enabled/default
 ln -s /etc/nginx/sites-available/outpost /etc/nginx/sites-enabled/outpost
 install -m 0644 /opt/outpost/current/infra/systemd/*.service /etc/systemd/system/
@@ -143,6 +153,7 @@ cp "$archive" /var/lib/outpost/incoming/update.tar.gz
 minisign -S -W -s "$lab/test.key" -m /var/lib/outpost/incoming/update.tar.gz
 /opt/outpost/current/infra/scripts/apply-update /var/lib/outpost/incoming/update.tar.gz \
   /var/lib/outpost/incoming/update.tar.gz.minisig "$version"
+bind_smoke_nginx_loopback /opt/outpost/current/infra/nginx/outpost.conf.template
 ready
 test "$(basename "$(readlink -f /opt/outpost/current)")" = "$version"
 test "$(systemctl show -p DynamicUser --value hysteria-server)" = yes
