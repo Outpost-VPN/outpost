@@ -10,7 +10,7 @@ function inlineJson(value: unknown): string {
 
 export function renderUi(opts: UiOptions = {}): string {
   const basePath = (opts.basePath ?? "").replace(/\/+$/, "");
-  const version = opts.version ?? "2.2.2";
+  const version = opts.version ?? "2.2.3";
   const demo = Boolean(opts.demo);
 
   return `<!doctype html>
