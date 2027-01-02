@@ -56,10 +56,11 @@ async function profileFingerprint(profile: Profile, normalizeLegacy = false) {
   const decoded = Buffer.from(body, "base64").toString("utf8");
   if (decoded.startsWith("vless://")) body = decoded;
   body = body.replaceAll(config.publicIp, "SERVER_IP");
-  // Happ's documented routing command may precede the same existing URI list.
+  const stripHappLegacyHysteria = normalizeLegacy && /happ/i.test(profile.agent);
+  // Happ's documented routing command (and Hysteria2 link on universal URL) may precede the same existing URI list.
   const value = contentType === "text/yaml" ? YAML.parse(body)
     : contentType === "application/json" ? JSON.parse(body)
-    : body.split("\n").filter((line) => !line.startsWith("happ://routing/")).join("\n");
+    : body.split("\n").filter((line) => !line.startsWith("happ://routing/") && !(stripHappLegacyHysteria && line.startsWith("hysteria2://"))).join("\n");
   if (normalizeLegacy) {
     if (contentType === "application/json" && value && typeof value === "object") {
       if (value.dns && typeof value.dns === "object" && !Array.isArray(value.dns)) {
@@ -337,6 +338,13 @@ try {
       const clash = YAML.parse(body) as any;
       if (clash?.["proxy-groups"]?.[0]?.url !== "https://www.gstatic.com/generate_204") {
         throw new Error("Upgraded Mihomo subscription did not switch fallback probe URL to https://www.gstatic.com/generate_204");
+      }
+      const happ = await fetch(`http://127.0.0.1:8181${saved.path}`, {
+        headers: { host: config.domain, "user-agent": "Happ/1.0" },
+      });
+      const happBody = await happ.text();
+      if (!happ.ok || !happBody.includes("happ://routing/onadd/") || !happBody.includes("hysteria2://") || !happBody.includes("vless://")) {
+        throw new Error("Upgraded universal Happ subscription did not deliver Happ routing + Hysteria2 + VLESS links");
       }
     }
     const settings = await fetch("http://127.0.0.1:8181/api/v1/system", {
