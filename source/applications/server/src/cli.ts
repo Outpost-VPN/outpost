@@ -162,7 +162,7 @@ async function diagnose(args: string[]) {
 async function doctor(args: string[]) {
   const url = option(args, "--url") ?? process.env.OUTPOST_URL;
   if (!url) throw new Error("doctor требует --url или OUTPOST_URL");
-  const api = new OutpostApi({ url, token: process.env.OUTPOST_TOKEN });
+  const api = new OutpostApi({ url, timeoutMs: 10_000 });
   const started = performance.now();
   const health = await api.get<{ ok: boolean; version: string }>("/healthz");
   const ready = await api.get<{ ok: boolean }>("/readyz");

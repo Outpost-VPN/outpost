@@ -420,21 +420,24 @@ function mergeArray(base: unknown[], user: unknown[], preset: unknown[], path: s
   }
   if (!added.length) return result;
   if (path === "/acl/inline" || path === "/rules" || path === "/routing/rules" || path === "/route/rules") {
-    const catchAllIndex = result.findIndex(isCatchAllRule);
-    if (catchAllIndex >= 0) {
-      const blocks = added.filter(isBlockRule);
-      const others = added.filter((item) => !isBlockRule(item));
-      if (blocks.length) result.splice(catchAllIndex, 0, ...blocks);
-      if (others.length) result.push(...others);
-      return result;
+    const blocks = added.filter(isBlockRule);
+    const others = added.filter((item) => !isBlockRule(item));
+    if (blocks.length) {
+      const insertAt = result.findIndex((item) => !isBlockRule(item) && !isSystemPreRule(item));
+      if (insertAt >= 0) result.splice(insertAt, 0, ...blocks);
+      else result.push(...blocks);
     }
+    if (others.length) result.push(...others);
+    return result;
   }
   result.push(...added);
   return result;
 }
 
-const xrayCatchAllKeys = new Set(["type", "network", "outboundTag", "balancerTag", "ruleTag"]);
-const singBoxCatchAllKeys = new Set(["action", "outbound", "method", "no_drop"]);
+function isSystemPreRule(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  return value.action === "sniff" || value.action === "resolve";
+}
 
 function isBlockRule(value: unknown): boolean {
   if (typeof value === "string") {
@@ -443,28 +446,6 @@ function isBlockRule(value: unknown): boolean {
   }
   if (isObject(value)) {
     return value.outboundTag === "block" || value.action === "reject";
-  }
-  return false;
-}
-
-function isCatchAllRule(value: unknown): boolean {
-  if (typeof value === "string") {
-    const normalized = value.trim().toLowerCase().replace(/\s+/g, "");
-    return /^(?:direct|proxy)\((?:all|0\.0\.0\.0\/0|::\/0)(?:,|\))/.test(normalized) || /^match,/.test(normalized);
-  }
-  if (!isObject(value)) return false;
-  if (
-    value.type === "field" &&
-    Object.keys(value).every((key) => xrayCatchAllKeys.has(key)) &&
-    (value.network === undefined || /^(?:tcp,udp|udp,tcp)$/i.test(String(value.network).trim()))
-  ) {
-    return true;
-  }
-  if (
-    (value.action === "route" || value.action === "reject") &&
-    Object.keys(value).every((key) => singBoxCatchAllKeys.has(key))
-  ) {
-    return true;
   }
   return false;
 }

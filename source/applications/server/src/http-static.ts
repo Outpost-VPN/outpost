@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { resolve, sep } from "node:path";
+import { relative, resolve, sep } from "node:path";
 import { metadata, type Locale } from "@outpost/shared/i18n";
 import { config } from "@outpost/core/config";
 import { ServiceError } from "@outpost/core/errors";
@@ -44,6 +44,9 @@ export async function staticResponse(request: Request, url: URL, language: Local
   if (target !== webRoot && !target.startsWith(`${webRoot}${sep}`)) {
     throw new ServiceError(400, "Некорректный путь", undefined, "request.invalid_path");
   }
+  if (relative(webRoot, target).toLowerCase() === "index.html") {
+    return new Response("Not found", { status: 404 });
+  }
   const file = Bun.file(target);
   if (await file.exists()) {
     let realRoot: string;
@@ -56,6 +59,9 @@ export async function staticResponse(request: Request, url: URL, language: Local
     }
     if (realTarget !== realRoot && !realTarget.startsWith(`${realRoot}${sep}`)) {
       throw new ServiceError(400, "Некорректный путь", undefined, "request.invalid_path");
+    }
+    if (relative(realRoot, realTarget).toLowerCase() === "index.html") {
+      return new Response("Not found", { status: 404 });
     }
     const versioned = url.searchParams.get("v") === config.version;
     const cache = config.production && versioned ? "public, max-age=31536000, immutable" : "no-cache";

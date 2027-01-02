@@ -150,16 +150,19 @@ export class OperationService {
     this.tasks.set(operation.id, controller);
     void Promise.resolve().then(async () => {
       if (controller.signal.aborted) {this.tasks.delete(operation.id); return;}
+      let finished = false;
       this.update(operation.id, "diagnostic", "running", 0, "Diagnostic running", {request: input});
       try {
         const result = await run(controller.signal, (result, progress = 0) => {
-          if (!controller.signal.aborted) this.update(operation.id, "diagnostic", "running", progress, "Diagnostic running", result);
+          if (!controller.signal.aborted && !finished) this.update(operation.id, "diagnostic", "running", progress, "Diagnostic running", result);
         });
+        finished = true;
         if (!controller.signal.aborted) this.update(operation.id, "diagnostic", "completed", 100, "Diagnostic completed", result);
       } catch {
+        finished = true;
         if (!controller.signal.aborted) {
-          this.db.raw.query("UPDATE operations SET status = 'failed', error = 'Diagnostic failed; inspect recorded stages', updated_at = ? WHERE id = ?").run(now(), operation.id);
-          this.emit(this.get(operation.id));
+          const updated = this.db.raw.query("UPDATE operations SET status = 'failed', error = 'Diagnostic failed; inspect recorded stages', updated_at = ? WHERE id = ? AND status IN ('queued', 'running')").run(now(), operation.id);
+          if (updated.changes > 0) this.emit(this.get(operation.id));
         }
       } finally {this.tasks.delete(operation.id);}
     });
@@ -323,10 +326,10 @@ export class OperationService {
   }
 
   private update(id: string, kind: string, status: string, progress: number, message: string, result?: unknown) {
-    this.db.raw.query(`
-      UPDATE operations SET status = ?, progress = ?, message = ?, result_json = ?, updated_at = ? WHERE id = ?
+    const updated = this.db.raw.query(`
+      UPDATE operations SET status = ?, progress = ?, message = ?, result_json = ?, updated_at = ? WHERE id = ? AND status IN ('queued', 'running')
     `).run(status, progress, message, result === undefined ? null : JSON.stringify(result), now(), id);
-    this.emit({ id, kind, status, progress, message, result });
+    if (updated.changes > 0) this.emit({ id, kind, status, progress, message, result });
   }
 
   private emit(event: unknown) {

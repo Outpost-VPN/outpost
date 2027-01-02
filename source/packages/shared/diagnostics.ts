@@ -19,7 +19,7 @@ export function publicAddress(address: string) {
 export function isPublicHttpsUrl(value: string): boolean {
   try {
     const parsed = new URL(value);
-    const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    const host = parsed.hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
     const ipVersion = isIP(host);
     const safeHost = ipVersion
       ? publicAddress(host)

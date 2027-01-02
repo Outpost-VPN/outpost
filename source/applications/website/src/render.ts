@@ -202,7 +202,7 @@ function command(value: string, copyLabel: string, copiedLabel: string): string 
 
 function footer(locale: Locale): string {
 	const copy = copies[locale.id];
-	return `<footer class="site-footer"><a class="brand" href="${href(locale.id, "home")}"><img src="/assets/images/outpost-mark.png" width="512" height="512" alt=""><span>Outpost VPN</span></a><nav><a href="${href(locale.id, "how")}">${html(copy.nav.docs)}</a><a href="${repository}">${html(copy.nav.github)}</a><a href="${href(locale.id, "privacy")}">${html(copy.footer.privacy)}</a></nav><p>© 2026 Outpost VPN · ${html(copy.footer.license)}</p></footer>`;
+	return `<footer class="site-footer"><a class="brand" href="${href(locale.id, "home")}"><img src="/assets/images/outpost-mark.png" width="512" height="512" alt=""><span>Outpost VPN</span></a><nav><a href="${href(locale.id, "how")}">${html(copy.nav.docs)}</a><a href="${repository}">${html(copy.nav.github)}</a><a href="${href(locale.id, "privacy")}">${html(copy.footer.privacy)}</a></nav><p><span dir="ltr">© 2026 Outpost VPN · ${html(copy.footer.license)}</span></p></footer>`;
 }
 
 function image(file: string, altText: string, lazy: boolean): string {

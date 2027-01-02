@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 
@@ -125,6 +126,60 @@ func RemoveBeneath(rootDir, fullPath string) error {
 	return unix.Unlinkat(parentFD, base, 0)
 }
 
+// PruneFilesBeneath keeps at most keep newest regular files matching suffix
+// directly inside rootDir, operating strictly through an O_NOFOLLOW directory
+// descriptor to prevent symlink-swap deletion outside rootDir.
+func PruneFilesBeneath(rootDir, suffix string, keep int) error {
+	if keep < 0 {
+		keep = 0
+	}
+	cleanRoot := filepath.Clean(rootDir)
+	rootFD, err := openRootDirNoFollow(cleanRoot)
+	if err != nil {
+		return err
+	}
+	dir := os.NewFile(uintptr(rootFD), cleanRoot)
+	defer dir.Close()
+
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return err
+	}
+	type item struct {
+		name string
+		sec  int64
+		nsec int64
+	}
+	var files []item
+	for _, e := range entries {
+		name := e.Name()
+		if name == "." || name == ".." || strings.ContainsRune(name, filepath.Separator) || !strings.HasSuffix(name, suffix) {
+			continue
+		}
+		var st unix.Stat_t
+		if err := unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			continue
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFREG {
+			continue
+		}
+		files = append(files, item{name: name, sec: int64(st.Mtim.Sec), nsec: int64(st.Mtim.Nsec)})
+	}
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].sec != files[j].sec {
+			return files[i].sec > files[j].sec
+		}
+		if files[i].nsec != files[j].nsec {
+			return files[i].nsec > files[j].nsec
+		}
+		return files[i].name > files[j].name
+	})
+	for i := keep; i < len(files); i++ {
+		_ = unix.Unlinkat(int(dir.Fd()), files[i].name, 0)
+	}
+	return nil
+}
+
 // AtomicWriteFileBeneath atomically creates and renames a flat file directly
 // inside rootDir using an opened directory descriptor.
 func AtomicWriteFileBeneath(rootDir, fullPath string, mode fs.FileMode, ownerUser, ownerGroup string, writeFn func(f *os.File) error) error {
@@ -197,9 +252,8 @@ func applyCommandCredential(cmd *exec.Cmd, uid, gid int) {
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Credential: &syscall.Credential{
-			Uid:         uint32(uid),
-			Gid:         uint32(gid),
-			NoSetGroups: true,
+			Uid: uint32(uid),
+			Gid: uint32(gid),
 		},
 	}
 }

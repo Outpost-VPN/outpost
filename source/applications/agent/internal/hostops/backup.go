@@ -571,8 +571,9 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 	hysteriaText := string(hysteriaBytes)
 	hasTLSCredential := strings.Contains(hysteriaText, "/run/credentials/hysteria-server.service/tls-")
 	hasTLSMirror := strings.Contains(hysteriaText, TLSMirrorDir+"/")
+	hasLegacyTLSMirror := strings.Contains(hysteriaText, "/etc/outpost-tls/")
 	hasLetsEncrypt := strings.Contains(hysteriaText, "/etc/letsencrypt/live/")
-	if !strings.Contains(hysteriaText, statsSecret) || (!hasTLSCredential && !hasTLSMirror && !hasLetsEncrypt) {
+	if !strings.Contains(hysteriaText, statsSecret) || (!hasTLSCredential && !hasTLSMirror && !hasLegacyTLSMirror && !hasLetsEncrypt) {
 		return "", errors.New("Backup Hysteria config does not match environment")
 	}
 	if out, err := ValidateEngineConfig(ctx, "xray", filepath.Join(restoreTmp, "config", "engines", "xray.json")); err != nil {
@@ -783,6 +784,11 @@ func RestoreBackup(ctx context.Context, archive, mode, passphrase string) (strin
 	}
 	if err := WaitReadyz(ctx, 30*time.Second); err != nil {
 		return "", err
+	}
+	for _, coreEngine := range []string{"xray", "hysteria"} {
+		if err := CheckEngineHealth(ctx, coreEngine); err != nil {
+			return "", fmt.Errorf("core engine health check failed after restore (%s): %w", coreEngine, err)
+		}
 	}
 	for _, opt := range optionals {
 		installed, err := SQLiteExecAsOutpost(ctx, DatabasePath, fmt.Sprintf("SELECT COALESCE(installed_version, '') FROM engine_versions WHERE engine = %s;", SQLiteQuote(opt.info.ID)))

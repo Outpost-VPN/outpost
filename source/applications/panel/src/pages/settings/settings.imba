@@ -29,6 +29,7 @@ tag outpost-settings
 	store = null
 	busy = null
 	dirty = false
+	active = false
 	error = null
 	zones = []
 	draft = {period: '30d', language: 'en', timezone: 'UTC', channel: 'stable'}
@@ -54,6 +55,7 @@ tag outpost-settings
 			imba.commit! unless force
 
 	def mount
+		active = true
 		draft = sourceDraft!
 		const supported = Intl['supportedValuesOf'] ? Intl['supportedValuesOf']('timeZone') : ['UTC']
 		const values = [draft.timezone]
@@ -61,6 +63,9 @@ tag outpost-settings
 			values.push(value)
 		zones = values.map do(value) {id: value, label: clock.label(value), ltr: true}
 		imba.commit!
+
+	def unmount
+		active = false
 
 	def rendered
 		syncDraft!
@@ -98,38 +103,47 @@ tag outpost-settings
 		t('settings.certificate.until', {date: dateFormat({day: 'numeric', month: 'long', year: 'numeric'}, currentTimezone!).format(new Date(tls.expiresAt))})
 
 	def upgrade
-		return unless update.available
+		return if busy or !update.available
 		busy = 'update'
+		const runEpoch = store.epoch
 		store.error = null
 		store.data.system.updates = {...update, status: 'preparing', ready: false, error: null}
 		try
 			const prepared = await store.api('POST', '/api/v1/updates/prepare')
+			return unless active and store.epoch == runEpoch and store.data
 			store.data.system.updates = prepared
+			const confirmation = await store.api('POST', '/api/v1/operations/preview', {action: 'update.apply', payload: prepared.payload})
+			return unless active and store.epoch == runEpoch and store.data
 			store.selected = {payload: prepared.payload, notes: prepared.notes or []}
-			store.confirmation = await store.api('POST', '/api/v1/operations/preview', {action: 'update.apply', payload: prepared.payload})
+			store.confirmation = confirmation
 			store.open('confirm')
 		catch issue
-			store.data.system.updates = {...update, status: 'failed', ready: false, error: issue.message}
+			if active and store.epoch == runEpoch and store.data
+				store.data.system.updates = {...update, status: 'failed', ready: false, error: issue.message}
 		finally
 			busy = null
-			imba.commit!
+			imba.commit! if active
 
 	def check
 		return if busy
 		busy = 'check'
+		const runEpoch = store.epoch
 		error = null
 		try
-			store.data.system.updates = await store.api('POST', '/api/v1/updates/check')
+			const result = await store.api('POST', '/api/v1/updates/check')
+			if active and store.epoch == runEpoch and store.data
+				store.data.system.updates = result
 		catch issue
-			error = issue.message
+			error = issue.message if active and store.epoch == runEpoch
 		finally
 			busy = null
-			imba.commit!
+			imba.commit! if active
 
 	def backup
 		store.open('backup')
 
 	def period value
+		return if busy
 		const previous = draft.period
 		draft.period = value
 		dirty = true
@@ -143,29 +157,33 @@ tag outpost-settings
 		finally
 			dirty = false
 			busy = null
-			imba.commit!
+			imba.commit! if active
 
 	def language value
+		return if busy
 		const previous = currentLanguage!
+		const runEpoch = store.epoch
 		draft.language = value
 		dirty = true
+		busy = 'language'
 		error = null
 		try
 			await setLanguage(value)
+			return unless active and store.epoch == runEpoch and currentLanguage! == value
 			store.title!
-			busy = 'language'
 			await store.mutate('PATCH', '/api/v1/me', {language: value})
 		catch issue
 			await setLanguage(previous)
 			store.title!
 			draft.language = previous
-			error = issue.message
+			error = issue.message if active and store.epoch == runEpoch
 		finally
 			dirty = false
 			busy = null
-			imba.commit!
+			imba.commit! if active
 
 	def timezone value
+		return if busy
 		const previous = draft.timezone
 		draft.timezone = value
 		dirty = true
@@ -179,9 +197,10 @@ tag outpost-settings
 		finally
 			dirty = false
 			busy = null
-			imba.commit!
+			imba.commit! if active
 
 	def channel value
+		return if busy
 		const previous = draft.channel
 		draft.channel = value
 		dirty = true
@@ -195,7 +214,7 @@ tag outpost-settings
 		finally
 			dirty = false
 			busy = null
-			imba.commit!
+			imba.commit! if active
 
 	<self>
 		<header.settings-header>

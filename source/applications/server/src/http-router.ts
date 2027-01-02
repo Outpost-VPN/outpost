@@ -130,7 +130,9 @@ export function actor(ctx: RequestContext) {
 }
 
 export function json(value: unknown, status = 200, headers?: HeadersInit) {
-  return Response.json(value, { status, headers });
+  const merged = new Headers(headers);
+  if (!merged.has("cache-control")) merged.set("cache-control", "no-store");
+  return Response.json(value, { status, headers: merged });
 }
 
 export function empty() {

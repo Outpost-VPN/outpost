@@ -147,7 +147,8 @@ export function mihomoOutbound(method: ConnectionMethod, context: ClientEndpoint
     ...(protocol === "trusttunnel" ? { quic, ...(quic && settings.congestionController ? { "congestion-controller": settings.congestionController } : {}) } : {}) };
 }
 
-export function singBoxOutbound(method: ConnectionMethod, context: ClientEndpoint) {
+export function singBoxOutbound(method: ConnectionMethod, context: ClientEndpoint, options?: { modern?: boolean }) {
+  const modern = options?.modern ?? true;
   const { protocol, settings } = method;
   const base = { type: protocol === "grpc" ? "vless" : protocol, tag: tag(method), server: context.server, server_port: settings.port };
   const tls = { enabled: true, server_name: context.serverName };
@@ -162,7 +163,7 @@ export function singBoxOutbound(method: ConnectionMethod, context: ClientEndpoin
             ...withoutPort,
             server_ports: [hy2.hopPorts.replace("-", ":")],
             hop_interval: `${hy2.minHopInterval}s`,
-            ...(hy2.maxHopInterval && hy2.maxHopInterval > hy2.minHopInterval ? { hop_interval_max: `${hy2.maxHopInterval}s` } : {}),
+            ...(modern && hy2.maxHopInterval && hy2.maxHopInterval > hy2.minHopInterval ? { hop_interval_max: `${hy2.maxHopInterval}s` } : {}),
           }
         : base),
       password: context.credentials.hysteria.password,

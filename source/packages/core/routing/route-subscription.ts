@@ -432,7 +432,7 @@ function lookupWithTimeout(host: string, signal: AbortSignal): Promise<Array<{ a
 
 async function assertSafeFeedUrl(rawUrl: string, customFetch: boolean, signal: AbortSignal): Promise<PinnedAddress[] | null> {
   const parsed = new URL(rawUrl);
-  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
   const allowLocal = !config.production || config.demo;
   const isLoopbackName = host === "localhost" || host === "127.0.0.1" || host === "::1";
   if (parsed.protocol === "http:") {
@@ -562,37 +562,47 @@ function fetchSinglePinnedHttps(
       agent: false,
       lookup: lookupPinned,
     }, (res) => {
-      headersReceived = true;
-      const status = res.statusCode ?? 0;
-      const responseHeaders = toHeaders(res.headers);
-      if (status === 304 || status === 204 || status === 205 || status < 200 || status >= 300) {
-        res.resume();
-        finishResolve(new Response(null, { status, headers: responseHeaders }));
-        return;
-      }
-      const contentLength = Number(responseHeaders.get("content-length") ?? "");
-      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-        req.destroy();
-        res.destroy();
-        finishReject(new NonRetryableFeedError("Размер ответа сервера правил превышает 4 МБ"));
-        return;
-      }
-      const chunks: Buffer[] = [];
-      let total = 0;
-      res.on("data", (chunk: Buffer | Uint8Array) => {
-        total += chunk.byteLength;
-        if (total > maxBytes) {
+      try {
+        headersReceived = true;
+        const status = res.statusCode ?? 0;
+        if (status < 200 || status > 599) {
+          res.resume();
+          finishReject(new NonRetryableFeedError(`Сервер правил вернул некорректный статус HTTP ${status}`));
+          return;
+        }
+        const responseHeaders = toHeaders(res.headers);
+        if (status === 304 || status === 204 || status === 205 || status >= 300) {
+          res.resume();
+          finishResolve(new Response(null, { status, headers: responseHeaders }));
+          return;
+        }
+        const contentLength = Number(responseHeaders.get("content-length") ?? "");
+        if (Number.isFinite(contentLength) && contentLength > maxBytes) {
           req.destroy();
           res.destroy();
           finishReject(new NonRetryableFeedError("Размер ответа сервера правил превышает 4 МБ"));
           return;
         }
-        chunks.push(Buffer.from(chunk));
-      });
-      res.on("end", () => {
-        finishResolve(new Response(Buffer.concat(chunks), { status, headers: responseHeaders }));
-      });
-      res.on("error", finishReject);
+        const chunks: Buffer[] = [];
+        let total = 0;
+        res.on("data", (chunk: Buffer | Uint8Array) => {
+          total += chunk.byteLength;
+          if (total > maxBytes) {
+            req.destroy();
+            res.destroy();
+            finishReject(new NonRetryableFeedError("Размер ответа сервера правил превышает 4 МБ"));
+            return;
+          }
+          chunks.push(Buffer.from(chunk));
+        });
+        res.on("end", () => {
+          finishResolve(new Response(Buffer.concat(chunks), { status, headers: responseHeaders }));
+        });
+        res.on("error", finishReject);
+      } catch (error) {
+        res.resume();
+        finishReject(error);
+      }
     });
     const onAbort = () => {
       const reason = signal.reason instanceof Error ? signal.reason : new Error("Запрос отменён");

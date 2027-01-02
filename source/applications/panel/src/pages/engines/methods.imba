@@ -78,7 +78,7 @@ tag outpost-method-list
 									<span> t('methods.experimental_badge')
 						<p> "{protocols[method.protocol].name} · {engines[method.engine].name}"
 					<div.endpoint>
-						<strong> "{methodNetworks(method).join('/').toUpperCase!} {method.settings.port}"
+						<strong.technical> "{methodNetworks(method).join('/').toUpperCase!} {method.settings.port}"
 						if method.settings.hopPorts
 							<code> "hop {method.settings.hopPorts}"
 						if method.settings.path
@@ -517,7 +517,7 @@ tag outpost-method-usage
 
 	<self>
 		<outpost-icon name="devices">
-		<span> usage.clients.join(' · ')
+		<span.technical> usage.clients.join(' · ')
 		<span.hint tabindex="0" title=details aria-label=details><outpost-icon name="info">
 
 	css self

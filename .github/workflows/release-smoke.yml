@@ -12,8 +12,11 @@ on:
       - source/applications/server/**
       - source/applications/agent/**
       - source/applications/panel/**
+      - workspace/actions/sync-panel-assets.ts
       - workspace/releases/linux.ts
       - workspace/releases/build-amneziawg.ts
+      - workspace/releases/amneziawg-sources.json
+      - workspace/releases/verify-engine-pins.ts
       - workspace/releases/lib/**
       - workspace/releases/integration-release.sh
       - workspace/releases/release-smoke-fixture.ts

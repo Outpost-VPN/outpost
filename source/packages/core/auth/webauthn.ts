@@ -16,14 +16,10 @@ import { locales, type Locale } from "@outpost/shared/i18n";
 import { ServiceError } from "../errors";
 import { JournalService, parseUserAgent } from "../journal/journal";
 import { allowedApiScopes } from "@outpost/shared/api-scopes";
+import { isValidTimeZone } from "@outpost/shared/settings";
 
 function normalizeTimezone(value: string) {
-  try {
-    new Intl.DateTimeFormat(undefined, { timeZone: value });
-    return value;
-  } catch {
-    return "UTC";
-  }
+  return isValidTimeZone(value) ? value : "UTC";
 }
 
 const registrationContext = z.object({
@@ -118,12 +114,8 @@ export class AuthService {
       timezone: z.string().trim().min(1).max(80).optional(),
       language: z.enum(locales).optional(),
     }).strict().refine((value) => value.timezone !== undefined || value.language !== undefined).parse(input);
-    if (data.timezone !== undefined) {
-      try {
-        new Intl.DateTimeFormat(undefined, { timeZone: data.timezone });
-      } catch {
-        throw new ServiceError(400, "Укажите корректный часовой пояс", undefined, "auth.timezone_invalid");
-      }
+    if (data.timezone !== undefined && !isValidTimeZone(data.timezone)) {
+      throw new ServiceError(400, "Укажите корректный часовой пояс", undefined, "auth.timezone_invalid");
     }
     const timestamp = now();
     const updated = { ...owner, ...data };

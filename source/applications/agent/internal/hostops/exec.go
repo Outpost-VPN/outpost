@@ -113,31 +113,33 @@ func runCmdStdoutConfigured(ctx context.Context, uid, gid int, extraEnv []string
 	return stdout.String(), nil
 }
 
-func outpostIdentity() (int, int) {
+func outpostIdentity() (int, int, error) {
 	if os.Geteuid() != 0 {
-		return -1, -1
+		return -1, -1, nil
 	}
 	uid, errU := LookupUserUID("outpost")
 	gid, errG := LookupGroupGID("outpost")
 	if errU != nil || errG != nil {
-		return -1, -1
+		return -1, -1, fmt.Errorf("failed to resolve outpost user/group for privilege drop: uidErr=%v gidErr=%v", errU, errG)
 	}
-	return uid, gid
+	return uid, gid, nil
 }
 
-func unprivilegedValidationIdentity() (int, int) {
+func unprivilegedValidationIdentity() (int, int, error) {
 	if os.Geteuid() != 0 {
-		return -1, -1
+		return -1, -1, nil
 	}
-	if uid, err := LookupUserUID("nobody"); err == nil {
-		if gid, err := LookupGroupGID("nogroup"); err == nil {
-			return uid, gid
-		}
-		if gid, err := LookupGroupGID("nobody"); err == nil {
-			return uid, gid
-		}
+	uid, errU := LookupUserUID("nobody")
+	if errU != nil {
+		return -1, -1, fmt.Errorf("failed to resolve nobody user for unprivileged validation: %w", errU)
 	}
-	return outpostIdentity()
+	if gid, err := LookupGroupGID("nogroup"); err == nil {
+		return uid, gid, nil
+	}
+	if gid, err := LookupGroupGID("nobody"); err == nil {
+		return uid, gid, nil
+	}
+	return -1, -1, errors.New("failed to resolve nogroup/nobody group for unprivileged validation")
 }
 
 func RunCmdStdout(ctx context.Context, name string, args ...string) (string, error) {
@@ -177,7 +179,10 @@ func OutpostctlAsOutpost(ctx context.Context, binary string, extraEnv []string, 
 	if binary == "" {
 		binary = OutpostctlBin
 	}
-	uid, gid := outpostIdentity()
+	uid, gid, err := outpostIdentity()
+	if err != nil {
+		return "", err
+	}
 	return runCmdStdoutConfigured(ctx, uid, gid, extraEnv, binary, args...)
 }
 
@@ -262,7 +267,10 @@ func SQLiteExec(ctx context.Context, dbPath, query string) (string, error) {
 }
 
 func SQLiteExecAsOutpost(ctx context.Context, dbPath, query string) (string, error) {
-	uid, gid := outpostIdentity()
+	uid, gid, err := outpostIdentity()
+	if err != nil {
+		return "", err
+	}
 	return runCmdStdoutConfigured(ctx, uid, gid, nil, "sqlite3", "-cmd", ".timeout 5000", dbPath, query)
 }
 

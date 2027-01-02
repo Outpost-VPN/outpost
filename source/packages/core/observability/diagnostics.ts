@@ -106,24 +106,25 @@ export class DiagnosticService {
   private async execute(id: string, request: DiagnosticRequest, cancelled: AbortSignal, report: (result: unknown, progress?: number) => void) {
     const startedAt = Date.now(), samples: ResourceSample[] = [], stages: DiagnosticStage[] = [];
     const signal = AbortSignal.any([cancelled, AbortSignal.timeout(request.vantage === "client" ? 600_000 : 240_000)]);
-    let sampling = false;
+    let sampling = false, done = false;
     const sample = async () => {
-      if (sampling || samples.length >= 120) return;
+      if (sampling || done || samples.length >= 120) return;
       sampling = true;
       try {await this.resources.sample(); const snapshot = this.resources.current().snapshot; if (snapshot) samples.push(snapshot);} finally {sampling = false;}
     };
     const state = () => ({request, startedAt, sampledAt: Date.now(), stages: this.clients.get(id)?.report?.stages ?? [...stages], resources: [...samples], resourceSummary: summarizeResources(samples),
       measurementPath: request.vantage === "server" ? "server-to-origin" : request.kind === "transport-speed" ? "client-to-vpn-server" : request.methodIds.length ? "client-via-vpn-to-origin" : "client-to-origin",
       observedFrom: request.vantage, quicLossPercent: null, ...(request.vantage === "client" ? {clientEvidence: "reported-by-authorized-runner"} : {})});
+    const emitProgress = () => { if (!done) report(state()); };
     const client = this.clients.get(id);
-    if (client) client.progress = () => report(state());
+    if (client) client.progress = emitProgress;
     await sample();
     const timer = setInterval(() => {
-      if (request.vantage === "client" && !this.clients.get(id)?.claimed) return;
-      void sample().then(() => report(state())).catch(() => {});
+      if (done || (request.vantage === "client" && !this.clients.get(id)?.claimed)) return;
+      void sample().then(() => emitProgress()).catch(() => {});
     }, 3_000);
     try {
-      if (request.vantage === "server") await this.probe(request, signal, async stage => {stages.push(stage); await sample(); report(state());}, {
+      if (request.vantage === "server") await this.probe(request, signal, async stage => {stages.push(stage); await sample(); emitProgress();}, {
         icmp: async (address, count, signal) => {
           const reply = await this.agent({action: "network.ping", payload: {address, count}}, config.agentSocket, signal);
           return icmpMeasurement(JSON.parse(String(reply.output)));
@@ -133,7 +134,7 @@ export class DiagnosticService {
         signal.throwIfAborted();
         const job = this.clients.get(id);
         if (!job) throw new Error("Diagnostic cancelled or expired");
-        job.progress = () => report(state());
+        job.progress = emitProgress;
         const result = await new Promise<DiagnosticReport>((resolve, reject) => {
           const aborted = () => {job.resolve = undefined; reject(new Error("Diagnostic cancelled or expired"));};
           job.resolve = result => {signal.removeEventListener("abort", aborted); resolve(result);};
@@ -143,10 +144,11 @@ export class DiagnosticService {
         });
         stages.push(...result.stages);
         await sample();
-        return {...state(), runner: result.runner, finishedAt: Date.now(), successful: stages.length > 0 && stages.every(stage => stage.ok)};
+        return {...state(), runner: result.runner, finishedAt: Math.max(startedAt, Date.now()), successful: stages.length > 0 && stages.every(stage => stage.ok)};
       }
-      return {...state(), finishedAt: Date.now(), successful: stages.length > 0 && stages.every(stage => stage.ok)};
+      return {...state(), finishedAt: Math.max(startedAt, Date.now()), successful: stages.length > 0 && stages.every(stage => stage.ok)};
     } finally {
+      done = true;
       clearInterval(timer);
       const job = this.clients.get(id);
       if (job?.claimTimer) { clearTimeout(job.claimTimer); job.claimTimer = undefined; }

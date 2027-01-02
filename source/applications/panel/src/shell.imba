@@ -155,11 +155,14 @@ tag outpost-sidebar
 	def check
 		return if checking
 		checking = true
+		const runEpoch = store.epoch
 		try
-			store.data.system = await store.api('GET', '/api/v1/system')
+			const system = await store.api('GET', '/api/v1/system')
+			return unless store.data and store.epoch == runEpoch
+			store.data.system = system
 			store.stale = null
 		catch issue
-			store.stale = issue.message
+			store.stale = issue.message if store.data and store.epoch == runEpoch
 		finally
 			checking = false
 			imba.commit!

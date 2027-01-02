@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import YAML from "yaml";
+import { config } from "@outpost/core/config";
 import { AuthService } from "@outpost/core/auth/webauthn";
 import { ConnectionService } from "@outpost/core/connections/connections";
 import { ConnectionSyncService } from "@outpost/core/connections/connection-sync";
@@ -15,19 +16,22 @@ import { defaultEngineTemplates, enginePreset, mergeEnginePreset } from "@outpos
 import { renderEngine, validateTemplate } from "@outpost/core/engines/engines";
 import { mihomoListeners } from "@outpost/core/engines/method-listeners";
 import { formatServerCode } from "@outpost/core/i18n";
+import { ApplicationUpdateService } from "@outpost/core/maintenance/application-updates";
 import { OperationService } from "@outpost/core/maintenance/operations";
 import { SystemService } from "@outpost/core/maintenance/system";
 import { JournalService } from "@outpost/core/journal/journal";
 import { journalPresentation } from "@outpost/core/journal/journal-locales";
 import type { ClientRouteRule, ConnectionCredential } from "@outpost/core/models";
 import { ConnectionDiagnostics } from "@outpost/core/observability/connection-diagnostics";
+import { DiagnosticService } from "@outpost/core/observability/diagnostics";
+import { ResourceService } from "@outpost/core/observability/resources";
 import { TrafficService } from "@outpost/core/observability/traffic";
 import { AmneziaCollector } from "@outpost/core/observability/traffic-collectors";
 import { RouteSubscriptionService } from "@outpost/core/routing/route-subscription";
 import { RouteService } from "@outpost/core/routing/routes";
 import { RuleSetService } from "@outpost/core/routing/rulesets";
 import { SetupService } from "@outpost/core/setup/setup";
-import { mihomoOutbound } from "@outpost/core/subscriptions/method-outbounds";
+import { mihomoOutbound, singBoxOutbound } from "@outpost/core/subscriptions/method-outbounds";
 import {
   mihomoRenderer,
   renderLinkRoutes,
@@ -37,10 +41,11 @@ import {
 import { createMcpServer } from "@outpost/server/../mcp/mcp-tools";
 import { HttpApplication } from "@outpost/server/http";
 import { readJsonBody } from "@outpost/server/http-body";
-import { contentResponse } from "@outpost/server/http-router";
+import { contentResponse, json as jsonResponse } from "@outpost/server/http-router";
+import { staticResponse } from "@outpost/server/http-static";
 import { OutpostApiError, avatarSchema } from "@outpost/shared/api";
 import { methodUsage, type ConnectionMethod } from "@outpost/shared/connection-methods";
-import { publicAddress } from "@outpost/shared/diagnostics";
+import { isPublicHttpsUrl, publicAddress } from "@outpost/shared/diagnostics";
 import { isValidSubscriptionUrl, normalizeRouteRuleValue } from "@outpost/shared/route-subscription";
 import { isValidTimeZone, networkDefaults, settingsPatchSchema } from "@outpost/shared/settings";
 import { RulesAuth, hashToken, normalizeBasePath } from "../../../source/applications/rules-server/src/auth";
@@ -98,14 +103,14 @@ describe("Engine template security and preset merging", () => {
     expect(validateTemplate("sing-box", JSON.stringify(singFile)).valid).toBe(false);
   });
 
-  test("3-way preset merge inserts newly added reject rules before catch-all direct(all)", () => {
+  test("3-way preset merge inserts newly added reject rules before custom allow rules and catch-all direct(all)", () => {
     const v3Raw = enginePreset("hysteria", 3);
     expect(v3Raw).not.toBeNull();
-    const userV3 = v3Raw!.replace("- reject(all, udp/443)", "- reject(all, udp/443)\n    - direct(all)");
+    const userV3 = v3Raw!.replace("- reject(all, udp/443)", "- reject(all, udp/443)\n    - direct(example.com)\n    - direct(all)");
     const merged = mergeEnginePreset("hysteria", userV3, 3);
     const rules = merged.template.split("\n").map((l) => l.trim().replace(/^- /, "")).filter((l) => l.startsWith("reject(") || l.startsWith("direct("));
     expect(rules.indexOf("reject(127.0.0.0/8)")).toBeGreaterThanOrEqual(0);
-    expect(rules.indexOf("reject(127.0.0.0/8)")).toBeLessThan(rules.indexOf("direct(all)"));
+    expect(rules.indexOf("reject(127.0.0.0/8)")).toBeLessThan(rules.indexOf("direct(example.com)"));
     expect(rules.indexOf("reject(10.0.0.0/8)")).toBeLessThan(rules.indexOf("direct(all)"));
     expect(validateTemplate("hysteria", merged.template).valid).toBe(true);
   });
@@ -909,10 +914,13 @@ describe("Wave 4 regressions: full audit fixes", () => {
       expect(() => ops.preview("update.apply", payload, "owner-1")).toThrow();
       // Channel mismatch must reject.
       db.setSetting("system", { updateChannel: "stable" });
-      db.setSetting("application_update", { status: "ready", ready: true, latest: "99.0.0", channel: "candidate", current: "2.2.1" });
+      db.setSetting("application_update", { status: "ready", ready: true, latest: "99.0.0", channel: "candidate", current: config.version });
+      expect(() => ops.preview("update.apply", payload, "owner-1")).toThrow();
+      // Current-version mismatch must reject.
+      db.setSetting("application_update", { status: "ready", ready: true, latest: "99.0.0", channel: "stable", current: "0.0.1" });
       expect(() => ops.preview("update.apply", payload, "owner-1")).toThrow();
       // Matching ready state succeeds.
-      db.setSetting("application_update", { status: "ready", ready: true, latest: "99.0.0", channel: "stable", current: "2.2.1" });
+      db.setSetting("application_update", { status: "ready", ready: true, latest: "99.0.0", channel: "stable", current: config.version });
       const preview = ops.preview("update.apply", payload, "owner-1");
       expect(preview.confirmationId).toBeTruthy();
     } finally {
@@ -1153,13 +1161,248 @@ describe("Wave 4 regressions: full audit fixes", () => {
       }));
       expect(bigRes.status).toBe(413);
 
-      const uiHtml = renderUi({ basePath: "/rules", demo: false, version: "2.2.1" });
+      const uiHtml = renderUi({ basePath: "/rules", demo: false, version: config.version });
       expect(uiHtml).toContain("data-logout");
       expect(uiHtml).toContain("new URLSearchParams(location.search)");
     } finally {
       rdb.close();
       rmSync(rulesDir, { recursive: true, force: true });
       cleanup();
+    }
+  });
+});
+
+describe("Wave 5 regressions: project integrity sweep", () => {
+  test("Late diagnostic progress callback never reverts completed diagnostic to running", async () => {
+    const { db, cleanup } = tempDb();
+    try {
+      const ops = new OperationService(db, new JournalService(db));
+      let lateReport: ((result: unknown, progress?: number) => void) | undefined;
+      const op = ops.runDiagnostic({ kind: "reachability", vantage: "server" }, "owner", async (_signal, report) => {
+        lateReport = report;
+        report({ stages: [{ type: "dns", ok: true }] }, 50);
+        return { stages: [{ type: "dns", ok: true }], successful: true, finishedAt: Date.now() };
+      });
+      await Bun.sleep(40);
+      expect(ops.get(op.id).status).toBe("completed");
+      // Simulate an in-flight resource sampler resolving after execute() finished.
+      lateReport?.({ stages: [], resources: [] }, 0);
+      expect(ops.get(op.id).status).toBe("completed");
+      expect(ops.get(op.id).progress).toBe(100);
+      // Confirm new diagnostics are not blocked by a stuck 'running' row.
+      const resources = new ResourceService();
+      const journal = new JournalService(db);
+      const connections = new ConnectionService(db, journal);
+      const diagnostics = new DiagnosticService(
+        db,
+        ops,
+        resources,
+        connections,
+        async (_req, _sig, emit) => {
+          await emit({ type: "dns", sampledAt: Date.now(), elapsedMs: 1, ok: true, metrics: {} });
+        },
+        async () => ({ ok: true, output: "{}" }),
+      );
+      const second = diagnostics.run({ kind: "reachability", vantage: "server", target: "https://example.com" }, "owner");
+      await Bun.sleep(50);
+      expect(ops.get(second.id).status).toBe("completed");
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("RuleSetService.refresh(false) and ApplicationUpdateService.refresh() retry after transient failure", async () => {
+    const { db, dir, cleanup } = tempDb();
+    try {
+      const journal = new JournalService(db);
+      // Seed an active version with recent checkedAt AND non-null lastError: refresh(false) must NOT skip.
+      const activeVersion = "20270101-abc";
+      const origDir = config.rulesetDir;
+      const versionDir = join(dir, "rulesets", activeVersion);
+      await Bun.write(join(versionDir, "geosite.dat"), new Uint8Array([0x0a, 0x00]));
+      await Bun.write(join(versionDir, "geosite", "ru.srs"), new Uint8Array([0x53, 0x52, 0x53, 0x01, 0, 0, 0, 0]));
+      (config as { rulesetDir: string }).rulesetDir = join(dir, "rulesets");
+      try {
+        let updateCalls = 0;
+        const rulesets = new RuleSetService(db, journal, {
+          fetch: (async () => {
+            updateCalls += 1;
+            throw new Error("simulated network retry");
+          }) as unknown as typeof fetch,
+        });
+        db.setSetting("rulesets", {
+          status: "ready",
+          activeVersion,
+          checkedAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          lastError: "transient github outage",
+          codes: { geosite: ["ru"], geoip: [] },
+          sources: {},
+        });
+        await rulesets.refresh(false);
+        expect(updateCalls).toBeGreaterThan(0);
+      } finally {
+        (config as { rulesetDir: string }).rulesetDir = origDir;
+      }
+
+      // ApplicationUpdateService.refresh() must retry when stored status is 'failed' with recent checkedAt.
+      let updateCheckCalls = 0;
+      const updates = new ApplicationUpdateService(db, {
+        current: config.version,
+        demo: false,
+        dataDir: dir,
+        fetch: (async () => {
+          updateCheckCalls += 1;
+          return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+        }) as unknown as typeof fetch,
+      });
+      db.setSetting("application_update", {
+        status: "failed",
+        channel: "stable",
+        current: config.version,
+        latest: null,
+        available: false,
+        ready: false,
+        checkedAt: new Date().toISOString(),
+        publishedAt: null,
+        size: null,
+        notes: [],
+        error: "HTTP 503",
+        release: null,
+      });
+      await updates.refresh("test");
+      expect(updateCheckCalls).toBe(1);
+      expect(updates.state().status).toBe("current");
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("Xray and Mihomo template validators reject private-egress bypasses", () => {
+    const xrayBase = JSON.parse(defaultEngineTemplates.xray);
+    expect(validateTemplate("xray", JSON.stringify(xrayBase)).valid).toBe(true);
+
+    // Narrowing key (sourcePort) on Xray private-IP block rule must be rejected.
+    const narrowed = structuredClone(xrayBase);
+    const privRule = narrowed.routing.rules.find((r: Record<string, unknown>) => Array.isArray(r.ip) && r.outboundTag === "block");
+    privRule.sourcePort = "1";
+    expect(validateTemplate("xray", JSON.stringify(narrowed)).valid).toBe(false);
+
+    // Missing or AsIs domainStrategy in Xray must be rejected.
+    const asIs = structuredClone(xrayBase);
+    asIs.routing.domainStrategy = "AsIs";
+    expect(validateTemplate("xray", JSON.stringify(asIs)).valid).toBe(false);
+
+    // Non-block catch-all (balancerTag) or permissive TCP rule placed before private block rules must be rejected.
+    const balancerFirst = structuredClone(xrayBase);
+    balancerFirst.routing.rules.unshift({ type: "field", network: "tcp,udp", balancerTag: "pool" });
+    expect(validateTemplate("xray", JSON.stringify(balancerFirst)).valid).toBe(false);
+
+    const tcpFirst = structuredClone(xrayBase);
+    tcpFirst.routing.rules.unshift({ type: "field", network: "tcp", outboundTag: "direct" });
+    expect(validateTemplate("xray", JSON.stringify(tcpFirst)).valid).toBe(false);
+
+    // Xray domain rule under IPIfNonMatch (pass-1 bypass) must be rejected unless IPOnDemand.
+    const domainAllow = structuredClone(xrayBase);
+    domainAllow.routing.rules.push({ type: "field", domain: ["regexp:.*"], outboundTag: "direct" });
+    expect(validateTemplate("xray", JSON.stringify(domainAllow)).valid).toBe(false);
+    domainAllow.routing.domainStrategy = "IPOnDemand";
+    expect(validateTemplate("xray", JSON.stringify(domainAllow)).valid).toBe(true);
+
+    // Mihomo private-IP server rules with ,no-resolve or prepended permissive rule must be rejected.
+    const mihomoNoResolve = defaultEngineTemplates.mihomo.replace(
+      "IP-CIDR,127.0.0.0/8,REJECT",
+      "IP-CIDR,127.0.0.0/8,REJECT,no-resolve",
+    );
+    expect(validateTemplate("mihomo", mihomoNoResolve).valid).toBe(false);
+    const mihomoPrepend = defaultEngineTemplates.mihomo.replace(
+      "rules:\n",
+      "rules:\n  - IP-CIDR,127.0.0.0/8,DIRECT\n",
+    );
+    expect(validateTemplate("mihomo", mihomoPrepend).valid).toBe(false);
+
+    // Hysteria prepended permissive rule or custom outbound catch-all must be rejected.
+    const hy2Prepend = defaultEngineTemplates.hysteria.replace(
+      "  inline:\n",
+      "  inline:\n    - direct(127.0.0.0/8)\n",
+    );
+    expect(validateTemplate("hysteria", hy2Prepend).valid).toBe(false);
+
+    // sing-box prepended permissive route rule before ip_is_private reject must be rejected.
+    const singPrepend = JSON.parse(defaultEngineTemplates["sing-box"]);
+    singPrepend.route.rules.unshift({ ip_cidr: ["127.0.0.0/8"], action: "route", outbound: "direct" });
+    expect(validateTemplate("sing-box", JSON.stringify(singPrepend)).valid).toBe(false);
+  });
+
+  test("Trailing-dot FQDNs, raw /index.html, json no-store, legacy sing-box hop_interval_max, geosite_empty {code}, and Rules Server demo/CT guards", async () => {
+    // 1. Trailing-dot localhost/.local/.internal rejection.
+    expect(isPublicHttpsUrl("https://localhost./")).toBe(false);
+    expect(isPublicHttpsUrl("https://a.localhost./")).toBe(false);
+    expect(isPublicHttpsUrl("https://host.local./")).toBe(false);
+    expect(isPublicHttpsUrl("https://metadata.google.internal./")).toBe(false);
+    expect(isPublicHttpsUrl("https://example.com/")).toBe(true);
+    expect(isValidSubscriptionUrl("https://localhost./", { allowLocal: false })).toBe(false);
+    expect(isValidSubscriptionUrl("https://localhost./", { allowLocal: true })).toBe(true);
+
+    // 2. Raw /index.html and /.%2findex.html must return 404, and json() defaults to Cache-Control: no-store.
+    for (const rawUrl of ["https://example.test/index.html", "https://example.test/.%2findex.html", "https://example.test/%2e%2findex.html"]) {
+      const u = new URL(rawUrl);
+      const res = await staticResponse(new Request(u), u, "en");
+      expect(res.status).toBe(404);
+    }
+    const jsonRes = jsonResponse({ ok: true });
+    expect(jsonRes.headers.get("cache-control")).toBe("no-store");
+
+    // 3. Legacy sing-box omits hop_interval_max, sing-box-modern keeps it.
+    const hy2Method: ConnectionMethod = {
+      id: "hy2-hop",
+      name: "Hysteria Hop",
+      engine: "hysteria",
+      protocol: "hysteria2",
+      enabled: true,
+      updatedAt: 0,
+      settings: { port: 443, hopPorts: "20000-20099", minHopInterval: 20, maxHopInterval: 60 },
+    };
+    const fakeCreds: ConnectionCredential = {
+      connectionId: "conn-1",
+      generation: 1,
+      hysteria: { id: "conn-1.1", password: "secret-password-1234" },
+      xray: { id: "11111111-1111-4111-8111-111111111111", email: "conn-1.1@outpost.local" },
+    };
+    const endpoint = { connection: { name: "Test", serial: 1 }, server: "198.51.100.1", serverName: "vpn.example", credentials: fakeCreds };
+    const legacyOut = singBoxOutbound(hy2Method, endpoint, { modern: false }) as Record<string, unknown>;
+    const modernOut = singBoxOutbound(hy2Method, endpoint, { modern: true }) as Record<string, unknown>;
+    expect(legacyOut.hop_interval).toBe("20s");
+    expect(legacyOut.hop_interval_max).toBeUndefined();
+    expect(modernOut.hop_interval_max).toBe("60s");
+
+    // 4. geosite_empty formats {code} cleanly.
+    expect(formatServerCode("ruleset.geosite_empty", "en", { code: "youtube" })).toContain("youtube");
+    expect(formatServerCode("ruleset.geosite_empty", "en", { code: "youtube" })).not.toContain("{code}");
+
+    // 5. Rules Server demo mode rejects POST /api/auth/invites symmetrically and rejects non-JSON Content-Type on cookie mutations.
+    const rulesDir = mkdtempSync(join(tmpdir(), "outpost-rules-w5-"));
+    const rdb = new RulesDatabase(join(rulesDir, "rules.sqlite"));
+    try {
+      const rAuth = new RulesAuth(rdb, { rpName: "Outpost Rules", rpID: "localhost", origin: "http://localhost:4329", basePath: "" });
+      const rStore = new RulesStore(rdb);
+      const demoHandler = createRulesHandler(rAuth, rStore, { origin: "http://localhost:4329", basePath: "", demo: true, version: config.version });
+      const createInv = await demoHandler(new Request("http://localhost:4329/api/auth/invites", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "http://localhost:4329" },
+        body: JSON.stringify({ label: "Test" }),
+      }));
+      expect(createInv.status).toBe(403);
+      const badCt = await demoHandler(new Request("http://localhost:4329/api/rules/discard", {
+        method: "POST",
+        headers: { "content-type": "text/plain", origin: "http://localhost:4329" },
+      }));
+      expect(badCt.status).toBe(415);
+      const rulesUi = renderUi({ basePath: "/rules", demo: false, version: config.version });
+      expect(rulesUi).toContain("state.auth.authenticated && !state.rules");
+    } finally {
+      rdb.close();
+      rmSync(rulesDir, { recursive: true, force: true });
     }
   });
 });

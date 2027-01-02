@@ -137,8 +137,11 @@ tag outpost-ruleset-banner
 		return if busy
 		busy = true
 		error = null
+		const runEpoch = store.epoch
 		try
-			store.data.system.rulesets = await store.api('POST', '/api/v1/rulesets/refresh')
+			const updated = await store.api('POST', '/api/v1/rulesets/refresh')
+			if store.data and store.epoch == runEpoch
+				store.data.system.rulesets = updated
 		catch issue
 			error = issue.message
 		finally
@@ -267,7 +270,8 @@ tag outpost-route-subscription
 		error = null
 		try
 			const data = await store.api('POST', '/api/v1/routes/subscription/refresh')
-			apply(data)
+			state = data
+			apply(data) unless editing or saving
 			await store.load!
 		catch issue
 			error = issue.message

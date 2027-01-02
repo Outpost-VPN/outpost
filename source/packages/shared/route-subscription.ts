@@ -211,7 +211,7 @@ export function isValidSubscriptionUrl(value: string, options?: { allowLocal?: b
   try {
     const parsed = new URL(trimmed);
     if (parsed.username || parsed.password || parsed.hash) return false;
-    const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    const host = parsed.hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
     const isLocal = host === "127.0.0.1" || host === "localhost" || host === "::1";
     if (parsed.protocol === "https:") return allowLocal || !isLocal;
     return parsed.protocol === "http:" && allowLocal && isLocal;

@@ -145,7 +145,7 @@ export class RuleSetService {
   async refresh(force = false) {
     if (this.refreshing) return this.refreshing;
     const current = this.state();
-    if (!force && current.status === "ready" && Boolean(current.activeVersion) && this.installedComplete(current)
+    if (!force && !current.lastError && current.status === "ready" && Boolean(current.activeVersion) && this.installedComplete(current)
       && current.checkedAt && Date.now() - Date.parse(current.checkedAt) < config.rulesetCheckHours * 60 * 60 * 1000) {
       try {
         this.prepare(this.activeRoutes())();
@@ -323,7 +323,7 @@ export class RuleSetService {
     for (const code of missing) {
       const domains = loaded.get(code);
       if (!domains?.length) {
-        throw new ServiceError(503, `GeoSite-категория ${code} не содержит доменных правил`, { code, version }, "ruleset.geosite_empty");
+        throw new ServiceError(503, `GeoSite-категория ${code} не содержит доменных правил`, { code, version }, "ruleset.geosite_empty", { code });
       }
       sites.set(code, domains);
     }

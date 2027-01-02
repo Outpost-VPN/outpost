@@ -95,20 +95,20 @@ export const hysteriaDriver: EngineDriver = {
     }
     const rules = nestedArray(parsed, "acl", "inline").map((rule) => typeof rule === "string" ? rule.trim() : "");
     const normalizedRules = rules.map(normalizeAclRule);
-    const catchAllIndex = normalizedRules.findIndex((rule) => /^(?:direct|proxy)\((?:all|0\.0\.0\.0\/0|::\/0)(?:,|\))/.test(rule));
+    const firstNonReject = normalizedRules.findIndex((rule) => !rule.startsWith("reject("));
     const rejectIndex = normalizedRules.indexOf("reject(all,udp/443)");
     if (rejectIndex < 0) {
       errors.push("Системное правило reject(all, udp/443) нельзя удалить");
-    } else if (catchAllIndex >= 0 && catchAllIndex < rejectIndex) {
-      errors.push("Системное правило reject(all, udp/443) должно идти до общего правила");
+    } else if (firstNonReject >= 0 && firstNonReject < rejectIndex) {
+      errors.push("Системное правило reject(all, udp/443) должно идти до разрешающих правил");
     }
     const missingPrivate = requiredPrivateCidrs.filter((cidr) => {
       const expected = `reject(${cidr.toLowerCase()})`;
       const idx = normalizedRules.indexOf(expected);
-      return idx < 0 || (catchAllIndex >= 0 && idx > catchAllIndex);
+      return idx < 0 || (firstNonReject >= 0 && idx > firstNonReject);
     });
     if (missingPrivate.length > 0) {
-      errors.push(`Системные правила блокировки локальных сетей должны идти до общего правила: ${missingPrivate.join(", ")}`);
+      errors.push(`Системные правила блокировки локальных сетей должны идти до разрешающих правил: ${missingPrivate.join(", ")}`);
     }
     return errors;
   },
@@ -194,34 +194,42 @@ export const xrayDriver: EngineDriver = {
     }
     const outbounds = nestedArray(parsed, "outbounds");
     const rules = nestedArray(parsed, "routing", "rules");
+    const domainStrategy = nestedValue(parsed, "routing", "domainStrategy");
+    const hasNonBlockDomainRule = rules.some((item) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+      const rule = item as Record<string, unknown>;
+      return rule.outboundTag !== "block" && rule.domain !== undefined;
+    });
+    if (hasNonBlockDomainRule && domainStrategy !== "IPOnDemand") {
+      errors.push("При наличии доменных разрешающих правил routing.domainStrategy в Xray должен быть IPOnDemand");
+    } else if (domainStrategy !== "IPIfNonMatch" && domainStrategy !== "IPOnDemand") {
+      errors.push("routing.domainStrategy в Xray должен быть IPIfNonMatch или IPOnDemand для блокировки локальных сетей");
+    }
     if (!outbounds.some((item) => matches(item, { protocol: "blackhole", tag: "block" }))) {
       errors.push("Системный outbound block нельзя удалить или изменить");
     }
-    const xrayCatchAllIndex = rules.findIndex((item) => {
-      if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+    const firstNonBlockIndex = rules.findIndex((item) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return true;
       const rule = item as Record<string, unknown>;
-      const allowed = ["type", "network", "outboundTag", "balancerTag", "ruleTag"];
-      return rule.type === "field"
-        && rule.outboundTag === "direct"
-        && Object.keys(rule).every((key) => allowed.includes(key))
-        && (rule.network === undefined || /^(?:tcp,udp|udp,tcp)$/i.test(String(rule.network).trim()));
+      return rule.type !== "field" || rule.outboundTag !== "block" || rule.balancerTag !== undefined;
     });
     const blockedPrivateCidrs = new Set<string>();
+    const allowedPrivateKeys = ["type", "ip", "network", "outboundTag", "ruleTag"];
     for (let i = 0; i < rules.length; i += 1) {
-      if (xrayCatchAllIndex >= 0 && i >= xrayCatchAllIndex) break;
+      if (firstNonBlockIndex >= 0 && i >= firstNonBlockIndex) break;
       const item = rules[i];
       if (!item || typeof item !== "object" || Array.isArray(item)) continue;
       const rule = item as Record<string, unknown>;
       if (rule.type !== "field" || rule.outboundTag !== "block" || !Array.isArray(rule.ip)) continue;
       if (rule.network !== undefined && !/^(?:tcp,udp|udp,tcp)$/i.test(String(rule.network).trim())) continue;
-      if (rule.port !== undefined || rule.domain !== undefined || rule.inboundTag !== undefined || rule.protocol !== undefined || rule.source !== undefined || rule.user !== undefined) continue;
+      if (!Object.keys(rule).every((key) => allowedPrivateKeys.includes(key))) continue;
       for (const entry of rule.ip) {
         if (typeof entry === "string") blockedPrivateCidrs.add(entry.trim().toLowerCase());
       }
     }
     const missingPrivate = requiredPrivateCidrs.filter((cidr) => !blockedPrivateCidrs.has(cidr.toLowerCase()));
     if (missingPrivate.length > 0) {
-      errors.push(`Системные правила блокировки локальных сетей должны идти до общего правила: ${missingPrivate.join(", ")}`);
+      errors.push(`Системные правила блокировки локальных сетей должны идти до разрешающих правил: ${missingPrivate.join(", ")}`);
     }
     const udpIndex = rules.findIndex((item) => {
       if (!item || typeof item !== "object" || Array.isArray(item)) return false;
@@ -235,8 +243,8 @@ export const xrayDriver: EngineDriver = {
     });
     if (udpIndex < 0) {
       errors.push("Системное правило блокировки UDP/443 нельзя удалить или изменить");
-    } else if (xrayCatchAllIndex >= 0 && xrayCatchAllIndex < udpIndex) {
-      errors.push("Системное правило блокировки UDP/443 должно идти до общего правила");
+    } else if (firstNonBlockIndex >= 0 && firstNonBlockIndex < udpIndex) {
+      errors.push("Системное правило блокировки UDP/443 должно идти до разрешающих правил");
     }
     return errors;
   },
@@ -288,21 +296,21 @@ export const mihomoDriver: EngineDriver = {
     const errors: string[] = [];
     const rules = nestedArray(parsed, "rules");
     const normalizedRules = rules.map((rule) => typeof rule === "string" ? normalizeAclRule(rule) : "");
+    const firstNonReject = normalizedRules.findIndex((rule) => !rule.endsWith(",reject") && !rule.endsWith(",reject-drop"));
     const udpIndex = normalizedRules.indexOf("and,((network,udp),(dst-port,443)),reject");
-    const matchIndex = normalizedRules.findIndex((rule) => rule.startsWith("match,"));
     if (udpIndex < 0) {
       errors.push("Системное правило блокировки UDP/443 нельзя удалить");
-    } else if (matchIndex >= 0 && matchIndex < udpIndex) {
-      errors.push("Системное правило блокировки UDP/443 должно идти до MATCH");
+    } else if (firstNonReject >= 0 && firstNonReject < udpIndex) {
+      errors.push("Системное правило блокировки UDP/443 должно идти до разрешающих правил");
     }
     const missingPrivate = requiredPrivateCidrs.filter((cidr) => {
       const ruleType = cidr.includes(":") ? "ip-cidr6" : "ip-cidr";
       const expected = `${ruleType},${cidr.toLowerCase()},reject`;
-      const idx = normalizedRules.findIndex((rule) => rule === expected || rule === `${expected},no-resolve`);
-      return idx < 0 || (matchIndex >= 0 && idx > matchIndex);
+      const idx = normalizedRules.findIndex((rule) => rule === expected);
+      return idx < 0 || (firstNonReject >= 0 && idx > firstNonReject);
     });
     if (missingPrivate.length > 0) {
-      errors.push(`Системные правила блокировки локальных сетей должны идти до MATCH: ${missingPrivate.join(", ")}`);
+      errors.push(`Системные правила блокировки локальных сетей должны идти до разрешающих правил: ${missingPrivate.join(", ")}`);
     }
     const value = parsed as Record<string, unknown>;
     if (
@@ -390,12 +398,10 @@ export const singBoxDriver: EngineDriver = {
       }
     }
     const routeRules = nestedArray(parsed, "route", "rules");
-    const catchAllIndex = routeRules.findIndex((item) => {
-      if (!item || typeof item !== "object" || Array.isArray(item)) return false;
-      const rule = item as Record<string, unknown>;
-      const allowed = ["action", "outbound", "method", "no_drop"];
-      return (rule.action === "route" || rule.action === "reject")
-        && Object.keys(rule).every((key) => allowed.includes(key));
+    const firstNonSystemIndex = routeRules.findIndex((item) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return true;
+      const action = (item as Record<string, unknown>).action;
+      return action !== "reject" && action !== "sniff" && action !== "resolve";
     });
     const privateIndex = routeRules.findIndex((item) => {
       if (!item || typeof item !== "object" || Array.isArray(item)) return false;
@@ -407,8 +413,8 @@ export const singBoxDriver: EngineDriver = {
     });
     if (privateIndex < 0) {
       errors.push("Системное правило блокировки локальных сетей нельзя удалить");
-    } else if (catchAllIndex >= 0 && catchAllIndex < privateIndex) {
-      errors.push("Системное правило блокировки локальных сетей должно идти до общего правила");
+    } else if (firstNonSystemIndex >= 0 && firstNonSystemIndex < privateIndex) {
+      errors.push("Системное правило блокировки локальных сетей должно идти до разрешающих правил");
     }
     const udpIndex = routeRules.findIndex((item) => {
       if (!item || typeof item !== "object" || Array.isArray(item)) return false;
@@ -421,8 +427,8 @@ export const singBoxDriver: EngineDriver = {
     });
     if (udpIndex < 0) {
       errors.push("Системное правило блокировки UDP/443 нельзя удалить");
-    } else if (catchAllIndex >= 0 && catchAllIndex < udpIndex) {
-      errors.push("Системное правило блокировки UDP/443 должно идти до общего правила");
+    } else if (firstNonSystemIndex >= 0 && firstNonSystemIndex < udpIndex) {
+      errors.push("Системное правило блокировки UDP/443 должно идти до разрешающих правил");
     }
     return errors;
   },

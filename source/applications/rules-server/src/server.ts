@@ -205,6 +205,10 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
         : rawPrincipal;
       if (method !== "GET" && method !== "HEAD" && principal?.kind === "session") {
         verifySameOrigin(request, origin);
+        const rawCt = request.headers.get("content-type")?.trim() ?? "";
+        if (rawCt && rawCt.split(";")[0]!.trim().toLowerCase() !== "application/json") {
+          throw new RulesError(415, "Ожидался Content-Type: application/json");
+        }
       }
 
       if (path === "/api/auth/state" && method === "GET") {
@@ -260,7 +264,8 @@ export function createRulesHandler(auth: RulesAuth, rules: RulesStore, opts: Rul
         return json(auth.deletePasskey(decodeParam(path.slice("/api/auth/passkeys/".length))));
       }
       if (path === "/api/auth/invites" && method === "POST") {
-        requirePrincipal(principal, undefined, true);
+        const p = requirePrincipal(principal, undefined, true);
+        if (p.id === "demo") throw new RulesError(403, "Управление приглашениями недоступно в демо-режиме");
         const body = z.object({ label: z.string() }).parse(await readJson(request));
         return json(auth.createInvite(body.label), 201);
       }

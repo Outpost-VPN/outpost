@@ -474,7 +474,7 @@ func ApplyUpdate(ctx context.Context, archive, signature, expectedVersion, opera
 
 	// Keep current plus two previous immutable releases and five latest DB snapshots.
 	pruneOldestDirs(ReleasesDir, 2, next)
-	pruneOldestFiles(SnapshotsDir, ".sqlite", 5)
+	_ = PruneFilesBeneath(SnapshotsDir, ".sqlite", 5)
 	if archiveInIncoming {
 		_ = RemoveBeneath(IncomingDir, archive)
 	} else {
@@ -742,31 +742,5 @@ func pruneOldestDirs(root string, keep int, active string) {
 	sort.Slice(dirs, func(i, j int) bool { return dirs[i].modTime.After(dirs[j].modTime) })
 	for i := keep; i < len(dirs); i++ {
 		_ = os.RemoveAll(dirs[i].path)
-	}
-}
-
-func pruneOldestFiles(root, suffix string, keep int) {
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return
-	}
-	type item struct {
-		path    string
-		modTime time.Time
-	}
-	var files []item
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), suffix) {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		files = append(files, item{path: filepath.Join(root, e.Name()), modTime: info.ModTime()})
-	}
-	sort.Slice(files, func(i, j int) bool { return files[i].modTime.After(files[j].modTime) })
-	for i := keep; i < len(files); i++ {
-		_ = os.Remove(files[i].path)
 	}
 }

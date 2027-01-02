@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestOpenRegularAndRemoveBeneathRejectSymlinks(t *testing.T) {
@@ -107,5 +108,63 @@ func TestWriteEphemeralValidationTLS(t *testing.T) {
 		if err != nil || len(data) == 0 {
 			t.Fatalf("missing generated %s: %v", name, err)
 		}
+	}
+}
+
+func TestPruneFilesBeneathRejectsSymlinksAndKeepsNewest(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	outsideSecret := filepath.Join(outside, "keep.sqlite")
+	if err := os.WriteFile(outsideSecret, []byte("outside"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create 4 regular .sqlite files with staggered mtimes plus a symlink and non-matching file.
+	base := time.Now().Add(-10 * time.Minute)
+	names := []string{"old1.sqlite", "old2.sqlite", "new1.sqlite", "new2.sqlite"}
+	for i, name := range names {
+		p := filepath.Join(root, name)
+		if err := os.WriteFile(p, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+		mt := base.Add(time.Duration(i) * time.Minute)
+		if err := os.Chtimes(p, mt, mt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideSecret, filepath.Join(root, "link.sqlite")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := PruneFilesBeneath(root, ".sqlite", 2); err != nil {
+		t.Fatalf("PruneFilesBeneath failed: %v", err)
+	}
+	for _, removed := range []string{"old1.sqlite", "old2.sqlite"} {
+		if _, err := os.Stat(filepath.Join(root, removed)); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be pruned", removed)
+		}
+	}
+	for _, kept := range []string{"new1.sqlite", "new2.sqlite", "notes.txt"} {
+		if _, err := os.Stat(filepath.Join(root, kept)); err != nil {
+			t.Fatalf("expected %s to remain: %v", kept, err)
+		}
+	}
+	if _, err := os.Stat(outsideSecret); err != nil {
+		t.Fatalf("outside secret was touched: %v", err)
+	}
+
+	// Symlinked root directory MUST be rejected without touching target files.
+	symRoot := filepath.Join(t.TempDir(), "snapshots")
+	if err := os.Symlink(outside, symRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := PruneFilesBeneath(symRoot, ".sqlite", 0); err == nil {
+		t.Fatal("PruneFilesBeneath accepted symlinked root")
+	}
+	if _, err := os.Stat(outsideSecret); err != nil {
+		t.Fatalf("outside secret was deleted via symlinked root: %v", err)
 	}
 }

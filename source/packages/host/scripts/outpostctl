@@ -9,17 +9,58 @@ set +a
 if [ "$(id -u)" -eq 0 ]; then
   case "${1:-}" in
     bootstrap-reset|migrate|reconcile-runtime|reconcile-engine-presets|engine-nat-redirects)
-      has_database=0
+      data_dir="${OUTPOST_DATA_DIR:-/var/lib/outpost}"
+      data_dir="${data_dir%/}"
+      resolved_data_dir="$data_dir"
+      if command -v readlink >/dev/null 2>&1; then
+        resolved_data_dir="$(readlink -m -- "$data_dir" 2>/dev/null || printf '%s' "$data_dir")"
+      fi
+      resolved_data_dir="${resolved_data_dir%/}"
+      db_arg=""
+      expect_db=0
       for arg in "$@"; do
+        if [ "$expect_db" -eq 1 ]; then
+          expect_db=0
+          case "$arg" in
+            --*)
+              # Match cli.ts option(): a following flag is not treated as the --database value.
+              ;;
+            *)
+              db_arg="$arg"
+              break
+              ;;
+          esac
+        fi
         case "$arg" in
-          --database|--database=*)
-            has_database=1
+          --database)
+            expect_db=1
+            ;;
+          --database=*)
+            db_arg="${arg#--database=}"
             break
             ;;
         esac
       done
-      if [ "$has_database" -eq 0 ] && id -u outpost >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then
-        exec runuser -u outpost -m -- env HOME=/var/lib/outpost USER=outpost LOGNAME=outpost /opt/outpost/current/bin/outpost "$@"
+      if [ -z "$db_arg" ] && [ -n "${OUTPOST_DATABASE:-}" ]; then
+        db_arg="$OUTPOST_DATABASE"
+      fi
+      drop_privs=1
+      if [ -n "$db_arg" ]; then
+        resolved_db="$db_arg"
+        if command -v readlink >/dev/null 2>&1; then
+          resolved_db="$(readlink -m -- "$db_arg" 2>/dev/null || printf '%s' "$db_arg")"
+        fi
+        case "$resolved_db" in
+          "${resolved_data_dir}"|"${resolved_data_dir}"/*|"${data_dir}"|"${data_dir}"/*)
+            drop_privs=1
+            ;;
+          *)
+            drop_privs=0
+            ;;
+        esac
+      fi
+      if [ "$drop_privs" -eq 1 ] && id -u outpost >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then
+        exec runuser -u outpost -m -- env HOME="$data_dir" USER=outpost LOGNAME=outpost /opt/outpost/current/bin/outpost "$@"
       fi
       ;;
   esac

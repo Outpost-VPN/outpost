@@ -117,7 +117,7 @@ export class ApplicationUpdateService {
   async refresh(actor = "update-checker") {
     const current = this.state();
     if (this.demo || this.preparing || current.ready || this.isApplying()) return current;
-    if (current.status !== "preparing" && current.checkedAt && Date.now() - Date.parse(current.checkedAt) < config.updateCheckHours * 60 * 60 * 1_000) return current;
+    if (current.status !== "preparing" && current.status !== "failed" && !current.error && current.checkedAt && Date.now() - Date.parse(current.checkedAt) < config.updateCheckHours * 60 * 60 * 1_000) return current;
     return this.check(actor);
   }
 

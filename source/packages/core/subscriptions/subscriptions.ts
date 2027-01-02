@@ -141,7 +141,8 @@ export const singBoxRenderer: SubscriptionRenderer = {
     const network = context.network ?? networkDefaults;
     const rules = context.routes.filter(enabled);
     const sets = singBoxSets(rules);
-    const transports = subscriptionMethods(context, "sing-box").map((method) => singBoxOutbound(method, clientEndpoint(context)));
+    const modern = context.clientProfile === "sing-box-modern";
+    const transports = subscriptionMethods(context, "sing-box").map((method) => singBoxOutbound(method, clientEndpoint(context), { modern }));
     const finalAction = catchAll(rules);
     const dnsRules = singBoxDnsRules(rules);
     const profile = {

@@ -141,10 +141,10 @@ export async function runProbes(request: DiagnosticRequest, signal: AbortSignal,
     measurementPath: request.vantage === "server" ? "server-to-origin" : options.socksPort ? "client-via-vpn-to-origin" : "client-to-origin"}});
   const stage = async (type: DiagnosticStage["type"], run: () => Promise<Pick<DiagnosticStage, "ok" | "code" | "metrics">>, attempt?: number) => {
     signal.throwIfAborted();
-    const sampledAt = Date.now();
+    const sampledAt = Date.now(), started = performance.now();
     let result: Pick<DiagnosticStage, "ok" | "code" | "metrics">;
     try {result = await run();} catch (error) {signal.throwIfAborted(); result = {ok: false, code: failureCode(error), metrics: type === "icmp" ? {icmpLossPercent: null, sent: null, received: null} : {}};}
-    await publish({type, sampledAt, elapsedMs: Date.now() - sampledAt, ...result, ...(attempt ? {attempt} : {})});
+    await publish({type, sampledAt, elapsedMs: Math.max(0, Math.round(performance.now() - started)), ...result, ...(attempt ? {attempt} : {})});
     return result.ok;
   };
   let target: ProbeTarget | undefined;
@@ -156,7 +156,7 @@ export async function runProbes(request: DiagnosticRequest, signal: AbortSignal,
   }
   if (request.kind === "reachability") {
     if (options.interface) {
-      const sampledAt = Date.now();
+      const sampledAt = Date.now(), started = performance.now();
       let result: Pick<DiagnosticStage, "ok" | "code" | "metrics">;
       try {
         result = await transfer(target, request, "http", signal, options);
@@ -171,7 +171,7 @@ export async function runProbes(request: DiagnosticRequest, signal: AbortSignal,
         await publish({type: "tls", sampledAt, elapsedMs: Number(result.metrics.tlsMs ?? 0), ok: tls, code: tls ? "connected" : result.code, metrics: {}});
         if (!tls) return;
       }
-      await publish({type: "http", sampledAt, elapsedMs: Date.now() - sampledAt, ...result});
+      await publish({type: "http", sampledAt, elapsedMs: Math.max(0, Math.round(performance.now() - started)), ...result});
       return;
     }
     if (!await stage("tcp", () => socketProbe(target!, false, signal).then(v => ({...v, metrics: {}})))) return;

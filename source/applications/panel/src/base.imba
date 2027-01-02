@@ -62,7 +62,10 @@ global css html
 		direction: ltr
 		unicode-bidi: isolate
 
-	&[dir="rtl"] pre, &[dir="rtl"] .cm-editor, &[dir="rtl"] input[type="url"]
+	&[dir="rtl"] code, &[dir="rtl"] .mono, &[dir="rtl"] .technical
+		text-align: right
+
+	&[dir="rtl"] pre, &[dir="rtl"] .cm-editor, &[dir="rtl"] input[type="url"], &[dir="rtl"] input.technical
 		text-align: left
 
 	&[dir="rtl"] outpost-home-traffic .chart-dates span, &[dir="rtl"] outpost-home-traffic .chart-scale span

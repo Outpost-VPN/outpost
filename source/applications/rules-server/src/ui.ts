@@ -10,7 +10,7 @@ function inlineJson(value: unknown): string {
 
 export function renderUi(opts: UiOptions = {}): string {
   const basePath = (opts.basePath ?? "").replace(/\/+$/, "");
-  const version = opts.version ?? "2.2.1";
+  const version = opts.version ?? "2.2.2";
   const demo = Boolean(opts.demo);
 
   return `<!doctype html>
@@ -305,9 +305,10 @@ function serializeAuth(c) {
     clientExtensionResults: c.getClientExtensionResults(), authenticatorAttachment: c.authenticatorAttachment || undefined };
 }
 async function api(method, path, body) {
+  const headers = (method !== 'GET' && method !== 'HEAD') ? { 'content-type': 'application/json' } : {};
   const r = await fetch(BASE + path, {
     method,
-    headers: body !== undefined ? { 'content-type': 'application/json' } : {},
+    headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const data = await r.json().catch(() => ({}));
@@ -338,8 +339,9 @@ function setSecret(title, value) {
 }
 
 async function loadAll() {
-  state.auth = await api('GET', '/api/auth/state');
-  if (!state.auth.authenticated) {
+  const auth = await api('GET', '/api/auth/state');
+  if (!auth.authenticated) {
+    state.auth = auth;
     state.rules = null; state.revisions = []; state.feeds = []; state.passkeys = []; state.tokens = []; state.invitations = [];
     state.secret = null; state.err = null; state.msg = null;
     return render();
@@ -352,6 +354,7 @@ async function loadAll() {
     api('GET', '/api/auth/tokens'),
     api('GET', '/api/auth/invitations'),
   ]);
+  state.auth = auth;
   state.rules = rules; state.revisions = rev.revisions; state.feeds = feeds.feeds;
   state.passkeys = passkeys.passkeys; state.tokens = tokens.tokens; state.invitations = invitations.invitations;
   render();
@@ -627,7 +630,7 @@ function bindAlertClose() {
 }
 
 function render() {
-  if (!state.auth) {
+  if (!state.auth || (state.auth.authenticated && !state.rules)) {
     if (state.err) {
       app.innerHTML = '<div class="auth-wrap"><div class="auth-card">' +
         '<div class="brand"><div class="brand-mark">' + ICONS.logo + '</div><div class="brand-copy"><strong>Outpost Rules</strong><small>Версия ' + esc(VERSION) + '</small></div></div>' +

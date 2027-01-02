@@ -22,6 +22,13 @@ tag outpost-engine-row
 	engine = null
 	busy = null
 	error = null
+	active = false
+
+	def mount
+		active = true
+
+	def unmount
+		active = false
 
 	get working?
 		engineRunning(store.data.system.services, engine.id)
@@ -55,16 +62,18 @@ tag outpost-engine-row
 		return if busy
 		busy = 'preview'
 		error = null
+		const runEpoch = store.epoch
 		try
 			const confirmation = await store.api('POST', '/api/v1/operations/preview', {action: action, payload: payload})
+			return unless active and store.epoch == runEpoch and store.data
 			store.selected = {payload: payload}
 			store.confirmation = confirmation
 			store.open('confirm')
 		catch issue
-			error = issue.message
+			error = issue.message if active and store.epoch == runEpoch
 		finally
 			busy = null
-			imba.commit!
+			imba.commit! if active
 
 	def update
 		return unless engine.available
@@ -83,9 +92,10 @@ tag outpost-engine-row
 				else
 					<span.state.missing> t('engines.not_installed')
 			<div.version>
-				<span> engine.installed or engine.desired
-				if engine.installed and engine.available
-					<strong> "→ {engine.desired}"
+				<span.version-range dir="ltr">
+					<span> engine.installed or engine.desired
+					if engine.installed and engine.available
+						<strong> " → {engine.desired}"
 				<button.icon-button.small type="button" disabled=!!busy @click=check title=checktip aria-label=t('engines.check_one', {engine: engine.name})>
 					<outpost-icon name=(busy == 'check' ? 'spinner-gap' : 'arrows-clockwise') .spinning=(busy == 'check')>
 				if engine.available

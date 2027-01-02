@@ -407,22 +407,14 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 		return "", nil
 	}
 
-	backupPath := targetPath + ".previous"
+	backupPath := filepath.Join(stageDir, "previous")
 	hadTarget := false
 	if FileExists(targetPath) {
 		hadTarget = true
-		if err := copyFileRaw(targetPath, backupPath, 0640); err != nil {
+		if err := copyFileRaw(targetPath, backupPath, 0600); err != nil {
 			return "", err
 		}
-		if gid, err := LookupGroupGID("outpost"); err == nil {
-			_ = os.Chown(backupPath, 0, gid)
-		}
 	}
-	defer func() {
-		if hadTarget {
-			_ = os.Remove(backupPath)
-		}
-	}()
 	wasActive := IsServiceActive(ctx, service)
 
 	restore := func() {
@@ -430,9 +422,14 @@ func ApplyConfig(ctx context.Context, sourcePath, targetPath, engine, restart st
 			_ = AtomicCopyFile(backupPath, targetPath, 0640, "root", "outpost")
 			if wasActive {
 				_, _ = Systemctl(ctx, "restart", service)
+			} else if restart != "0" {
+				_, _ = Systemctl(ctx, "stop", service)
 			}
 			_ = ApplyEngineFirewall(ctx, engine)
 		} else {
+			if restart != "0" {
+				_, _ = Systemctl(ctx, "stop", service)
+			}
 			_ = os.Remove(targetPath)
 			_ = ApplyEngineFirewall(ctx, engine, "--clear")
 		}
@@ -505,7 +502,11 @@ func prepareValidationDir(engine, sourcePath string) (string, string, int, int, 
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
 
-	uid, gid := unprivilegedValidationIdentity()
+	uid, gid, err := unprivilegedValidationIdentity()
+	if err != nil {
+		cleanup()
+		return "", "", -1, -1, err
+	}
 	if err := os.Chmod(dir, 0700); err != nil {
 		cleanup()
 		return "", "", -1, -1, err

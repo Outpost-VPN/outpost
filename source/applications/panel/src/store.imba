@@ -133,6 +133,11 @@ export class Store
 				throw new Error(self.problem(failure))
 			const snapshot = await responseJson(response)
 			return if runEpoch != epoch
+			if periodValue != trafficPeriod
+				if data and data.traffic and data.traffic.period == trafficPeriod
+					snapshot.traffic = data.traffic
+				else
+					pending = true
 			data = snapshot
 			journalRevision = snapshot.revision or 0
 			setTimezone(snapshot.auth.owner.timezone) if snapshot.auth.owner and snapshot.auth.owner.timezone
@@ -228,7 +233,7 @@ export class Store
 					console.warn '[STORAGE] Traffic period is not persisted:', issue
 		catch issue
 			if seq == trafficSeq and runEpoch == epoch
-				trafficPeriod = previous
+				trafficPeriod = (data and data.traffic and data.traffic.period) or previous
 				error = issue.message
 				throw issue
 		finally
@@ -251,7 +256,7 @@ export class Store
 				stale = null
 				flush!
 		catch
-			load!
+			load! if runEpoch == epoch and live?
 
 	def signal event
 		try

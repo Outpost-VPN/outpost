@@ -45,13 +45,13 @@ if (cliArgs.length > 0 && cliArgs[0] !== "serve") {
   const connectionSyncTimer = setInterval(() => runBackground(() => app.syncConnections()), 5_000);
   const rulesetTimer = config.setup
     ? undefined
-    : setInterval(() => runBackground(() => app.refreshRulesets()), config.rulesetCheckHours * 60 * 60 * 1_000);
+    : setInterval(() => runBackground(() => app.refreshRulesets()), 15 * 60 * 1_000);
   const routeSubscriptionTimer = config.setup
     ? undefined
     : setInterval(() => runBackground(() => app.refreshRouteSubscription()), 5 * 60 * 1_000);
   const updateTimer = config.setup
     ? undefined
-    : setInterval(() => runBackground(() => app.checkUpdates()), config.updateCheckHours * 60 * 60 * 1_000);
+    : setInterval(() => runBackground(() => app.checkUpdates()), 15 * 60 * 1_000);
   runBackground(() => app.collectTraffic());
   runBackground(() => app.collectMonitoring());
   runBackground(() => app.syncConnections());
