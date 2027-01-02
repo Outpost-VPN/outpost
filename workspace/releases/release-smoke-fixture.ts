@@ -298,6 +298,13 @@ try {
   } else {
     const saved = JSON.parse(readFileSync(record, "utf8"));
     if (mode === "verify" && YAML.parse(readFileSync("/etc/outpost/engines/hysteria.yaml", "utf8")).speedTest !== true) throw new Error("Hysteria speedtest preset was not applied");
+    if (mode === "verify") {
+      const xrayCfg = JSON.parse(readFileSync("/etc/outpost/engines/xray.json", "utf8"));
+      if (xrayCfg?.routing?.domainStrategy !== "IPIfNonMatch") throw new Error("Xray v3 preset domainStrategy was not applied");
+      const hasPrivateBlock = Array.isArray(xrayCfg?.routing?.rules) && xrayCfg.routing.rules.some((rule: any) =>
+        rule?.outboundTag === "block" && Array.isArray(rule?.ip) && rule.ip.includes("127.0.0.0/8"));
+      if (!hasPrivateBlock) throw new Error("Xray v3 preset private-IP block rule was not applied");
+    }
     if (hash(identity()) !== saved.identity) throw new Error("Owner, passkey, credentials or master key changed");
     if (mode === "restored" && restoreIdentity() !== saved.restoreIdentity) throw new Error("Restored credentials, methods or routes changed");
     if (!saved.profiles?.length) throw new Error("Missing baseline subscription responses");

@@ -230,6 +230,7 @@ export class EngineConfigService {
             template: defaultEngineTemplates[engine],
             fromVersion: 0,
             toVersion: currentVersion,
+            changed: true,
             conflicts: [],
             errors: [],
           };
@@ -244,6 +245,7 @@ export class EngineConfigService {
         };
         continue;
       }
+      const shouldRestart = (restart[engine] ?? true) && (!active || upgrade.changed || needsLegacyTlsPathMigration(engine));
       const applied = await this.apply(
         engine,
         upgrade.template,
@@ -252,7 +254,7 @@ export class EngineConfigService {
         "engine.config_applied",
         undefined,
         currentVersion,
-        restart[engine] ?? true,
+        shouldRestart,
       );
       results[engine] = {
         status: "applied",

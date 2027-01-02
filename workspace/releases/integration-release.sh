@@ -160,16 +160,18 @@ test "$(systemctl show -p DynamicUser --value hysteria-server)" = yes
 test "$(stat -c %u "$hysteria_dir")" = 0
 test -z "$(find "$hysteria_dir" -maxdepth 0 -perm /022 -print)"
 after_hysteria=$(systemctl show -p MainPID --value hysteria-server)
+after_xray=$(systemctl show -p MainPID --value xray)
 test "$after_hysteria" -gt 0
-# Preset v3 deliberately enables authenticated speedtest on this default fixture.
+test "$after_xray" -gt 0
+# Preset migrations upgrade Hysteria (v2->v4) and Xray (v2->v3) from beta.4.
 test "$after_hysteria" != "$before_hysteria"
-test "$(systemctl show -p MainPID --value xray)" = "$before_xray"
+test "$after_xray" != "$before_xray"
 fixture verify
 OUTPOST_RESTART_HYSTERIA=1 OUTPOST_RESTART_XRAY=1 \
   /opt/outpost/current/infra/scripts/outpostctl reconcile-engine-presets
 test "$(systemctl show -p MainPID --value hysteria-server)" = "$after_hysteria"
-test "$(systemctl show -p MainPID --value xray)" = "$before_xray"
-echo "Signed baseline update passed with Hysteria preset migration and idempotent reconciliation; Xray stayed running"
+test "$(systemctl show -p MainPID --value xray)" = "$after_xray"
+echo "Signed baseline update passed with Hysteria/Xray preset migrations and idempotent reconciliation"
 
 # Reproduce the VPS restriction only on this disposable host. A public literal
 # routed locally avoids external ICMP filtering and makes the probe deterministic.

@@ -115,6 +115,30 @@ describe("Engine template security and preset merging", () => {
     expect(validateTemplate("hysteria", merged.template).valid).toBe(true);
   });
 
+  test("Xray v2->v3 preset merge upgrades legacy beta.4 templates and keeps already-hardened v2 templates unchanged", () => {
+    const legacyV2 = enginePreset("xray", 2);
+    const currentV3 = enginePreset("xray", 3);
+    expect(legacyV2).not.toBeNull();
+    expect(currentV3).not.toBeNull();
+
+    const upgraded = mergeEnginePreset("xray", legacyV2!, 2);
+    expect(upgraded.toVersion).toBe(3);
+    expect(upgraded.changed).toBe(true);
+    expect(upgraded.conflicts).toHaveLength(0);
+    expect(upgraded.errors).toHaveLength(0);
+    expect(validateTemplate("xray", upgraded.template).valid).toBe(true);
+    const parsedUpgraded = JSON.parse(upgraded.template);
+    expect(parsedUpgraded.routing.domainStrategy).toBe("IPIfNonMatch");
+    expect(parsedUpgraded.log.access).toBe("none");
+
+    const alreadyHardened = mergeEnginePreset("xray", currentV3!, 2);
+    expect(alreadyHardened.toVersion).toBe(3);
+    expect(alreadyHardened.changed).toBe(false);
+    expect(alreadyHardened.conflicts).toHaveLength(0);
+    expect(alreadyHardened.errors).toHaveLength(0);
+    expect(validateTemplate("xray", alreadyHardened.template).valid).toBe(true);
+  });
+
   test("AmneziaWG unique profile prevents S1+56==S2 and S2+28==S3 collisions", () => {
     for (let i = 0; i < 2000; i++) {
       const key = Buffer.alloc(32);

@@ -111,6 +111,42 @@ const xrayPresetV1 = JSON.stringify({
 }, null, 2);
 
 const xrayPresetV2 = JSON.stringify({
+  log: { loglevel: "warning" },
+  stats: "{{OUTPOST_STATS}}",
+  policy: {
+    levels: { "0": { statsUserUplink: true, statsUserDownlink: true } },
+    system: { statsInboundUplink: true, statsInboundDownlink: true },
+  },
+  api: "{{OUTPOST_API}}",
+  inbounds: [
+    {
+      tag: "vless-xhttp",
+      listen: "127.0.0.1",
+      port: 10000,
+      protocol: "vless",
+      settings: { clients: "{{OUTPOST_XHTTP_USERS}}", decryption: "none" },
+      streamSettings: { network: "xhttp", xhttpSettings: { path: "{{OUTPOST_XHTTP_PATH}}", mode: "auto" } },
+    },
+    {
+      tag: "vless-grpc",
+      listen: "127.0.0.1",
+      port: 10001,
+      protocol: "vless",
+      settings: { clients: "{{OUTPOST_GRPC_USERS}}", decryption: "none" },
+      streamSettings: { network: "grpc", grpcSettings: { serviceName: "{{OUTPOST_GRPC_SERVICE}}" } },
+    },
+  ],
+  outbounds: [
+    { protocol: "freedom", tag: "direct" },
+    { protocol: "blackhole", tag: "block" },
+  ],
+  routing: {
+    domainStrategy: "AsIs",
+    rules: [{ type: "field", network: "udp", port: 443, outboundTag: "block" }],
+  },
+}, null, 2);
+
+const xrayPresetV3 = JSON.stringify({
   log: { loglevel: "warning", access: "none" },
   stats: "{{OUTPOST_STATS}}",
   policy: {
@@ -192,7 +228,7 @@ export const defaultAmneziaTemplate = JSON.stringify({ server: "{{OUTPOST_AWG_SE
 
 const presets: Record<EngineName, ReadonlyMap<number, string>> = {
   hysteria: new Map([[1, hysteriaPresetV1], [2, hysteriaPresetV2], [3, hysteriaPresetV3], [4, hysteriaPresetV4]]),
-  xray: new Map([[1, xrayPresetV1], [2, xrayPresetV2]]),
+  xray: new Map([[1, xrayPresetV1], [2, xrayPresetV2], [3, xrayPresetV3]]),
   mihomo: new Map([[1, defaultMihomoTemplate]]),
   "sing-box": new Map([[1, singBoxPresetV1], [2, defaultSingBoxTemplate]]),
   amneziawg: new Map([[1, defaultAmneziaTemplate]]),
@@ -200,14 +236,14 @@ const presets: Record<EngineName, ReadonlyMap<number, string>> = {
 
 export const currentEnginePresetVersions: Record<EngineName, number> = {
   hysteria: 4,
-  xray: 2,
+  xray: 3,
   mihomo: 1,
   "sing-box": 2,
   amneziawg: 1,
 };
 
 export const defaultHysteriaTemplate = hysteriaPresetV4;
-export const defaultXrayTemplate = xrayPresetV2;
+export const defaultXrayTemplate = xrayPresetV3;
 export const defaultEngineTemplates: Record<EngineName, string> = {
   hysteria: defaultHysteriaTemplate, xray: defaultXrayTemplate,
   mihomo: defaultMihomoTemplate, "sing-box": defaultSingBoxTemplate, amneziawg: defaultAmneziaTemplate,
